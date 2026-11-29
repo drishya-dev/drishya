@@ -313,32 +313,77 @@ test.describe('the place survives a reader at any scroll position', () => {
     });
   }
 
+  async function placeInTallRun(page: Page, fraction: number) {
+    const history = page.locator('.history');
+    await history.evaluate((el, position) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * position; }, fraction);
+    const wanted = await page.waitForFunction(() => {
+      const el = document.querySelector<HTMLElement>('.history')!;
+      const box = el.getBoundingClientRect();
+      const row = [...el.querySelectorAll<HTMLElement>('.passage-slot:not([data-unloaded=true]) .ops-row')].find(part => {
+        const bounds = part.getBoundingClientRect();
+        return bounds.height > 700 && bounds.bottom > box.top + 215 && bounds.top < box.bottom;
+      });
+      if (!row) return;
+      const slot = row.closest<HTMLElement>('.passage-slot')!;
+      el.scrollTop += row.getBoundingClientRect().top - box.top + 200;
+      return { passageId: slot.dataset.passageId, turn: slot.dataset.inTurn };
+    }, undefined, { timeout: 15000 }).then(handle => handle.jsonValue());
+    expect(wanted.turn).toBeDefined();
+    await expect.poll(() => topPart(page), { timeout: 15000 }).toMatchObject({ passageId: wanted.passageId, kind: 'cards' });
+    return { ...wanted, offset: (await topPart(page)).offset };
+  }
+
   for (const width of [600, 1440]) {
     test(`Prompt Rail navigation wins over an active mode anchor at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
-      await page.goto(`${server.url}/?experience=modern&motion=0#/r/${tallId}`);
-      const history = page.locator('.history'); await expect(history).toBeVisible();
-      const rail = page.getByRole('navigation', { name: 'Prompt positions in history' });
+      await page.goto(server.launchUrl);
+      await expect(page.locator('.home')).toBeVisible();
+      await page.goto(`${server.url}/?experience=modern#/r/${tallId}`);
+      const history = page.getByRole('region', { name: 'Session work' });
+      await expect(page.locator('.reading-status')).toHaveText(`${TALL_STEPS} recorded steps`);
       await mode(page, 'Work').click();
-      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
-      await expect.poll(() => history.evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
-      await history.hover(); await page.mouse.wheel(0, -200);
-      await history.evaluate(el => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.5); });
-      await expect.poll(() => turnAtTop(page).then(t => Number(t.turn))).toBeGreaterThan(40);
-      const start = await turnAtTop(page);
+      const follow = page.getByRole('switch', { name: 'Automatically follow new work' });
+      if (await follow.getAttribute('aria-checked') === 'true') await follow.click();
+      await expect(follow).toHaveAttribute('aria-checked', 'false');
+
+      const start = await placeInTallRun(page, 0.5);
 
       await mode(page, 'Conversation').click();
-      await page.waitForTimeout(400);
-      const target = rail.locator('button').first();
-      const wantedStep = await target.getAttribute('data-turn-step');
-      expect(wantedStep && wantedStep !== start.turn).toBe(true);
-      await target.click();
-      await page.waitForTimeout(1200);
-      // Trigger a late layout pass inside the active history view while checking the jumped prompt remains in view near the top.
-      await history.locator('.passage-slot:not([data-unloaded=true])').first().evaluate(el => { (el as HTMLElement).style.marginBottom = '16px'; });
-      await expect.poll(() => turnInView(page, wantedStep!), { timeout: 6000 }).toBe(true);
-      await expect.poll(() => turnAtTop(page).then(t => t.turn), { timeout: 6000 }).not.toBe(start.turn);
+      await expect.poll(async () => {
+        const now = await turnAtTop(page);
+        return now.turn === start.turn && now.kind === 'line';
+      }, { timeout: 15000 }).toBe(true);
+
+      const rail = page.getByRole('navigation', { name: 'Prompt positions in history' });
+      const chapter = rail.locator('button[data-turn-step]').first();
+      const turn = await chapter.getAttribute('data-turn-step');
+      expect(turn).toBeTruthy();
+      expect(turn).not.toBe(start.turn);
+      const target = history.locator(`.passage-slot[data-in-turn="${turn}"]:not([data-unloaded=true]):has(> .passage > .turn)`);
+      const offset = () => target.evaluate(slot => slot.getBoundingClientRect().top - slot.closest('.history')!.getBoundingClientRect().top);
+      await chapter.click();
+
+      await expect.poll(() => turnInView(page, turn!), { timeout: 6000 }).toBe(true);
+      await expect(target).toBeInViewport();
+      const before = await offset();
+      // Increase the measured allocation immediately before the selected turn.
+      // The resulting resize must preserve that destination and its pixel offset.
+      const preceding = target.locator('xpath=preceding-sibling::*[1]');
+      await preceding.evaluate(async el => {
+        const style = el.style, padding = parseFloat(getComputedStyle(el).paddingBottom);
+        await new Promise<void>(resolve => {
+          const resize = new ResizeObserver(() => {
+            if (parseFloat(getComputedStyle(el).paddingBottom) !== padding + 40) return;
+            resize.disconnect();
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+          resize.observe(el);
+          style.paddingBottom = `${padding + 40}px`;
+        });
+      });
+      expect(await turnInView(page, turn!)).toBe(true);
+      await expect.poll(async () => Math.abs(await offset() - before)).toBeLessThanOrEqual(8);
+      await expect(follow).toHaveAttribute('aria-checked', 'false');
     });
   }
 });
