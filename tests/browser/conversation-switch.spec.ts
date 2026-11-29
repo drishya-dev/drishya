@@ -196,9 +196,11 @@ test('switching both ways at 600 px keeps a run cards (or line) where it was', a
 // of a tall run's cards, not at the top edge of anything), then clicks Conversation and Work. The place that comes back is the
 // same turn, never the end of the page, however far into a tall card the view was. The first fixture's runs are short, so this
 // one has long runs (30 reads each), which is what a real session looks like.
+const TALL_TURNS = 170, READS_PER_TURN = 30;
+const TALL_STEPS = TALL_TURNS * (3 + 2 * READS_PER_TURN);
 let tallId: string;
 test.describe('the place survives a reader at any scroll position', () => {
-  test.beforeAll(async () => { tallId = (await app.ingest.importSource('claude-code', writeLongSession(dir, 'tall', 170, 30))).recordingId; });
+  test.beforeAll(async () => { tallId = (await app.ingest.importSource('claude-code', writeLongSession(dir, 'tall', TALL_TURNS, READS_PER_TURN))).recordingId; });
 
   test('a mode return retains its material anchor through late layout and yields to a new scroll',async({page})=>{
     await page.setViewportSize({width:1440,height:900});
@@ -275,7 +277,9 @@ test.describe('the place survives a reader at any scroll position', () => {
       await page.goto(`${server.url}/?experience=modern#/r/${tallId}`);
       await expect(page.getByRole('region', { name: 'Session work' })).toBeVisible();
       await expect(page.locator('.history .passage-slot').first()).toBeVisible();
-      await page.waitForTimeout(1500);
+      // The recent-first history has its own, smaller scroll range. Wait for
+      // the full fixture's recorded steps before using a fraction of that range.
+      await expect(page.locator('.reading-status')).toHaveText(`${TALL_STEPS} recorded steps`);
       const history = page.locator('.history');
       await history.hover(); await page.mouse.wheel(0, -200); // the reader's first scroll lets Follow go
       await history.evaluate((el, f) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * f); }, fraction);
