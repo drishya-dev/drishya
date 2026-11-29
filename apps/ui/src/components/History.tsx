@@ -1035,6 +1035,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
         setStoredFolds(collapse?scene.passages.filter(ps=>ps.turnStep!==undefined&&turnBodies.has(ps.turnStep)&&!(ps.turnPrompt&&injectedMessage(ps.turnPrompt)&&!contextReport(ps.turnPrompt))&&ps.turnStep!==keep&&!(activeNow&&ps.turnStep===newestTurn)).map(ps=>ps.id):[]);
       }}/>
       {mode === 'history' && prompts.length > 0 && <PromptRail chapters={prompts.map(({ ps, index }) => ({ id: ps.id, label: (() => { const text = ps.turnPrompt ?? ''; const note = injectedMessage(text); return note ? injectedLine(note) : text; })(), index,time:ps.turnTime,turnStep:ps.turnStep }))} activeId={activePrompt} open={({ id, index }) => {
+          leaveHome();
           const ps = scene.passages[index]!;
           // A chapter jump lands on an open turn; it is a jump, so nothing travels.
           if (stored.has(ps.id)) setFolds.current((list) => list.filter((item) => item !== ps.id));

@@ -308,4 +308,33 @@ test.describe('the place survives a reader at any scroll position', () => {
       }
     });
   }
+
+  for (const width of [600, 1440]) {
+    test(`Prompt Rail navigation wins over an active mode anchor at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
+      await page.goto(`${server.url}/?experience=modern&motion=0#/r/${tallId}`);
+      const history = page.locator('.history'); await expect(history).toBeVisible();
+      const rail = page.getByRole('navigation', { name: 'Prompt positions in history' });
+      await mode(page, 'Work').click();
+      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
+      await expect.poll(() => history.evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
+      await history.hover(); await page.mouse.wheel(0, -200);
+      await history.evaluate(el => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.5); });
+      await expect.poll(() => turnAtTop(page).then(t => Number(t.turn))).toBeGreaterThan(40);
+      const start = await turnAtTop(page);
+
+      await mode(page, 'Conversation').click();
+      await page.waitForTimeout(400);
+      const target = rail.locator('button').first();
+      const wantedStep = await target.getAttribute('data-turn-step');
+      expect(wantedStep && wantedStep !== start.turn).toBe(true);
+      await target.click();
+      await page.waitForTimeout(1200);
+      // Trigger a late layout pass inside the active history view while checking the jumped prompt remains in view near the top.
+      await history.locator('.passage-slot:not([data-unloaded=true])').first().evaluate(el => { (el as HTMLElement).style.marginBottom = '16px'; });
+      await expect.poll(() => turnInView(page, wantedStep!), { timeout: 6000 }).toBe(true);
+      await expect.poll(() => turnAtTop(page).then(t => t.turn), { timeout: 6000 }).not.toBe(start.turn);
+    });
+  }
 });
