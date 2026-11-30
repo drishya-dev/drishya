@@ -313,10 +313,10 @@ test.describe('the place survives a reader at any scroll position', () => {
     });
   }
 
-  async function placeInTallRun(page: Page, fraction: number) {
+  async function placeInTallRun(page: Page, fraction: number, depth = 200) {
     const history = page.locator('.history');
     await history.evaluate((el, position) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * position; }, fraction);
-    const wanted = await page.waitForFunction(() => {
+    const wanted = await page.waitForFunction(depth => {
       const el = document.querySelector<HTMLElement>('.history')!;
       const box = el.getBoundingClientRect();
       const row = [...el.querySelectorAll<HTMLElement>('.passage-slot:not([data-unloaded=true]) .ops-row')].find(part => {
@@ -325,9 +325,10 @@ test.describe('the place survives a reader at any scroll position', () => {
       });
       if (!row) return;
       const slot = row.closest<HTMLElement>('.passage-slot')!;
-      el.scrollTop += row.getBoundingClientRect().top - box.top + 200;
+      const bounds = row.getBoundingClientRect();
+      el.scrollTop += bounds.top - box.top + Math.min(depth, bounds.height - 18);
       return { passageId: slot.dataset.passageId, turn: slot.dataset.inTurn };
-    }, undefined, { timeout: 15000 }).then(handle => handle.jsonValue());
+    }, depth, { timeout: 15000 }).then(handle => handle.jsonValue());
     expect(wanted.turn).toBeDefined();
     await expect.poll(() => topPart(page), { timeout: 15000 }).toMatchObject({ passageId: wanted.passageId, kind: 'cards' });
     return { ...wanted, offset: (await topPart(page)).offset };
@@ -335,16 +336,7 @@ test.describe('the place survives a reader at any scroll position', () => {
 
   for (const width of [600, 1440]) {
     test(`Prompt Rail navigation wins over an active mode anchor at ${width} px`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 900 });
-      await page.goto(server.launchUrl);
-      await expect(page.locator('.home')).toBeVisible();
-      await page.goto(`${server.url}/?experience=modern#/r/${tallId}`);
-      const history = page.getByRole('region', { name: 'Session work' });
-      await expect(page.locator('.reading-status')).toHaveText(`${TALL_STEPS} recorded steps`);
-      await mode(page, 'Work').click();
-      const follow = page.getByRole('switch', { name: 'Automatically follow new work' });
-      if (await follow.getAttribute('aria-checked') === 'true') await follow.click();
-      await expect(follow).toHaveAttribute('aria-checked', 'false');
+      const { history, follow } = await openTallWork(page, width);
 
       const start = await placeInTallRun(page, 0.5);
 
@@ -386,4 +378,180 @@ test.describe('the place survives a reader at any scroll position', () => {
       await expect(follow).toHaveAttribute('aria-checked', 'false');
     });
   }
+
+  async function openTallWork(page: Page, width: number) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(server.launchUrl);
+    await expect(page.locator('.home')).toBeVisible();
+    await page.goto(`${server.url}/?experience=modern#/r/${tallId}`);
+    const history = page.getByRole('region', { name: 'Session work' });
+    await expect(history).toBeVisible();
+    await expect(page.locator('.reading-status')).toHaveText(`${TALL_STEPS} recorded steps`);
+    await mode(page, 'Work').click();
+    const follow = page.getByRole('switch', { name: 'Automatically follow new work' });
+    if (await follow.getAttribute('aria-checked') === 'true') await follow.click();
+    await expect(follow).toHaveAttribute('aria-checked', 'false');
+    return { history, follow };
+  }
+
+  // Hold real page responses at the browser boundary, even when the daemon
+  // finishes them first. Initial opens and explicit seek queries pass through.
+  async function delayHistoryPages(page: Page) {
+    const gate = Promise.withResolvers<void>();
+    let holding = true, requested = 0, released = 0;
+    let reportFailure = false;
+    await page.route(`**/v1/recordings/${tallId}/history`, async route => {
+      if (!holding || typeof route.request().postDataJSON()?.start !== 'number') {
+        await route.continue();
+        return;
+      }
+      requested++;
+      const response = await route.fetch();
+      await gate.promise;
+      if (reportFailure) {
+        await route.fulfill({ status: 503, json: { error: 'Obsolete history page' } });
+      } else {
+        await route.fulfill({ response });
+      }
+      await (await route.request().response())?.finished();
+      released++;
+    });
+    return {
+      requested: () => requested,
+      resume: () => { holding = false; },
+      release: async (fail = false) => {
+        holding = false;
+        reportFailure = fail;
+        gate.resolve();
+        await expect.poll(() => released).toBe(requested);
+        await page.evaluate(() => new Promise<void>(resolve => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }));
+      },
+    };
+  }
+
+  for (const width of [600, 1440]) {
+    test(`reversing a history mode switch before its page arrives restores exact Work material at ${width} px`, async ({ page }) => {
+      const { follow } = await openTallWork(page, width);
+      const start = await placeInTallRun(page, 0.5, 1200);
+      const assertWorkPlace = async () => {
+        await expect.poll(async () => {
+          const seen = await topPart(page);
+          return { passageId: seen.passageId, kind: seen.kind, withinBound: Math.abs(seen.offset - start.offset) <= 8 };
+        }, { timeout: 15000 }).toEqual({ passageId: start.passageId, kind: 'cards', withinBound: true });
+      };
+
+      await mode(page, 'Conversation').click();
+      await expect.poll(async () => {
+        const now = await turnAtTop(page);
+        return now.turn === start.turn && now.kind === 'line';
+      }, { timeout: 15000 }).toBe(true);
+      await mode(page, 'Work').click();
+      await assertWorkPlace();
+
+      const delayed = await delayHistoryPages(page);
+      try {
+        await mode(page, 'Conversation').click();
+        await expect.poll(delayed.requested, { timeout: 15000 }).toBeGreaterThan(0);
+        delayed.resume();
+        await mode(page, 'Work').click();
+        await assertWorkPlace();
+      } finally {
+        await delayed.release();
+      }
+      await assertWorkPlace();
+      expect((await turnAtTop(page)).turn).toBe(start.turn);
+      await expect(follow).toHaveAttribute('aria-checked', 'false');
+    });
+
+    test(`a Prompt Rail jump wins before a pending mode page arrives at ${width} px`, async ({ page }) => {
+      const { history, follow } = await openTallWork(page, width);
+      const start = await placeInTallRun(page, 0.5, 1200);
+      const delayed = await delayHistoryPages(page);
+      let wanted: string | null = null;
+      try {
+        await mode(page, 'Conversation').click();
+        await expect.poll(delayed.requested, { timeout: 15000 }).toBeGreaterThan(0);
+        delayed.resume();
+        const chapter = page.getByRole('navigation', { name: 'Prompt positions in history' }).locator('button[data-turn-step]').first();
+        wanted = await chapter.getAttribute('data-turn-step');
+        expect(wanted).toBeTruthy();
+        expect(wanted).not.toBe(start.turn);
+        await chapter.click();
+        await expect.poll(() => turnInView(page, wanted!), { timeout: 6000 }).toBe(true);
+      } finally {
+        await delayed.release();
+      }
+      const prompt = history.locator(`.passage-slot[data-in-turn="${wanted}"]:not([data-unloaded=true]) > .passage > .turn`);
+      await expect(prompt).toBeInViewport();
+      await expect(follow).toHaveAttribute('aria-checked', 'false');
+    });
+
+    test(`an explicit replay seek wins over a pending history restoration at ${width} px`, async ({ page }) => {
+      const { history } = await openTallWork(page, width);
+      await page.evaluate(() => localStorage.setItem('drishya-dev-tools', '1'));
+      await page.getByLabel('More workspace options', { exact: true }).click();
+      await page.getByRole('button', { name: 'Replay this session', exact: true }).click();
+      const replay = page.getByRole('contentinfo', { name: 'Replay controls' });
+      await replay.getByRole('button', { name: 'Pause', exact: true }).click();
+      const timeline = replay.getByRole('slider', { name: 'Timeline' });
+      await timeline.press('End');
+      await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+      await history.hover();
+      await page.mouse.wheel(0, -200);
+      await expect(page.getByRole('button', { name: 'Back to latest' })).toBeVisible();
+      const start = await placeInTallRun(page, 0.5);
+
+      const delayed = await delayHistoryPages(page);
+      try {
+        await mode(page, 'Conversation').click();
+        await expect.poll(delayed.requested, { timeout: 15000 }).toBeGreaterThan(0);
+        delayed.resume();
+        await timeline.press('Home');
+        await expect(timeline).toHaveAttribute('aria-valuenow', '0');
+        await timeline.press('ArrowRight');
+        await expect(timeline).toHaveAttribute('aria-valuenow', '1');
+        await expect(history.getByText('Prompt 0: look at part 0', { exact: true })).toBeInViewport();
+      } finally {
+        await delayed.release();
+      }
+      await expect(timeline).toHaveAttribute('aria-valuenow', '1');
+      await expect(history.getByText('Prompt 0: look at part 0', { exact: true })).toBeInViewport();
+      expect((await turnAtTop(page)).turn).toBe('0');
+
+      // Returning to the full recording still reads from the newly established
+      // place while detached. An older mode anchor has become stale.
+      await timeline.press('End');
+      await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+      await mode(page, 'Work').click();
+      await expect(history.getByText('Prompt 0: look at part 0', { exact: true })).toBeInViewport();
+      await expect(history.locator(`[data-passage-id="${start.passageId}"] .ops-row`)).not.toBeInViewport();
+      await expect(page.getByRole('button', { name: 'Back to latest' })).toBeVisible();
+    });
+
+    test(`a failed page from the previous recording cannot report an error in a newly opened recording at ${width} px`, async ({ page }) => {
+      const { recordingId: destinationId } = await app.ingest.importSource('claude-code', writeLongSession(dir, 'destination', 2, 1));
+      const { history } = await openTallWork(page, width);
+      const start = await placeInTallRun(page, 0.5);
+      await page.evaluate(() => { document.body.dataset.delayedRecordingTest = 'same document'; });
+      const delayed = await delayHistoryPages(page);
+      try {
+        await mode(page, 'Conversation').click();
+        await expect.poll(delayed.requested, { timeout: 15000 }).toBeGreaterThan(0);
+        delayed.resume();
+        await page.evaluate(recordingId => { location.hash = '/r/' + recordingId; }, destinationId);
+        await expect(page.locator('body')).toHaveAttribute('data-delayed-recording-test', 'same document');
+        await expect(page.locator('.reading-status')).toHaveText('10 recorded steps');
+        await expect(history.getByText('Message 1-b: finished part 1.', { exact: true })).toBeInViewport();
+      } finally {
+        await delayed.release(true);
+      }
+      await expect(page.getByRole('alert').filter({ hasText: 'Obsolete history page' })).toHaveCount(0);
+      await expect(page.locator('.reading-status')).toHaveText('10 recorded steps');
+      await expect(history.getByText('Message 1-b: finished part 1.', { exact: true })).toBeInViewport();
+      await expect(history.locator(`[data-passage-id="${start.passageId}"]`)).toHaveCount(0);
+    });
+  }
+
 });

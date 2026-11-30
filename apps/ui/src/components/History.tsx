@@ -704,10 +704,20 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     if (!el) return;
     const box = el.getBoundingClientRect();
     const parts = [...el.querySelectorAll<HTMLElement>('.passage-slot:not([data-folded=hidden]):not([data-unloaded=true]) :is(.turn, .prose, .ops-row, .run-line)')];
-    const hit = parts.find((part) => part.getBoundingClientRect().bottom > box.top + 1);
+    const hit = parts.find((part) => {
+      const bounds = part.getBoundingClientRect();
+      return bounds.bottom > box.top + 1 && bounds.top < box.bottom;
+    });
     const slot = hit?.closest<HTMLElement>('.passage-slot');
     const home = modeHome.current;
-    if (!hit || !slot?.dataset.passageId) { modeAnchor.current = undefined; modeHome.current = undefined; return; }
+    const returning = home?.mode === state.historyMode && !home.moved ? home.anchor : undefined;
+    if (!hit || !slot?.dataset.passageId) {
+      // The interrupted view can still show unloaded slots. Keep the exact
+      // place remembered before that switch until the reader sees material.
+      modeAnchor.current = returning;
+      if (!returning) modeHome.current = undefined;
+      return;
+    }
     const kind = hit.matches('.turn') ? 'turn' : hit.matches('.prose') ? 'prose' : 'ops';
     const same = [...slot.querySelectorAll<HTMLElement>(kind === 'ops' ? '.ops-row, .run-line' : kind === 'turn' ? '.turn' : '.prose')];
     const rect=hit.getBoundingClientRect();
@@ -715,7 +725,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     // Back where the reader just came from, with no scrolling in between: put them exactly there. The other view may have had to
     // approximate (a tall run's cards are one line in Conversation, and a place near the end cannot sit at the top of a short
     // page), and approximating back from the approximation would drift.
-    modeAnchor.current = home && home.mode === state.historyMode && !home.moved ? home.anchor : here;
+    modeAnchor.current = returning ?? here;
     modeHome.current = { mode: previous.historyMode, anchor: here, moved: false };
   }), []);
 
