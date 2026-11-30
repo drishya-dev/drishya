@@ -355,10 +355,16 @@ test.describe('the place survives a reader at any scroll position', () => {
       }, { timeout: 15000 }).toBe(true);
 
       const rail = page.getByRole('navigation', { name: 'Prompt positions in history' });
-      const chapter = rail.locator('button[data-turn-step]').first();
-      const turn = await chapter.getAttribute('data-turn-step');
+      // The rail virtualizes its buttons. Click the exact visible step we sampled.
+      const turn = await rail.evaluate((root, current) => {
+        const railBounds = root.getBoundingClientRect();
+        return [...root.querySelectorAll<HTMLButtonElement>('button[data-turn-step]')].find(button => {
+          const bounds = button.getBoundingClientRect();
+          return button.dataset.turnStep !== current && bounds.top >= railBounds.top && bounds.bottom <= railBounds.bottom;
+        })?.dataset.turnStep;
+      }, start.turn);
       expect(turn).toBeTruthy();
-      expect(turn).not.toBe(start.turn);
+      const chapter = rail.locator(`button[data-turn-step="${turn}"]`);
       const target = history.locator(`.passage-slot[data-in-turn="${turn}"]:not([data-unloaded=true]):has(> .passage > .turn)`);
       const offset = () => target.evaluate(slot => slot.getBoundingClientRect().top - slot.closest('.history')!.getBoundingClientRect().top);
       await chapter.click();
@@ -400,6 +406,16 @@ test.describe('the place survives a reader at any scroll position', () => {
     if (await follow.getAttribute('aria-checked') === 'true') await follow.click();
     await expect(follow).toHaveAttribute('aria-checked', 'false');
     return { history, follow };
+  }
+
+  async function openTallReplay(page: Page, width: number) {
+    const { history } = await openTallWork(page, width);
+    await page.evaluate(() => localStorage.setItem('drishya-dev-tools', '1'));
+    await page.getByLabel('More workspace options', { exact: true }).click();
+    await page.getByRole('button', { name: 'Replay this session', exact: true }).click();
+    const replay = page.getByRole('contentinfo', { name: 'Replay controls' });
+    await replay.getByRole('button', { name: 'Pause', exact: true }).click();
+    return { history, replay, timeline: replay.getByRole('slider', { name: 'Timeline' }) };
   }
 
   // Hold real page responses at the browser boundary, even when the daemon
@@ -497,16 +513,10 @@ test.describe('the place survives a reader at any scroll position', () => {
     });
 
     test(`an explicit replay seek wins over a pending history restoration at ${width} px`, async ({ page }) => {
-      const { history } = await openTallWork(page, width);
-      await page.evaluate(() => localStorage.setItem('drishya-dev-tools', '1'));
-      await page.getByLabel('More workspace options', { exact: true }).click();
-      await page.getByRole('button', { name: 'Replay this session', exact: true }).click();
-      const replay = page.getByRole('contentinfo', { name: 'Replay controls' });
-      await replay.getByRole('button', { name: 'Pause', exact: true }).click();
-      const timeline = replay.getByRole('slider', { name: 'Timeline' });
+      const { history, replay, timeline } = await openTallReplay(page, width);
       await timeline.press('End');
       await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
-      await history.hover();
+      await pointAtHistory(page, history);
       await page.mouse.wheel(0, -200);
       await expect(page.getByRole('button', { name: 'Back to latest' })).toBeVisible();
       const start = await placeInTallRun(page, 0.5);
@@ -528,14 +538,85 @@ test.describe('the place survives a reader at any scroll position', () => {
       await expect(history.getByText('Prompt 0: look at part 0', { exact: true })).toBeInViewport();
       expect((await turnAtTop(page)).turn).toBe('0');
 
-      // Returning to the full recording still reads from the newly established
-      // place while detached. An older mode anchor has become stale.
+      await replay.getByRole('button', { name: 'Play', exact: true }).click();
+      await pointAtHistory(page, history);
+      await page.mouse.wheel(0, -200);
+      await expect.poll(async () => Number(await timeline.getAttribute('aria-valuenow'))).toBeGreaterThan(1);
+      await expect(replay.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
       await timeline.press('End');
       await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+      await expect(replay.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
       await mode(page, 'Work').click();
-      await expect(history.getByText('Prompt 0: look at part 0', { exact: true })).toBeInViewport();
+      await expect(history.getByText('Message 169-b: finished part 169.', { exact: true })).toBeInViewport();
       await expect(history.locator(`[data-passage-id="${start.passageId}"] .ops-row`)).not.toBeInViewport();
+    });
+
+    test(`an explicit forward replay seek survives older history results at ${width} px`, async ({ page }) => {
+      const { history, replay, timeline } = await openTallReplay(page, width);
+      const stepsPerTurn = TALL_STEPS / TALL_TURNS;
+      const start = TALL_STEPS - 30 * stepsPerTurn;
+      const olderSuccess = TALL_STEPS - 20 * stepsPerTurn;
+      const olderError = TALL_STEPS - 10 * stepsPerTurn;
+      await timeline.fill(String(start));
+      await expect(timeline).toHaveAttribute('aria-valuenow', String(start));
+      const oldMessage = history.getByText('Message 139-b: finished part 139.', { exact: true });
+      await expect(oldMessage).toBeInViewport();
+      await pointAtHistory(page, history);
+      await page.mouse.wheel(0, -200);
       await expect(page.getByRole('button', { name: 'Back to latest' })).toBeVisible();
+      await mode(page, 'Conversation').click();
+
+      const gate = Promise.withResolvers<void>();
+      const fetched = new Set<number>();
+      const delivered = new Set<number>();
+      await page.route(`**/v1/recordings/${tallId}/history`, async route => {
+        const step = route.request().postDataJSON()?.step;
+        if (step !== olderSuccess && step !== olderError) {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        if (step === olderSuccess) expect(response.ok()).toBe(true);
+        fetched.add(step);
+        await gate.promise;
+        if (step === olderError) {
+          await route.fulfill({ status: 503, json: { error: 'Obsolete replay page' } });
+        } else {
+          await route.fulfill({ response });
+        }
+        const browserResponse = await route.request().response();
+        if (!browserResponse) throw new Error('Held history response did not reach the browser');
+        expect(await browserResponse.finished()).toBeNull();
+        delivered.add(step);
+      });
+
+      const destination = history.getByText('Message 169-b: finished part 169.', { exact: true });
+      const offset = () => destination.evaluate(node =>
+        node.getBoundingClientRect().top - node.closest('.history')!.getBoundingClientRect().top);
+      let beforeRelease: number;
+      try {
+        await timeline.fill(String(olderSuccess));
+        await expect.poll(() => fetched.has(olderSuccess)).toBe(true);
+        await timeline.fill(String(olderError));
+        await expect.poll(() => fetched.has(olderError)).toBe(true);
+        await timeline.press('End');
+        await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+        await expect(destination).toBeInViewport();
+        // Visible material can arrive before the follow camera reaches the seek edge.
+        await expect.poll(() => history.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+        beforeRelease = await offset();
+      } finally {
+        gate.resolve();
+      }
+
+      await expect.poll(() => delivered.size).toBe(2);
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+      await expect(destination).toBeInViewport();
+      expect(Math.abs(await offset() - beforeRelease)).toBeLessThanOrEqual(8);
+      await expect(oldMessage).not.toBeInViewport();
+      await expect(page.getByRole('alert').filter({ hasText: 'Obsolete replay page' })).toHaveCount(0);
+      await expect(replay.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
     });
 
     test(`a failed page from the previous recording cannot report an error in a newly opened recording at ${width} px`, async ({ page }) => {
