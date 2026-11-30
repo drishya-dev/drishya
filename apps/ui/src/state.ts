@@ -307,14 +307,14 @@ export const useApp = create<State>((set, get) => ({
     if (get().historyPage?.partial) return;
     if (get().mode === 'history' && get().source && get().recordingId) workspaceMemory(get().source!).clear(get().recordingId!);
     const s = Math.max(0, Math.min(get().historyPage?.scene.total ?? p.timeline.length, Math.round(step)));
-    const jumpToSeek = !!opts?.hold && !opts?.keepFollow;
+    const jumpToSeek = !!opts?.hold && !opts?.keepFollow && !get().selectedOp;
     set({
       mode: 'replay',
       developerWorkspace: false,
       compareOpen: false,
       step: s,
       ...(opts?.hold ? { playing: false, held: true } : {}),
-      ...(jumpToSeek ? { follow: true, selectedOp: undefined, expandedOp: undefined, promptStep: undefined, focusObservationId: undefined } : {}),
+      ...(jumpToSeek ? { follow: true, promptStep: undefined, focusObservationId: undefined } : {}),
     });
     const followNow = jumpToSeek || get().follow;
     if (get().historyPage) void get().loadHistoryWindow({ step: s, ...(!followNow && get().readingPassageId ? { pinnedPassageIds: [get().readingPassageId!] } : {}) }).catch((error) => set({ error: error.message }));

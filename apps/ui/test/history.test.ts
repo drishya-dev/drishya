@@ -69,7 +69,18 @@ describe('normal history and optional replay', () => {
       selectedOp: bundle.projection.operations[0]?.id,
     });
 
-    // Explicit transport seek takes the viewport to the seek destination and clears stale navigation.
+    // Seeking while an operation inspector is open preserves selectedOp so step inspection works.
+    useApp.getState().seek(4, { hold: true });
+    expect(useApp.getState()).toMatchObject({
+      mode: 'replay',
+      step: 4,
+      playing: false,
+      held: true,
+      selectedOp: bundle.projection.operations[0]?.id,
+    });
+
+    // Explicit transport seek without an open inspector follows the seek destination and clears prompt navigation.
+    useApp.setState({ selectedOp: undefined, follow: false, promptStep: 2 });
     useApp.getState().seek(5, { hold: true });
     expect(useApp.getState()).toMatchObject({
       mode: 'replay',
@@ -77,7 +88,7 @@ describe('normal history and optional replay', () => {
       playing: false,
       held: true,
       follow: true,
-      selectedOp: undefined,
+      promptStep: undefined,
     });
   });
 });
