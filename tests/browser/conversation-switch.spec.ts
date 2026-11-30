@@ -315,6 +315,12 @@ test.describe('the place survives a reader at any scroll position', () => {
 
   async function placeInTallRun(page: Page, fraction: number, depth = 200) {
     const history = page.locator('.history');
+    // A saved Conversation mode can create an anchor when the test opens Work.
+    // Use a reader's wheel move before script placement so that anchor lets go.
+    await history.hover();
+    const beforeWheel = await history.evaluate(el => el.scrollTop);
+    await page.mouse.wheel(0, beforeWheel > 32 ? -200 : 200);
+    await expect.poll(() => history.evaluate(el => el.scrollTop)).not.toBe(beforeWheel);
     await history.evaluate((el, position) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * position; }, fraction);
     const wanted = await page.waitForFunction(depth => {
       const el = document.querySelector<HTMLElement>('.history')!;
