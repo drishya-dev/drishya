@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { App } from '../../apps/daemon/src/app.ts';
 import { startServer, type RunningServer } from './browser-server.ts';
 import { writeLongSession } from './conversation-fixture.ts';
+import { pointAtHistory } from './history-gestures.ts';
 import { attachBrowserDiagnostics, installBrowserDiagnostics, sampleBrowserState } from './ci-diagnostics.ts';
 
 let dir: string, app: App, server: RunningServer, id: string;
@@ -317,10 +318,11 @@ test.describe('the place survives a reader at any scroll position', () => {
     const history = page.locator('.history');
     // A saved Conversation mode can create an anchor when the test opens Work.
     // Use a reader's wheel move before script placement so that anchor lets go.
-    await history.hover();
+    await pointAtHistory(page, history);
     const beforeWheel = await history.evaluate(el => el.scrollTop);
     await page.mouse.wheel(0, beforeWheel > 32 ? -200 : 200);
     await expect.poll(() => history.evaluate(el => el.scrollTop)).not.toBe(beforeWheel);
+    await history.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await history.evaluate((el, position) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * position; }, fraction);
     const wanted = await page.waitForFunction(depth => {
       const el = document.querySelector<HTMLElement>('.history')!;
