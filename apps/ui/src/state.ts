@@ -117,7 +117,7 @@ interface State {
   openRecording(id: string, opts?: { at?: number | 'end'; play?: boolean }): Promise<void>;
   reloadProjection(): Promise<void>;
   loadHistoryWindow(query: HistoryQuery): Promise<void>;
-  seek(step: number, opts?: { hold?: boolean }): void;
+  seek(step: number, opts?: { hold?: boolean; keepFollow?: boolean }): void;
   stepBy(d: number): void;
   togglePlay(): void;
   jump(type: Marker['type'] | Marker['type'][], dir?: 1 | -1): void;
@@ -307,8 +307,17 @@ export const useApp = create<State>((set, get) => ({
     if (get().historyPage?.partial) return;
     if (get().mode === 'history' && get().source && get().recordingId) workspaceMemory(get().source!).clear(get().recordingId!);
     const s = Math.max(0, Math.min(get().historyPage?.scene.total ?? p.timeline.length, Math.round(step)));
-    set({ mode: 'replay', developerWorkspace: false, compareOpen: false, step: s, ...(opts?.hold ? { playing: false, held: true } : {}) });
-    if (get().historyPage) void get().loadHistoryWindow({ step: s, ...(!get().follow && get().readingPassageId ? { pinnedPassageIds: [get().readingPassageId!] } : {}) }).catch((error) => set({ error: error.message }));
+    const jumpToSeek = !!opts?.hold && !opts?.keepFollow;
+    set({
+      mode: 'replay',
+      developerWorkspace: false,
+      compareOpen: false,
+      step: s,
+      ...(opts?.hold ? { playing: false, held: true } : {}),
+      ...(jumpToSeek ? { follow: true, selectedOp: undefined, expandedOp: undefined, promptStep: undefined, focusObservationId: undefined } : {}),
+    });
+    const followNow = jumpToSeek || get().follow;
+    if (get().historyPage) void get().loadHistoryWindow({ step: s, ...(!followNow && get().readingPassageId ? { pinnedPassageIds: [get().readingPassageId!] } : {}) }).catch((error) => set({ error: error.message }));
   },
 
   stepBy(d) {

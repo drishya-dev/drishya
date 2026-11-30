@@ -697,7 +697,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
 
   useLayoutEffect(() => useApp.subscribe((state, previous) => {
     if (state.historyMode === previous.historyMode) {
-      if(state.selectedOp!==previous.selectedOp || state.promptStep!==previous.promptStep || state.focusObservationId!==previous.focusObservationId || state.follow&&!previous.follow)leaveHome();
+      if (state.selectedOp !== previous.selectedOp || state.promptStep !== previous.promptStep || state.focusObservationId !== previous.focusObservationId || (state.follow && !previous.follow) || (state.held && state.step !== previous.step)) leaveHome();
       return;
     }
     const el = ref.current;
@@ -707,7 +707,12 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     const hit = parts.find((part) => part.getBoundingClientRect().bottom > box.top + 1);
     const slot = hit?.closest<HTMLElement>('.passage-slot');
     const home = modeHome.current;
-    if (!hit || !slot?.dataset.passageId) { modeAnchor.current = undefined; modeHome.current = undefined; return; }
+    if (!hit || !slot?.dataset.passageId) {
+      // Rapid reversal before a remote destination mounts must still return to the captured home anchor.
+      modeAnchor.current = home && home.mode === state.historyMode && !home.moved ? home.anchor : undefined;
+      modeHome.current = undefined;
+      return;
+    }
     const kind = hit.matches('.turn') ? 'turn' : hit.matches('.prose') ? 'prose' : 'ops';
     const same = [...slot.querySelectorAll<HTMLElement>(kind === 'ops' ? '.ops-row, .run-line' : kind === 'turn' ? '.turn' : '.prose')];
     const rect=hit.getBoundingClientRect();
