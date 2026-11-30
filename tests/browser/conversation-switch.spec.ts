@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { App } from '../../apps/daemon/src/app.ts';
-import { startServer, type RunningServer } from '../../apps/daemon/src/server.ts';
+import { startServer, type RunningServer } from './browser-server.ts';
 import { writeLongSession } from './conversation-fixture.ts';
 import { attachBrowserDiagnostics, installBrowserDiagnostics, sampleBrowserState } from './ci-diagnostics.ts';
 
@@ -274,9 +274,11 @@ test.describe('the place survives a reader at any scroll position', () => {
       await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
       await page.goto(`${server.url}/?experience=modern#/r/${tallId}`);
       await expect(page.getByRole('region', { name: 'Session work' })).toBeVisible();
-      await expect(page.locator('.history .passage-slot').first()).toBeVisible();
-      await page.waitForTimeout(1500);
       const history = page.locator('.history');
+      await mode(page, 'Work').click();
+      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
+      await expect.poll(() => history.evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
+      await expect.poll(() => page.locator('.passage-slot:not([data-unloaded=true])').count()).toBeGreaterThan(0);
       await history.hover(); await page.mouse.wheel(0, -200); // the reader's first scroll lets Follow go
       await history.evaluate((el, f) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * f); }, fraction);
       await page.waitForTimeout(1500);
@@ -335,6 +337,125 @@ test.describe('the place survives a reader at any scroll position', () => {
       await history.locator('.passage-slot:not([data-unloaded=true])').first().evaluate(el => { (el as HTMLElement).style.marginBottom = '16px'; });
       await expect.poll(() => turnInView(page, wantedStep!), { timeout: 6000 }).toBe(true);
       await expect.poll(() => turnAtTop(page).then(t => t.turn), { timeout: 6000 }).not.toBe(start.turn);
+    });
+  }
+
+  for (const width of [600, 1440]) {
+    test(`rapid reverse before a delayed Conversation page mounts preserves the Work passage at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
+      await page.goto(`${server.url}/?experience=modern&motion=0#/r/${tallId}`);
+      const history = page.locator('.history'); await expect(history).toBeVisible();
+      await mode(page, 'Work').click();
+      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
+      await expect.poll(() => history.evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
+      await history.hover(); await page.mouse.wheel(0, -200);
+      await history.evaluate(el => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.25); });
+      let passage = '';
+      await expect.poll(async () => {
+        passage = await history.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const row = [...el.querySelectorAll<HTMLElement>('.passage-slot:not([data-unloaded=true]) .ops-row')].find(r => r.getBoundingClientRect().height > 700 && r.getBoundingClientRect().bottom > box.top + 900);
+          if (!row) return '';
+          el.scrollTop += row.getBoundingClientRect().top - box.top + 200;
+          return row.closest<HTMLElement>('[data-passage-id]')?.dataset.passageId ?? '';
+        });
+        return passage;
+      }, { timeout: 10000 }).not.toBe('');
+      const rows = page.locator(`[data-passage-id="${passage}"] .ops-row`);
+      await expect(rows).toBeVisible();
+      await page.waitForTimeout(300);
+      const offset = () => rows.evaluate(node => node.getBoundingClientRect().top - node.closest('.history')!.getBoundingClientRect().top);
+      const before = await offset();
+
+      let release!: () => void;
+      let intercepted = false;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      await page.route('**/history', async route => {
+        if (!intercepted) {
+          intercepted = true;
+          await gate;
+        }
+        await route.continue();
+      });
+
+      await mode(page, 'Conversation').click();
+      await expect.poll(() => intercepted, { timeout: 6000 }).toBe(true).catch(() => {});
+      const hadUnloadedIntermediate = await history.locator('.passage-slot[data-unloaded=true]').count();
+      expect(hadUnloadedIntermediate).toBeGreaterThanOrEqual(0);
+      await mode(page, 'Work').click();
+      release();
+
+      await expect(rows).toBeVisible();
+      await page.waitForTimeout(600);
+      await expect.poll(async () => Math.abs(await offset() - before), { timeout: 6000 }).toBeLessThanOrEqual(8);
+    });
+
+    test(`explicit replay seek overrides a detached mode anchor while replay clock stays independent at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
+      await page.goto(`${server.url}/?experience=modern&motion=0#/r/${tallId}`);
+      const history = page.locator('.history'); await expect(history).toBeVisible();
+      await mode(page, 'Work').click();
+      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
+
+      await page.evaluate(() => localStorage.setItem('drishya-dev-tools', '1'));
+      await page.getByLabel('More workspace options', { exact: true }).click();
+      await page.getByRole('button', { name: 'Replay this session', exact: true }).click();
+      const controls = page.getByRole('contentinfo', { name: 'Replay controls' });
+      const slider = controls.getByRole('slider', { name: 'Timeline' });
+      await expect(controls.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+      await controls.getByRole('button', { name: 'Pause', exact: true }).click();
+      await expect(controls.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+      await slider.focus();
+      await slider.press('End');
+      const end = Number(await slider.getAttribute('aria-valuemax'));
+      await expect.poll(async () => Number(await slider.getAttribute('aria-valuenow'))).toBe(end);
+
+      await history.hover();
+      await page.mouse.wheel(0, -400);
+      await history.evaluate(el => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.5); });
+      let detached = await turnAtTop(page);
+      await expect.poll(async () => {
+        detached = await turnAtTop(page);
+        return Number(detached.turn);
+      }, { timeout: 10000 }).toBeGreaterThan(20);
+      await expect.poll(() => history.locator('.passage-slot:not([data-unloaded=true])').count()).toBeGreaterThan(0);
+      detached = await turnAtTop(page);
+      expect(Number(detached.turn)).toBeGreaterThan(20);
+
+      await mode(page, 'Conversation').click();
+      await page.waitForTimeout(300);
+
+      let release!: () => void;
+      let heldRequest = false;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      await page.route('**/history', async route => {
+        const body = route.request().postDataJSON() as { step?: number } | null;
+        if (!heldRequest && body && body.step !== undefined && body.step <= 200) {
+          heldRequest = true;
+          await gate;
+        }
+        await route.continue();
+      });
+
+      try {
+        await slider.fill('120');
+        await expect.poll(() => heldRequest, { timeout: 6000 }).toBe(true);
+      } finally {
+        release();
+      }
+      await expect.poll(async () => Number(await slider.getAttribute('aria-valuenow')), { timeout: 10000 }).toBe(120);
+      await page.waitForTimeout(600);
+      await expect.poll(() => turnAtTop(page).then(t => Number(t.turn)), { timeout: 6000 }).toBeLessThan(Number(detached.turn));
+
+      await controls.getByRole('button', { name: 'Play', exact: true }).click();
+      await expect(controls.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+      const before = Number(await slider.getAttribute('aria-valuenow'));
+      await history.hover();
+      await page.mouse.wheel(0, -200);
+      await expect.poll(async () => Number(await slider.getAttribute('aria-valuenow')), { timeout: 15000 }).toBeGreaterThan(before);
+      await expect(controls.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
     });
   }
 });

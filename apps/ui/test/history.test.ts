@@ -41,4 +41,54 @@ describe('normal history and optional replay', () => {
     useApp.getState().showHistory();
     expect(useApp.getState()).toMatchObject({ mode: 'history', step: bundle.projection.timeline.length, playing: false });
   });
+
+  it('re-attaches camera on explicit transport seek without resetting detached playback', async () => {
+    await useApp.getState().openRecording(bundle.recording.id);
+    useApp.getState().togglePlay();
+    expect(useApp.getState()).toMatchObject({ mode: 'replay', playing: true, follow: true });
+    useApp.setState({ follow: false, selectedOp: bundle.projection.operations[0]?.id });
+
+    // Passive timer step advance preserves detached reading and selection.
+    useApp.getState().seek(2);
+    expect(useApp.getState()).toMatchObject({
+      mode: 'replay',
+      step: 2,
+      playing: true,
+      follow: false,
+      selectedOp: bundle.projection.operations[0]?.id,
+    });
+
+    // Search/link hold-seek preserves follow:false when keepFollow is passed.
+    useApp.getState().seek(3, { hold: true, keepFollow: true });
+    expect(useApp.getState()).toMatchObject({
+      mode: 'replay',
+      step: 3,
+      playing: false,
+      held: true,
+      follow: false,
+      selectedOp: bundle.projection.operations[0]?.id,
+    });
+
+    // Seeking while an operation inspector is open preserves selectedOp so step inspection works.
+    useApp.getState().seek(4, { hold: true });
+    expect(useApp.getState()).toMatchObject({
+      mode: 'replay',
+      step: 4,
+      playing: false,
+      held: true,
+      selectedOp: bundle.projection.operations[0]?.id,
+    });
+
+    // Explicit transport seek without an open inspector follows the seek destination and clears prompt navigation.
+    useApp.setState({ selectedOp: undefined, follow: false, promptStep: 2 });
+    useApp.getState().seek(5, { hold: true });
+    expect(useApp.getState()).toMatchObject({
+      mode: 'replay',
+      step: 5,
+      playing: false,
+      held: true,
+      follow: true,
+      promptStep: undefined,
+    });
+  });
 });

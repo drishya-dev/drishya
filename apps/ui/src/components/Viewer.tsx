@@ -901,7 +901,7 @@ function Search({ projection }: { projection: Projection }) {
         target=searchDestination(loaded.projection??projection,obs,loaded.historyPage?.scene);
       }
       if(!target){setError('No readable history location was recorded for this result.');return;}
-      if(initial.mode==='replay')seek(target.step,{hold:true});
+      if(initial.mode==='replay')seek(target.step,{hold:true,keepFollow:true});
       set({selectedOp:target.kind==='operation'?target.id:undefined,expandedOp:undefined,promptStep:target.kind==='prompt'?target.step:undefined,focusObservationId:target.kind==='prose'?obs:undefined,searchOpen:false});
       if(initial.historyPage)await initial.loadHistoryWindow(target.kind==='prompt'?{promptStep:target.step}:target.kind==='operation'?{selectedOperationId:target.id}:{observationId:obs});
     }catch(error){if(current())set({error:(error as Error).message});}
