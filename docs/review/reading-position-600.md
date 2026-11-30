@@ -1,6 +1,6 @@
 # Work and Conversation reading position at 600 px
 
-Issue [#570](https://github.com/drishya-dev/drishya/issues/570) tracks the tall-run reading journey. [#555](https://github.com/drishya-dev/drishya/pull/555) already owns two changes relevant to it. The reading comparison below uses those changes separately from its reasoning-motion sampler. This is an investigation record. The 50% and ready 80% cases passed with the open #555 reading changes. Acceptance remains open for Prompt Rail cancellation and the fresh-worker 80% setup.
+Issue [#570](https://github.com/drishya-dev/drishya/issues/570) tracks the tall-run reading journey. [#555](https://github.com/drishya-dev/drishya/pull/555) already owns two changes relevant to it. The reading comparison below uses those changes separately from its reasoning-motion sampler. This is an investigation record. The 50% and ready 80% cases passed with the open #555 reading changes. The 29 November continuation below records the integrated Prompt Rail correction and the separate fixture-readiness work.
 
 ## Reproduction and expected location
 
@@ -59,7 +59,7 @@ The same genuine session for each harness was imported read-only into a scratch 
 
 All 24 candidate round trips retained the Conversation turn and exact Work passage within the bound. All positions were found on both builds. The scratch probe disabled presentation motion through the existing test URL to isolate allocation geometry. The original tall-run journeys exercised default motion.
 
-## Remaining checks on #555
+## Follow-up cases identified in the initial investigation
 
 The matched 50% and ready 80% controls support the existing reading changes as the dependency for the product defect. This investigation records the reproduced Prompt Rail defect for that same owner and leaves the code and hosted policy in their existing branches. The full gate remains on hold.
 
@@ -67,3 +67,25 @@ The matched 50% and ready 80% controls support the existing reading changes as t
 - Hold the second Conversation page response and reverse modes before the intended material mounts. Record whether the intermediate viewport has usable material and require the original Work passage and offset after release. Loaded rapid switches passed here. This delayed reverse remains a separate case.
 - In explicit sequence replay, detach Follow and establish a mode anchor. Seek to a different step while the old page is held, then release it. Require the seek destination to remain authoritative and confirm that active playback progresses independently of subsequent reading.
 - Make the synthetic 80% setup wait for the full projection before measuring its scroll range. Recheck the journey in both a fresh worker and the existing file order with the same less-than-95% setup assertion, turn check and 8 px bound.
+
+## 29 November continuation
+
+During the follow-up, #555 advanced from `59274826` to `ed57b5f2`. Yash merged the current main base into that PR and added a single `leaveHome()` call at Prompt Rail activation, with browser cases at both supported widths. That is the production correction for the Prompt Rail path. Work on the other cases stays on a focused branch because the PR head advanced concurrently. [Maintainer's correction](https://github.com/drishya-dev/drishya/commit/ed57b5f2) · [Issue #570](https://github.com/drishya-dev/drishya/issues/570#issuecomment-7254899211)
+
+Two stricter synthetic Prompt Rail journeys were run on the rebuilt previous head and again with the same one-line correction. On the previous head the selected destination did not enter the viewport at either width. With the correction both journeys found the exact destination, changed the layout above it by 40 px and retained it within the existing 8 px bound. Both comparisons used one Edge worker, zero skips and zero retries. This is focused evidence for the cancellation, independent of the earlier reasoning sampler.
+
+The separate 80% fixture correction waits for the full 10,710-step timeline in rendered status before measuring the scroll range. The recent-first page exposes only 1,261 recorded steps, so it cannot satisfy that readiness condition. The isolated 600 px journey passed with its original fractional position, turn and offset assertions, one Edge worker, zero retries and zero skips. The test setup is a separate commit from any production correction.
+
+A fresh counts-only scratch check on the rebuilt `ed57b5f2` UI verified the exact rail destination through a delayed 40 px layout change at both widths for Claude Code `rec_50c3031b` (7,879,647 bytes, 1,394 observations) and Codex `rec_4ebf4d5e` (9,688,457 bytes, 3,341 observations). All four destinations stayed visible within 8 px of their post-jump offset. The same Claude Code run passed 12 ordinary mode round trips. The Codex route probe did not find a satisfiable tall-run starting position in six attempts in that run, so those ordinary cases are not counted as fresh exact-head passes. This is independent of the earlier 24 round trips on the two-commit overlay.
+
+## 30 November integration
+
+A maintainer squash-merged #555 as `c56231ea` and removed its source branch. The Prompt Rail fix is in main. The remaining changes were moved to the separate `codex/reading-position-followup` branch based on `8429be99`, which includes the later browser-fixture wiring. [Merged #555](https://github.com/drishya-dev/drishya/pull/555)
+
+- **Rapid reversal.** A held history response exposed a return to the correct Work passage at about −46 px instead of the original −1,200 px. The mode switch had no suitable readable material in the intermediate viewport. It could either discard both anchors on a missing hit or use loaded overscan below the viewport. The correction limits capture to intersecting material and retains a valid saved return anchor while the viewport is unloaded. It restores the exact Work passage within the original 8 px bound before and after the delayed response.
+- **Obsolete errors.** A delayed 503 allowed the previous recording to show a history error in the new recording. Window failures now use the same newest-request and recording-identity check as successful responses. The unit test rejects an obsolete request and a current request for the same recording, proving the current error still reaches its caller.
+- **Pending navigation.** The 600 and 1440 px browser controls hold a real page response while reversing a mode switch, activating a different Prompt Rail chapter, seeking backward in replay and opening another recording. They release the held response only after the new view is established. The out-of-order controls preserve the intended exact passage, chapter or committed replay cutoff. The replay clock path itself has no production change.
+
+The focused [draft #575](https://github.com/drishya-dev/drishya/pull/575) is at `7c69df3c`. The production commits are `40a68c7d` (obsolete failures) and `795e041d` (rapid reversal). Both project typechecks and 24 focused units passed. The rebuilt production candidate's ordered browser run passed 24/25, including all 13 original cases, with a 1440 px rapid reversal failing on offset. After adding reader setup via wheel, the two reversal and two backward seek cases passed 4/4. The wider focused run then passed 9/11, including both reversals, both held Prompt Rail cases, both obsolete 503 cases and the replay-clock independence test. Its two failures occurred before the asserted navigation: one tall run did not align and one wheel did not reach history. The final gutter-based setup reran the two strict Prompt Rail and two backward seek cases, all 4/4. Local browser runs used one Edge worker, zero retries and zero skips. A full file-order rerun after the final fixture-only adjustment remains open, along with forward-seek stress coverage.
+
+On the final production build, a scratch verification with a real history-gutter wheel before each start passed 24/24 mode round trips and 4/4 exact Prompt Rail late-layout checks. The same Claude Code `rec_50c3031b` (7,879,647 bytes / 1,394 observations) and Codex `rec_4ebf4d5e` (9,688,457 bytes / 3,341 observations) were checked at both widths. The improved setup resolved the initially unplaceable Codex starts. No native playback/capture change or whole-gate result is claimed, and genuine delayed-seek and previous-recording response scheduling were not exercised.
