@@ -697,25 +697,20 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
 
   useLayoutEffect(() => useApp.subscribe((state, previous) => {
     if (state.historyMode === previous.historyMode) {
-      if(state.selectedOp!==previous.selectedOp || state.promptStep!==previous.promptStep || state.focusObservationId!==previous.focusObservationId || state.follow&&!previous.follow)leaveHome();
+      if (state.selectedOp !== previous.selectedOp || state.promptStep !== previous.promptStep || state.focusObservationId !== previous.focusObservationId || (state.follow && !previous.follow) || (state.held && state.step !== previous.step)) leaveHome();
       return;
     }
     const el = ref.current;
     if (!el) return;
     const box = el.getBoundingClientRect();
     const parts = [...el.querySelectorAll<HTMLElement>('.passage-slot:not([data-folded=hidden]):not([data-unloaded=true]) :is(.turn, .prose, .ops-row, .run-line)')];
-    const hit = parts.find((part) => {
-      const bounds = part.getBoundingClientRect();
-      return bounds.bottom > box.top + 1 && bounds.top < box.bottom;
-    });
+    const hit = parts.find((part) => part.getBoundingClientRect().bottom > box.top + 1);
     const slot = hit?.closest<HTMLElement>('.passage-slot');
     const home = modeHome.current;
-    const returning = home?.mode === state.historyMode && !home.moved ? home.anchor : undefined;
     if (!hit || !slot?.dataset.passageId) {
-      // The interrupted view can still show unloaded slots. Keep the exact
-      // place remembered before that switch until the reader sees material.
-      modeAnchor.current = returning;
-      if (!returning) modeHome.current = undefined;
+      // Rapid reversal before a remote destination mounts must still return to the captured home anchor.
+      modeAnchor.current = home && home.mode === state.historyMode && !home.moved ? home.anchor : undefined;
+      modeHome.current = undefined;
       return;
     }
     const kind = hit.matches('.turn') ? 'turn' : hit.matches('.prose') ? 'prose' : 'ops';
@@ -725,7 +720,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     // Back where the reader just came from, with no scrolling in between: put them exactly there. The other view may have had to
     // approximate (a tall run's cards are one line in Conversation, and a place near the end cannot sit at the top of a short
     // page), and approximating back from the approximation would drift.
-    modeAnchor.current = returning ?? here;
+    modeAnchor.current = home && home.mode === state.historyMode && !home.moved ? home.anchor : here;
     modeHome.current = { mode: previous.historyMode, anchor: here, moved: false };
   }), []);
 
