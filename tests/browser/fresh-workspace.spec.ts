@@ -66,10 +66,18 @@ test('prompt minimize and reversal share measured bounds without changing layout
 
 test('toolbox minimizes from actual bounds and keeps its compact icon and independent scroll',async({page})=>{
  await page.goto(server.launchUrl);await expect(page.locator('.home')).toBeVisible();await page.goto(`${server.url}/?experience=modern#/r/${ids['claude-code']}`);
- const toolbox=page.locator('.modern-tool-station');await expect(toolbox).toBeVisible();const before=(await toolbox.boundingBox())!;
+ const toolbox=page.locator('.modern-tool-station');await expect(toolbox).toBeVisible();
+ // Inventory may arrive and recenter the expanded dock before the click. The
+ // morph's origin is its actual click-time bounds, not an earlier IPC snapshot.
+ const captureBefore=await toolbox.evaluateHandle(node=>{
+  let before:{x:number;y:number;width:number;height:number}|undefined;
+  node.addEventListener('click',()=>{const box=node.getBoundingClientRect();before={x:box.x,y:box.y,width:box.width,height:box.height};},{capture:true,once:true});
+  return ()=>{if(!before)throw Error('Toolbox click was not captured');return before;};
+ });
  // Pause at creation so an IPC round trip cannot outlast the morph before measurement.
  const restoreToolboxAnimation=await pauseSurfaceAtCreation(toolbox);
  await toolbox.getByRole('button',{name:'Minimize toolbox',exact:true}).click();
+ const before=await captureBefore.evaluate(read=>read());await captureBefore.dispose();
  const start=await toolbox.evaluate(node=>{for(const animation of node.getAnimations({subtree:true})){animation.pause();animation.currentTime=0;}const box=node.getBoundingClientRect();return {x:box.x,y:box.y,width:box.width,height:box.height};});
  for(const key of ['x','y','width','height'] as const)expect(Math.abs(start[key]-before[key]),key).toBeLessThan(1.5);
  expect((await toolbox.locator('[data-surface-label] svg').boundingBox())!.height).toBeLessThan(24);
@@ -1335,7 +1343,7 @@ test('an unexpected rendering failure has a usable recovery surface instead of a
   await expect(page.locator('.mh-home')).toBeVisible();
 });
 
-test('Modern three palettes cover Home and session surfaces, and HUD controls retain the prompt draft',async({page})=>{
+test('Saved palette choices cover Home and session surfaces, and HUD controls retain the prompt draft',async({page})=>{
   await page.setViewportSize({width:1440,height:960});
   await page.goto(server.launchUrl);await expect(page.locator('.home')).toBeVisible();
   await expect(page.locator('.mh-header').getByRole('button',{name:'Demo',exact:true})).toHaveCount(0);
@@ -1344,9 +1352,9 @@ test('Modern three palettes cover Home and session surfaces, and HUD controls re
     await page.getByRole('button',{name:'Workspace settings',exact:true}).click();
     await page.getByRole('button',{name:name!,exact:true}).click();
     await expect(page.locator('html')).toHaveAttribute('data-palette',palette!);
-    const expectedBase:Record<string,string>={jet:'rgb(0, 0, 0)',paper:'rgb(246, 249, 251)',midnight:'rgb(7, 13, 27)'};
+    const expectedBase:Record<string,string>={jet:'rgb(0, 0, 0)',paper:'rgb(239, 237, 232)',midnight:'rgb(3, 6, 13)'};
     expect(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor)).toBe(expectedBase[palette!]);
-    const expectedFocus:Record<string,string>={jet:'rgb(79, 156, 255)',paper:'rgb(3, 106, 143)',midnight:'rgb(141, 184, 255)'};
+    const expectedFocus:Record<string,string>={jet:'rgb(79, 156, 255)',paper:'rgb(0, 100, 134)',midnight:'rgb(141, 184, 255)'};
     expect(await page.locator('html').evaluate(el=>{const probe=document.createElement('i');probe.style.color='var(--focus)';el.append(probe);const colour=getComputedStyle(probe).color;probe.remove();return colour;})).toBe(expectedFocus[palette!]);
     await page.getByRole('button',{name:'Close Workspace settings',exact:true}).click();
     await page.screenshot({path:resolve(`.local/palette-${palette}-home.png`)});

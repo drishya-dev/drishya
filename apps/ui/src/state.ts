@@ -1,3 +1,5 @@
+import {parseThemePreference, type ThemePreference} from './lib/theme-preference.ts';
+export type {ThemePreference} from './lib/theme-preference.ts';
 import {setCheckoutContext, wholeHistoryArrived} from './api.ts';
 import { probeStage } from './lib/live-probe.ts';
 // UI state. Durable data (projection, graph) is loaded once per recording; what is on screen is
@@ -196,8 +198,11 @@ export const useApp = create<State>((set, get) => ({
     const memory = workspaceMemory(src);
     if (opts.at !== undefined || opts.play) memory.clear(id);
     const saved = memory.session(id).get('location') as (Partial<State> & { start?: number }) | undefined;
+    // Restore before awaiting data: controls are already usable while the
+    // projection loads, and their deliberate changes must win over this snapshot.
+    const { start: _start, ...location } = saved ?? {};
     setCheckoutContext(id);
-    set({ checkoutId:undefined,checkoutRoot:undefined,checkoutPrefix:undefined, error: undefined, replayDiagnostics: opts.at !== undefined || !!opts.play, promptStep: undefined, developerWorkspace: false, compareOpen: false, recordingId: id, projection: undefined, historyPage: undefined, graph: undefined, mapFocusPath: undefined, selectedOp: undefined, expandedOp: undefined, focusObservationId: undefined, readingPassageId: undefined, filter: undefined, screen: 'viewer', held: false, follow: true, briefingOpen: false, searchOpen: false, screenView: undefined, trailAt: undefined, currentFile: undefined, filePanel: undefined, filePanelFocus: undefined, filePanelEvidence: undefined, filePanelLine: undefined, explore: false, compareAgents: false });
+    set({ checkoutId:undefined,checkoutRoot:undefined,checkoutPrefix:undefined, error: undefined, replayDiagnostics: opts.at !== undefined || !!opts.play, promptStep: undefined, developerWorkspace: false, compareOpen: false, recordingId: id, projection: undefined, historyPage: undefined, graph: undefined, mapFocusPath: undefined, selectedOp: undefined, expandedOp: undefined, focusObservationId: undefined, readingPassageId: undefined, filter: undefined, screen: 'viewer', held: false, follow: true, briefingOpen: false, searchOpen: false, screenView: undefined, trailAt: undefined, currentFile: undefined, filePanel: undefined, filePanelFocus: undefined, filePanelEvidence: undefined, filePanelLine: undefined, explore: false, compareAgents: false, ...location });
     const current = newest('projection');
     let opened = () => {};
     const mine = { id, done: new Promise<void>(resolve => { opened = resolve; }) };
@@ -225,8 +230,7 @@ export const useApp = create<State>((set, get) => ({
       const mode = opts.at === undefined && !opts.play ? 'history' : 'replay';
       const total = page?.scene.total ?? projection.timeline.length;
       const step = mode === 'history' || opts.at === 'end' ? total : Math.max(0, Math.min(opts.at ?? 0, total));
-      const { start: _start, ...location } = saved ?? {};
-      set({ ...location, error: undefined, projection, historyPage: page, recording, recordings, renderedRevisions: page?.revisions ?? revisionsOf(recordings), mode, step, playing: mode === 'replay' && !!opts.play && step < total });
+      set({ error: undefined, projection, historyPage: page, recording, recordings, renderedRevisions: page?.revisions ?? revisionsOf(recordings), mode, step, playing: mode === 'replay' && !!opts.play && step < total });
       if (!page?.partial) wholeHistoryArrived();
       // Settle before the live-start reload below, which would otherwise wait on this open.
       settle();
@@ -383,16 +387,10 @@ export function setMapVisible(on: boolean) {
   }
 }
 
-/** Jet (stored as 'dark') is the signature default: matte black and champagne gold. Midnight is the cooler option. */
-export type ThemePreference = 'midnight' | 'dark' | 'light' | 'system';
-
-/** Release 1 ships Jet Black ('dark'), Daylight ('light') and Midnight. Retired presets fall back to Jet Black, or Daylight for the light one (Royal).
- *  The map lives inside the function: the store above calls it while this module is still initialising, before a module-level constant exists. */
+/** Preserve saved IDs and the Jet Black default; new palettes remain review candidates. */
 function storedTheme(): ThemePreference {
   try {
-    const retired: Record<string, ThemePreference> = { mocha: 'dark', nord: 'dark', gruvbox: 'dark', tokyo: 'light' };
-    const value = localStorage.getItem('drishya.theme');
-    return ['midnight','light','system'].includes(value ?? '') ? value as ThemePreference : retired[value ?? ''] ?? 'dark';
+    return parseThemePreference(localStorage.getItem('drishya.theme'));
   } catch {
     return 'dark';
   }
