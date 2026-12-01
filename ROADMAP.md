@@ -14,14 +14,15 @@ What is planned for Drishya, in plain words. This is a direction, not a promise:
 - **Antigravity live acceptance (AG-3).** Genuine runs covered live, background command completion, exact child navigation and restart. [Acceptance record](docs/review/antigravity-ag3-live.md)
 - **Storage management (STORE-1).** Settings shows imported-session usage and clears selected imported data while preserving native journals. [Implementation and acceptance](docs/review/store-1-local-storage.md)
 - **Native question cards.** Terminal-started questions tell the user where to answer. Drishya-driven Codex answers were verified end to end. A fresh signed-in Claude Code answer remains open. [Issue #543](https://github.com/drishya-dev/drishya/issues/543)
+- **Lit files on the map (MAP-3).** Recorded file activity highlights files on the repository map. [Merged PR #555](https://github.com/drishya-dev/drishya/pull/555)
+- **More palettes (UI-40).** Neutral, Chalk, Smoked Slate and Aubergine are approved and merged. Jet Black remains the default. [Merged PR #559](https://github.com/drishya-dev/drishya/pull/559)
 
 ## Under review and in progress
 
 - **Antigravity metadata.** Further local-database enrichment (AG-6) is planned. Prompt presentation and workspace evidence are tracked in [#541](https://github.com/drishya-dev/drishya/issues/541).
 - **Drishya inside a harness.** The focused embed restoration needs fresh native invocation and genuine desktop-host pane acceptance. [Draft PR #563](https://github.com/drishya-dev/drishya/pull/563)
-- **Lit files on the map (MAP-3).** The change highlights files backed by recorded activity. The local full gate still has unresolved failures. [PR #555](https://github.com/drishya-dev/drishya/pull/555)
+- **Reading-position follow-up.** The merged reading fixes have a further delayed-page navigation and stale-error guard under review. Historical full-gate limitations remain recorded; a merged change does not replace integrated acceptance. [PR #575](https://github.com/drishya-dev/drishya/pull/575)
 - **Repository setup.** The open session should show Files and the map when its workspace is identified after first open. [Issue #542](https://github.com/drishya-dev/drishya/issues/542)
-- **More palettes (UI-40).** The palette candidates are under review and need Yash’s selection. [Draft PR #559](https://github.com/drishya-dev/drishya/pull/559)
 - **Additional acceptance.** Signed-in native controller journeys, desktop computer use, long-session motion and the physical platform checks remain separate acceptance work. Journals of 160 MB and above remain outside the documented performance range pending a new real-journal matrix. [Performance record](docs/PRODUCT_WORK_HISTORY.md#perf-3)
 
 ## Harnesses being explored
