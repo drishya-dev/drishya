@@ -1,6 +1,6 @@
 # CONNECT-4 — repository setup before entering a session
 
-7 November 2026 · **Proposal only, awaiting the builders' decision. Nothing below is implemented.**
+7 November 2026 · Original proposal, followed by the [approved builder decision](#decision-yash-with-claude-7-november) and the [Modern Home implementation](#modern-home-implementation).
 
 ## What FILES-13 established
 
@@ -86,3 +86,11 @@ The proposal is approved with four adjustments toward Yash's ask ("all permissio
 - **CONNECT-4b** (presentation, Claude in Clarity): the one-click setup sheet on first open, and the Settings list of remembered checkouts with revoke. After CONNECT-4a, FINISH-0b (overlays) and alongside FINISH-1 (Home and session open).
 
 Everything else in this document stands: no grant crosses checkouts silently, recorded-only viewing always works, no native policy, configuration or credential changes, and no persisted source bodies.
+
+## Modern Home implementation
+
+Modern Home checks the selected recording's workspace access before opening it. A validated remembered grant opens directly. For an unapproved checkout, the sheet shows the recorded path and starts the existing setup and CLI readiness check. Recorded-only opening remains available during that check. The sheet applies to selection and import from Home. Direct recording links keep their existing entry path.
+
+The setup request returns the identity shown to the user, while the existing approval endpoint previously approved the checkout it found at submission time. The sheet sends that expected identity with the approval request. The daemon validates it before changing access and again before publishing a current-file grant. Existing in-session approval callers keep their existing request shape. CLI readiness is informational, and session control still requires the usual explicit actions.
+
+The remembered checkout inventory and revocation UI are tracked in [#578](https://github.com/drishya-dev/drishya/pull/578).

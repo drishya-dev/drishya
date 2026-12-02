@@ -53,6 +53,17 @@ it('changing remembered to temporary approval removes the saved grant',async()=>
   expect(f.access.status(f.id)).toMatchObject({approved:true,remembered:false});
   expect((await new WorkspaceAccess(f.app).restoreStatus(f.id)).approved).toBe(false);
 });
+it.each([false, true])('refuses stale setup identity before granting checkout access (remember=%s)', async remember => {
+  const f = await fixture();
+  const setup = await f.access.setup(f.id);
+  await rename(f.root, f.root + '-original');
+  await mkdir(f.root);
+  await writeFile(join(f.root, 'file.ts'), 'export const replacement = true;');
+  await expect(f.access.approve(f.id, remember, setup.identity)).rejects.toThrow('The checkout changed');
+  expect(f.access.status(f.id).approved).toBe(false);
+  expect(f.app.store.getRecording(f.id)?.graphRoot).toBeUndefined();
+  expect(await f.access.remembered.list()).toEqual([]);
+});
 it('restores one exact checkout through a directory alias and its canonical spelling, including revocation',async()=>{
   const f=await fixture(),canonical=await realpath(f.root),alias=join(f.dir,'checkout-alias');
   await symlink(canonical,alias,process.platform==='win32'?'junction':'dir');
