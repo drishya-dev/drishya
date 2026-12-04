@@ -53,6 +53,19 @@ it('changing remembered to temporary approval removes the saved grant',async()=>
   expect(f.access.status(f.id)).toMatchObject({approved:true,remembered:false});
   expect((await new WorkspaceAccess(f.app).restoreStatus(f.id)).approved).toBe(false);
 });
+it.each([false, true])('opens an approved setup before building its map (remember=%s)', async remember => {
+  const f = await fixture();
+  const setup = await f.access.setup(f.id);
+  expect(setup.identity).toBeDefined();
+  const graph = vi.spyOn(f.app, 'graph');
+  try {
+    await expect(f.access.approve(f.id, remember, setup.identity)).resolves.toMatchObject({ approved: true, remembered: remember });
+    expect(graph).not.toHaveBeenCalled();
+    expect((await f.app.graph(f.id)).nodes).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'file.ts' })]));
+  } finally {
+    graph.mockRestore();
+  }
+});
 it.each([false, true])('refuses stale setup identity before granting checkout access (remember=%s)', async remember => {
   const f = await fixture();
   const setup = await f.access.setup(f.id);

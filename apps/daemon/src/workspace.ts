@@ -133,6 +133,7 @@ export class WorkspaceAccess {
     // Reject a stale preview before replacing any grant or approving the map.
     const setupIdentity = expectedIdentity === undefined ? undefined : await checkSetupIdentity();
     if ((this.rootEpoch.get(key) ?? 0) !== previousEpoch) throw new HttpError(409, 'Workspace access changed during approval.');
+    const publishGraph = setupIdentity ? this.app.prepareGraphRootApproval(id, capturedRoot) : undefined;
     // Changing this session's choice must not revoke another session's temporary grant.
     // Explicit revoke still invalidates every reader of the exact checkout.
     const epoch = previousEpoch + 1;
@@ -141,12 +142,16 @@ export class WorkspaceAccess {
     this.contextIdentity.delete(id);
     for(const image of this.imageGrants.keys())if(image.startsWith(id+'\0'))this.imageGrants.delete(image);
     const identity=setupIdentity ?? (remember||id.includes('~')?await checkoutIdentity(capturedRoot):undefined);
-    // Uses the existing drive/home checks; the API cannot select an arbitrary root.
-    await this.app.approveGraphRoot(id, setupIdentity ? capturedRoot : undefined);
-    const root = setupIdentity ? (await checkSetupIdentity()).root : await realpath(capturedRoot);
-    if((this.rootEpoch.get(key)??0)!==epoch)throw new HttpError(409,'Workspace access changed during approval.');
-    if(remember&&identity) {await this.remembered.remember(capturedRoot,identity,()=>(this.rootEpoch.get(key)??0)===epoch);this.rememberedSessions.add(id);}
-    if((this.rootEpoch.get(key)??0)!==epoch)throw new HttpError(409,'Workspace access changed during approval.');
+    if (!publishGraph) await this.app.approveGraphRoot(id);
+    const root = setupIdentity?.root ?? await realpath(capturedRoot);
+    const stillCurrent = () => (this.rootEpoch.get(key) ?? 0) === epoch
+      && (!setupIdentity || this.knownRecordingRoot(id) === capturedRoot);
+    if (!stillCurrent()) throw new HttpError(409, 'Workspace access changed during approval.');
+    if (remember && identity) await this.remembered.remember(capturedRoot, identity, stillCurrent);
+    if (!stillCurrent()) throw new HttpError(409, 'Workspace access changed during approval.');
+    // Setup publishes consent only after the checkout grant is validated. The map builds on demand.
+    publishGraph?.();
+    if (remember && identity) this.rememberedSessions.add(id);
     if(identity && (id.includes('~') || (setupIdentity && !remember))) this.contextIdentity.set(id,identity);
     this.grants.set(id, root);
     return this.status(id);

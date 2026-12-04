@@ -250,15 +250,21 @@ export class App {
    * Approves scanning a recording's captured root for the map. Only that root can be approved over
    * the API (no arbitrary folders), and never a drive root or the home folder.
    */
-  async approveGraphRoot(id: string, root?: string): Promise<RepoGraph> {
+  prepareGraphRootApproval(id: string, root?: string): () => void {
     const rec = this.workspaceRecording(id);
     const captured = rec.workspaceRoot;
     if (!captured) throw new HttpError(400, 'this recording captured no workspace root');
     if (root !== undefined && (typeof root !== 'string' || resolve(root) !== resolve(captured))) throw new HttpError(400, 'only the captured workspace root can be approved');
     const why = this.unscannable(captured);
     if (why) throw new HttpError(400, `the captured root ${why}`);
-    if (this.checkouts.has(id)) this.checkoutGraphs.add(id);
-    else this.store.updateRecordingMeta(id, { graphRoot: captured });
+    return () => {
+      if (this.checkouts.has(id)) this.checkoutGraphs.add(id);
+      else this.store.updateRecordingMeta(id, { graphRoot: captured });
+    };
+  }
+
+  async approveGraphRoot(id: string, root?: string): Promise<RepoGraph> {
+    this.prepareGraphRootApproval(id, root)();
     return this.graph(id, true);
   }
 
