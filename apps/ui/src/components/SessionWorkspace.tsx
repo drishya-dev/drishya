@@ -73,6 +73,7 @@ import { openChanges } from '../lib/open-changes.ts';
 import { isQuestionTool } from '../lib/ask-question.ts';
 
 interface Connection {
+  accessRevision?: number;
   submitting?: boolean; submit: (prompt: string, exclusive: boolean, attachments?: PromptAttachment[], options?: TurnOptions) => Promise<void>;
   workspace?: WorkspaceStatus; controller?: ControllerStatus; error?: string;
   acknowledged?:boolean; acknowledge?:(value:boolean)=>void;
@@ -80,7 +81,7 @@ interface Connection {
 }
 const SessionContext = createContext<Connection>({ refresh: async () => {}, approve: async () => {}, submit: async () => {} });
 export const useSessionWorkspace = () => useContext(SessionContext);
-const ReadingContext=createContext<Pick<Connection,'workspace'|'approve'>>({approve:async()=>{}});
+const ReadingContext=createContext<Pick<Connection,'workspace'|'approve'|'accessRevision'>&{accessEpoch?:{current:number}}>({approve:async()=>{}});
 export const useReadingWorkspace=()=>useContext(ReadingContext);
 
 
@@ -92,12 +93,14 @@ export function SessionWorkspaceProvider({ children }: { children: ReactNode }) 
   const developerWorkspace=useApp(s=>s.developerWorkspace);
   const [readingWorkspace,setReadingWorkspace]=useState<WorkspaceStatus&{checkoutId:string}>();
   const [readingRevision,setReadingRevision]=useState(0);
+  const [accessRevision,setAccessRevision]=useState(0),accessEpoch=useRef(0);
   useEffect(()=>{const refresh=()=>setReadingRevision(value=>value+1);window.addEventListener('drishya-checkout-changed',refresh);return()=>window.removeEventListener('drishya-checkout-changed',refresh);},[]);
   useEffect(()=>{
     setReadingWorkspace(undefined);
-    if(!checkoutId)return;
+    if(!checkoutId||source?.kind!=='daemon')return;
     let active=true;
-    void workspaceApi.status(checkoutId).then(value=>{if(active)setReadingWorkspace({...value,checkoutId});}).catch(()=>{});
+    const epoch=accessEpoch.current;
+    void workspaceApi.status(checkoutId).then(value=>{if(active&&epoch===accessEpoch.current)setReadingWorkspace({...value,checkoutId});}).catch(()=>{});
     return()=>{active=false;};
   },[checkoutId,source,readingRevision]);
   useEffect(()=>{
@@ -141,6 +144,19 @@ export function SessionWorkspaceProvider({ children }: { children: ReactNode }) 
   const refresh = async () => {
     await Promise.all([refreshWorkspace(), refreshController()]);
   };
+  useEffect(()=>{
+    if(source?.kind!=='daemon')return;
+    const changed=()=>{
+      // Revalidate from the server; paths and repository groups are not grant identities.
+      accessEpoch.current++; workspaceRevision.current++;
+      setWorkspace(undefined); setReadingWorkspace(undefined);
+      setAccessRevision(value=>value+1); setReadingRevision(value=>value+1);
+      useApp.setState({graph:undefined});
+      void refreshWorkspace();
+    };
+    window.addEventListener('drishya-checkout-access-changed',changed);
+    return()=>window.removeEventListener('drishya-checkout-access-changed',changed);
+  },[id,source]);
   useEffect(() => {
     setWorkspace(undefined); setController(undefined); setWorkspaceError(undefined); setControllerError(undefined); setSubmitting(false); acknowledge(false);
     let active = true; let busy = false; let timer: ReturnType<typeof setTimeout>;
@@ -171,20 +187,22 @@ export function SessionWorkspaceProvider({ children }: { children: ReactNode }) 
   useEffect(()=>{
     if (!eligible || !workspace?.approved || !recordedRoot || workspace.root !== recordedRoot || checkoutId) return;
     let active = true;
+    const epoch=accessEpoch.current;
     void source!.graph(id!).then(graph => {
       const state = useApp.getState();
-      if (active && state.source === source && state.recordingId === id && state.recording?.workspaceRoot === recordedRoot && !state.checkoutId) useApp.setState({ graph });
+      if (active && epoch===accessEpoch.current && state.source === source && state.recordingId === id && state.recording?.workspaceRoot === recordedRoot && !state.checkoutId) useApp.setState({ graph });
     }).catch(() => {});
     return () => { active = false; };
-  }, [id, source, workspace?.approved, workspace?.root, recordedRoot, checkoutId]);
+  }, [id, source, workspace?.approved, workspace?.root, recordedRoot, checkoutId, accessRevision]);
   useEffect(() => { if (['connecting', 'running', 'approval'].includes(controller?.state ?? '')) wake.current?.(); }, [controller?.state]);
   const approve = async (remember=false) => {
     if (!eligible) return;
+    const epoch=accessEpoch.current;
     ++revision.current;
     ++workspaceRevision.current;
     const w = await workspaceApi.approve(id!,remember);
     const graph = await source!.graph(id!);
-    if (useApp.getState().source !== source || useApp.getState().recordingId !== id) return;
+    if (epoch!==accessEpoch.current || useApp.getState().source !== source || useApp.getState().recordingId !== id) return;
     ++revision.current;
     ++workspaceRevision.current;
     setWorkspace(w); setWorkspaceError(undefined); if(!useApp.getState().checkoutId)useApp.setState({ graph });
@@ -205,12 +223,13 @@ export function SessionWorkspaceProvider({ children }: { children: ReactNode }) 
   const approveReading=async(remember=false)=>{
     if(!checkoutId)return approve(remember);
     const target=checkoutId;
+    const epoch=accessEpoch.current;
     const value=await workspaceApi.approve(target,remember);
     const graph=await source!.graph(target);
-    if(useApp.getState().checkoutId===target){setReadingWorkspace({...value,checkoutId:target});useApp.setState({graph});}
+    if(epoch===accessEpoch.current&&useApp.getState().source===source&&useApp.getState().checkoutId===target){setReadingWorkspace({...value,checkoutId:target});useApp.setState({graph});}
   };
   const error = [workspaceError, controllerError].filter(Boolean).join(' · ') || undefined;
-  return <SessionContext.Provider value={{ workspace, controller, submitting, submit, error, refresh, approve, inspect, acknowledged, acknowledge }}><ReadingContext.Provider value={{workspace:checkoutId?readingWorkspace?.checkoutId===checkoutId?readingWorkspace:undefined:workspace,approve:approveReading}}><ProseFilesProvider approved={!!(checkoutId?readingWorkspace?.checkoutId===checkoutId?readingWorkspace:undefined:workspace)?.approved}>{children}</ProseFilesProvider></ReadingContext.Provider></SessionContext.Provider>;
+  return <SessionContext.Provider value={{ workspace, controller, submitting, submit, error, refresh, approve, inspect, acknowledged, acknowledge }}><ReadingContext.Provider value={{workspace:checkoutId?readingWorkspace?.checkoutId===checkoutId?readingWorkspace:undefined:workspace,approve:approveReading,accessRevision,accessEpoch}}><ProseFilesProvider approved={!!(checkoutId?readingWorkspace?.checkoutId===checkoutId?readingWorkspace:undefined:workspace)?.approved}>{children}</ProseFilesProvider></ReadingContext.Provider></SessionContext.Provider>;
 }
 
 /** Native live receipt is separate from persisted evidence and disappears on capture. */
@@ -300,7 +319,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
     useApp.setState({ foldersHidden: true });
     if (returnFocus && narrow) document.querySelector<HTMLElement>(developerWorkspace ? '.developer-workspace [data-workspace-files-trigger]' : '.workspace-bar [data-workspace-files-trigger]')?.focus({ preventScroll: true });
   };
-  const { workspace, approve } = useReadingWorkspace();
+  const { workspace, approve, accessRevision, accessEpoch } = useReadingWorkspace();
   const antigravityWorkspaceUnavailable = harness === 'antigravity' && workspace && !workspace.root && !capturedRoot && !projection.workspaceRoot;
   const [query, setQuery] = useWorkspaceState('folders/query', '',readingId);
   const [approving,setApproving] = useState(false);
@@ -334,12 +353,13 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
   useEffect(() => {
     if (graph || !source || !id) return;
     let active = true; setError(undefined);
+    const epoch=accessEpoch?.current;
     void source.graph(readingId!).then(g => {
       const state = useApp.getState();
-      if (active && !state.graph && state.source === source && state.recordingId === id && (state.checkoutId ?? id) === readingId && state.recording?.workspaceRoot === sessionRoot) useApp.setState({ graph: g });
+      if (active && epoch===accessEpoch?.current && !state.graph && state.source === source && state.recordingId === id && (state.checkoutId ?? id) === readingId && state.recording?.workspaceRoot === sessionRoot) useApp.setState({ graph: g });
     }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [source, id, readingId, sessionRoot, graph, graphRetry]);
+  }, [source, id, readingId, sessionRoot, graph, graphRetry, accessRevision]);
   const candidatePaths = useMemo(() => {
     const paths=[...(graph?.nodes.map(n=>n.path)??[]),...(files?.map(f=>f.path)??[])].filter(p=>!(graph?.temporal==='current'&&p.startsWith('.local/'))&&!p.startsWith('/')&&!/^[A-Za-z]:/.test(p));
     if(developerWorkspace)paths.push(...draftFiles);
@@ -636,7 +656,7 @@ function CurrentDocument({ id, path, tabs,closing,dismiss }: { id: string; path:
   const projection=useApp(s=>s.projection),target=currentReadingTarget(path,fileRoots,workspace?.root??projection?.workspaceRoot);
   const [granting,setGranting]=useState(false),[grantError,setGrantError]=useState('');
   const [start, setStart] = useEvidenceState('disk/start', 0);
-  const current=useCurrentSource(id,target.path??path,workspace?.approved===true&&!!target.path),file=current.shown,error=current.error;
+  const current=useCurrentSource(id,target.path??path,workspace?.approved===true&&!!target.path),file=workspace?.approved?current.shown:undefined,error=workspace?.approved?current.error:undefined;
   const peekWait = useWaitNotice({
     waiting: !file && workspace?.approved === true && !error,
     quietMessage: 'Reading current file…',
@@ -695,7 +715,7 @@ function CurrentDocument({ id, path, tabs,closing,dismiss }: { id: string; path:
     {file && readingVersion && file.modifiedAt !== readingVersion && <p className="small" role="status">This reading location was saved for another file version.</p>}
     {!explore && !modern && <ReadingResize value={width} minimum={640} maximum={1600} change={setWidth} reset={()=>setWidth(1040)} label="Resize current source reading space" fromRight />}
     {!peek&&<div className="current-file-meta"><EvidenceNavigation compact hideEmpty/><span className="tag" title="Checked disk snapshot · not a historical artifact">{current.candidate?'Retained':file?'On disk':'Current file'}</span>{fileActions}</div>}
-    <SourceVersionNotice path={path} versions={current} accept={()=>{current.accept();setActiveLine(undefined);setReadingVersion(undefined);}}/>
+    {workspace?.approved&&<SourceVersionNotice path={path} versions={current} accept={()=>{current.accept();setActiveLine(undefined);setReadingVersion(undefined);}}/>}
     {markdown&&workspace?.approved&&<div className="current-document-views" role="group" aria-label="Markdown presentation"><button className="btn ghost" aria-pressed={formatted} onClick={()=>setDocumentMode(true)}>Document</button><button className="btn ghost" aria-pressed={!formatted} onClick={()=>setDocumentMode(false)}>Source</button></div>}
     {!formatted&&workspace?.approved&&<div className="current-source-tools"><SourceFind query={query} change={q => { setQuery(q); setActiveLine(undefined); }} matches={matches} activeLine={activeLine} move={moveMatch} label="Find in current source file" scopeLabel="this file" idleLabel="" compact={peek&&narrow} />
       {(!peek||!narrow)&&lineControls}
