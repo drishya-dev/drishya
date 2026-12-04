@@ -43,4 +43,19 @@ describe('session open and live refresh', () => {
     expect(useApp.getState().projection).toBeDefined();
     expect(useApp.getState().currentFile).toBe('src/cart/total.ts');
   });
+
+  it('ignores an older window failure and propagates the current one in the same recording', async () => {
+    const base = bundleSource(bundle as unknown as ReplayBundle);
+    const older = Promise.withResolvers<never>();
+    const current = Promise.withResolvers<never>();
+    const source = { ...base, history: (_id: string, query?: { start?: number }) => query?.start === 0 ? older.promise : current.promise };
+    useApp.setState({ source });
+    await useApp.getState().openRecording(bundle.recording.id);
+    const load = useApp.getState().loadHistoryWindow;
+    const earlierResult = expect(load({ start: 0 })).resolves.toBeUndefined();
+    const currentResult = expect(load({ start: 32 })).rejects.toThrow('Current history window failed');
+    older.reject(new Error('Superseded history window failed'));
+    current.reject(new Error('Current history window failed'));
+    await Promise.all([earlierResult, currentResult]);
+  });
 });

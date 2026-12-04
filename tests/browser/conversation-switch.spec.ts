@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { App } from '../../apps/daemon/src/app.ts';
 import { startServer, type RunningServer } from './browser-server.ts';
 import { writeLongSession } from './conversation-fixture.ts';
+import { pointAtHistory } from './history-gestures.ts';
 import { attachBrowserDiagnostics, installBrowserDiagnostics, sampleBrowserState } from './ci-diagnostics.ts';
 
 let dir: string, app: App, server: RunningServer, id: string;
@@ -196,9 +197,11 @@ test('switching both ways at 600 px keeps a run cards (or line) where it was', a
 // of a tall run's cards, not at the top edge of anything), then clicks Conversation and Work. The place that comes back is the
 // same turn, never the end of the page, however far into a tall card the view was. The first fixture's runs are short, so this
 // one has long runs (30 reads each), which is what a real session looks like.
+const TALL_TURNS = 170, READS_PER_TURN = 30;
+const TALL_STEPS = TALL_TURNS * (3 + 2 * READS_PER_TURN);
 let tallId: string;
 test.describe('the place survives a reader at any scroll position', () => {
-  test.beforeAll(async () => { tallId = (await app.ingest.importSource('claude-code', writeLongSession(dir, 'tall', 170, 30))).recordingId; });
+  test.beforeAll(async () => { tallId = (await app.ingest.importSource('claude-code', writeLongSession(dir, 'tall', TALL_TURNS, READS_PER_TURN))).recordingId; });
 
   test('a mode return retains its material anchor through late layout and yields to a new scroll',async({page})=>{
     await page.setViewportSize({width:1440,height:900});
@@ -274,11 +277,11 @@ test.describe('the place survives a reader at any scroll position', () => {
       await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
       await page.goto(`${server.url}/?experience=modern#/r/${tallId}`);
       await expect(page.getByRole('region', { name: 'Session work' })).toBeVisible();
+      await expect(page.locator('.history .passage-slot').first()).toBeVisible();
+      // The recent-first history has its own, smaller scroll range. Wait for
+      // the full fixture's recorded steps before using a fraction of that range.
+      await expect(page.locator('.reading-status')).toHaveText(`${TALL_STEPS} recorded steps`);
       const history = page.locator('.history');
-      await mode(page, 'Work').click();
-      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
-      await expect.poll(() => history.evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
-      await expect.poll(() => page.locator('.passage-slot:not([data-unloaded=true])').count()).toBeGreaterThan(0);
       await history.hover(); await page.mouse.wheel(0, -200); // the reader's first scroll lets Follow go
       await history.evaluate((el, f) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * f); }, fraction);
       await page.waitForTimeout(1500);
@@ -311,151 +314,333 @@ test.describe('the place survives a reader at any scroll position', () => {
     });
   }
 
+  async function placeInTallRun(page: Page, fraction: number, depth = 200) {
+    const history = page.locator('.history');
+    // A saved Conversation mode can create an anchor when the test opens Work.
+    // Use a reader's wheel move before script placement so that anchor lets go.
+    await pointAtHistory(page, history);
+    const beforeWheel = await history.evaluate(el => el.scrollTop);
+    await page.mouse.wheel(0, beforeWheel > 32 ? -200 : 200);
+    await expect.poll(() => history.evaluate(el => el.scrollTop)).not.toBe(beforeWheel);
+    await history.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await history.evaluate((el, position) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * position; }, fraction);
+    const wanted = await page.waitForFunction(depth => {
+      const el = document.querySelector<HTMLElement>('.history')!;
+      const box = el.getBoundingClientRect();
+      const row = [...el.querySelectorAll<HTMLElement>('.passage-slot:not([data-unloaded=true]) .ops-row')].find(part => {
+        const bounds = part.getBoundingClientRect();
+        return bounds.height > 700 && bounds.bottom > box.top + 215 && bounds.top < box.bottom;
+      });
+      if (!row) return;
+      const slot = row.closest<HTMLElement>('.passage-slot')!;
+      const bounds = row.getBoundingClientRect();
+      el.scrollTop += bounds.top - box.top + Math.min(depth, bounds.height - 18);
+      return { passageId: slot.dataset.passageId, turn: slot.dataset.inTurn };
+    }, depth, { timeout: 15000 }).then(handle => handle.jsonValue());
+    expect(wanted.turn).toBeDefined();
+    await expect.poll(() => topPart(page), { timeout: 15000 }).toMatchObject({ passageId: wanted.passageId, kind: 'cards' });
+    return { ...wanted, offset: (await topPart(page)).offset };
+  }
+
   for (const width of [600, 1440]) {
     test(`Prompt Rail navigation wins over an active mode anchor at ${width} px`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 900 });
-      await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
-      await page.goto(`${server.url}/?experience=modern&motion=0#/r/${tallId}`);
-      const history = page.locator('.history'); await expect(history).toBeVisible();
-      const rail = page.getByRole('navigation', { name: 'Prompt positions in history' });
-      await mode(page, 'Work').click();
-      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
-      await expect.poll(() => history.evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
-      await history.hover(); await page.mouse.wheel(0, -200);
-      await history.evaluate(el => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.5); });
-      await expect.poll(() => turnAtTop(page).then(t => Number(t.turn))).toBeGreaterThan(40);
-      const start = await turnAtTop(page);
+      const { history, follow } = await openTallWork(page, width);
+
+      const start = await placeInTallRun(page, 0.5);
 
       await mode(page, 'Conversation').click();
-      await page.waitForTimeout(400);
-      const target = rail.locator('button').first();
-      const wantedStep = await target.getAttribute('data-turn-step');
-      expect(wantedStep && wantedStep !== start.turn).toBe(true);
-      await target.click();
-      await page.waitForTimeout(1200);
-      // Trigger a late layout pass inside the active history view while checking the jumped prompt remains in view near the top.
-      await history.locator('.passage-slot:not([data-unloaded=true])').first().evaluate(el => { (el as HTMLElement).style.marginBottom = '16px'; });
-      await expect.poll(() => turnInView(page, wantedStep!), { timeout: 6000 }).toBe(true);
-      await expect.poll(() => turnAtTop(page).then(t => t.turn), { timeout: 6000 }).not.toBe(start.turn);
+      await expect.poll(async () => {
+        const now = await turnAtTop(page);
+        return now.turn === start.turn && now.kind === 'line';
+      }, { timeout: 15000 }).toBe(true);
+
+      const rail = page.getByRole('navigation', { name: 'Prompt positions in history' });
+      // The rail virtualizes its buttons. Click the exact visible step we sampled.
+      const turn = await rail.evaluate((root, current) => {
+        const railBounds = root.getBoundingClientRect();
+        return [...root.querySelectorAll<HTMLButtonElement>('button[data-turn-step]')].find(button => {
+          const bounds = button.getBoundingClientRect();
+          return button.dataset.turnStep !== current && bounds.top >= railBounds.top && bounds.bottom <= railBounds.bottom;
+        })?.dataset.turnStep;
+      }, start.turn);
+      expect(turn).toBeTruthy();
+      const chapter = rail.locator(`button[data-turn-step="${turn}"]`);
+      const target = history.locator(`.passage-slot[data-in-turn="${turn}"]:not([data-unloaded=true]):has(> .passage > .turn)`);
+      const offset = () => target.evaluate(slot => slot.getBoundingClientRect().top - slot.closest('.history')!.getBoundingClientRect().top);
+      await chapter.click();
+
+      await expect.poll(() => turnInView(page, turn!), { timeout: 6000 }).toBe(true);
+      await expect(target).toBeInViewport();
+      const before = await offset();
+      // Increase the measured allocation immediately before the selected turn.
+      // The resulting resize must preserve that destination and its pixel offset.
+      const preceding = target.locator('xpath=preceding-sibling::*[1]');
+      await preceding.evaluate(async el => {
+        const style = el.style, padding = parseFloat(getComputedStyle(el).paddingBottom);
+        await new Promise<void>(resolve => {
+          const resize = new ResizeObserver(() => {
+            if (parseFloat(getComputedStyle(el).paddingBottom) !== padding + 40) return;
+            resize.disconnect();
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+          resize.observe(el);
+          style.paddingBottom = `${padding + 40}px`;
+        });
+      });
+      expect(await turnInView(page, turn!)).toBe(true);
+      await expect.poll(async () => Math.abs(await offset() - before)).toBeLessThanOrEqual(8);
+      await expect(follow).toHaveAttribute('aria-checked', 'false');
     });
+  }
+
+  async function openTallWork(page: Page, width: number) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(server.launchUrl);
+    await expect(page.locator('.home')).toBeVisible();
+    await page.goto(`${server.url}/?experience=modern#/r/${tallId}`);
+    const history = page.getByRole('region', { name: 'Session work' });
+    await expect(history).toBeVisible();
+    await expect(page.locator('.reading-status')).toHaveText(`${TALL_STEPS} recorded steps`);
+    await mode(page, 'Work').click();
+    const follow = page.getByRole('switch', { name: 'Automatically follow new work' });
+    if (await follow.getAttribute('aria-checked') === 'true') await follow.click();
+    await expect(follow).toHaveAttribute('aria-checked', 'false');
+    return { history, follow };
+  }
+
+  async function openTallReplay(page: Page, width: number) {
+    const { history } = await openTallWork(page, width);
+    await page.evaluate(() => localStorage.setItem('drishya-dev-tools', '1'));
+    await page.getByLabel('More workspace options', { exact: true }).click();
+    await page.getByRole('button', { name: 'Replay this session', exact: true }).click();
+    const replay = page.getByRole('contentinfo', { name: 'Replay controls' });
+    await replay.getByRole('button', { name: 'Pause', exact: true }).click();
+    return { history, replay, timeline: replay.getByRole('slider', { name: 'Timeline' }) };
+  }
+
+  // Hold real page responses at the browser boundary, even when the daemon
+  // finishes them first. Initial opens and explicit seek queries pass through.
+  async function delayHistoryPages(page: Page) {
+    const gate = Promise.withResolvers<void>();
+    let holding = true, requested = 0, released = 0;
+    let reportFailure = false;
+    await page.route(`**/v1/recordings/${tallId}/history`, async route => {
+      if (!holding || typeof route.request().postDataJSON()?.start !== 'number') {
+        await route.continue();
+        return;
+      }
+      requested++;
+      const response = await route.fetch();
+      await gate.promise;
+      if (reportFailure) {
+        await route.fulfill({ status: 503, json: { error: 'Obsolete history page' } });
+      } else {
+        await route.fulfill({ response });
+      }
+      await (await route.request().response())?.finished();
+      released++;
+    });
+    return {
+      requested: () => requested,
+      resume: () => { holding = false; },
+      release: async (fail = false) => {
+        holding = false;
+        reportFailure = fail;
+        gate.resolve();
+        await expect.poll(() => released).toBe(requested);
+        await page.evaluate(() => new Promise<void>(resolve => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }));
+      },
+    };
   }
 
   for (const width of [600, 1440]) {
-    test(`rapid reverse before a delayed Conversation page mounts preserves the Work passage at ${width} px`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 900 });
-      await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
-      await page.goto(`${server.url}/?experience=modern&motion=0#/r/${tallId}`);
-      const history = page.locator('.history'); await expect(history).toBeVisible();
-      await mode(page, 'Work').click();
-      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
-      await expect.poll(() => history.evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
-      await history.hover(); await page.mouse.wheel(0, -200);
-      await history.evaluate(el => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.25); });
-      let passage = '';
-      await expect.poll(async () => {
-        passage = await history.evaluate(el => {
-          const box = el.getBoundingClientRect();
-          const row = [...el.querySelectorAll<HTMLElement>('.passage-slot:not([data-unloaded=true]) .ops-row')].find(r => r.getBoundingClientRect().height > 700 && r.getBoundingClientRect().bottom > box.top + 900);
-          if (!row) return '';
-          el.scrollTop += row.getBoundingClientRect().top - box.top + 200;
-          return row.closest<HTMLElement>('[data-passage-id]')?.dataset.passageId ?? '';
-        });
-        return passage;
-      }, { timeout: 10000 }).not.toBe('');
-      const rows = page.locator(`[data-passage-id="${passage}"] .ops-row`);
-      await expect(rows).toBeVisible();
-      await page.waitForTimeout(300);
-      const offset = () => rows.evaluate(node => node.getBoundingClientRect().top - node.closest('.history')!.getBoundingClientRect().top);
-      const before = await offset();
-
-      let release!: () => void;
-      let intercepted = false;
-      const gate = new Promise<void>(resolve => { release = resolve; });
-      await page.route('**/history', async route => {
-        if (!intercepted) {
-          intercepted = true;
-          await gate;
-        }
-        await route.continue();
-      });
+    test(`reversing a history mode switch before its page arrives restores exact Work material at ${width} px`, async ({ page }) => {
+      const { follow } = await openTallWork(page, width);
+      const start = await placeInTallRun(page, 0.5, 1200);
+      const assertWorkPlace = async () => {
+        await expect.poll(async () => {
+          const seen = await topPart(page);
+          return { passageId: seen.passageId, kind: seen.kind, withinBound: Math.abs(seen.offset - start.offset) <= 8 };
+        }, { timeout: 15000 }).toEqual({ passageId: start.passageId, kind: 'cards', withinBound: true });
+      };
 
       await mode(page, 'Conversation').click();
-      await expect.poll(() => intercepted, { timeout: 6000 }).toBe(true).catch(() => {});
-      const hadUnloadedIntermediate = await history.locator('.passage-slot[data-unloaded=true]').count();
-      expect(hadUnloadedIntermediate).toBeGreaterThanOrEqual(0);
+      await expect.poll(async () => {
+        const now = await turnAtTop(page);
+        return now.turn === start.turn && now.kind === 'line';
+      }, { timeout: 15000 }).toBe(true);
       await mode(page, 'Work').click();
-      release();
+      await assertWorkPlace();
 
-      await expect(rows).toBeVisible();
-      await page.waitForTimeout(600);
-      await expect.poll(async () => Math.abs(await offset() - before), { timeout: 6000 }).toBeLessThanOrEqual(8);
+      const delayed = await delayHistoryPages(page);
+      try {
+        await mode(page, 'Conversation').click();
+        await expect.poll(delayed.requested, { timeout: 15000 }).toBeGreaterThan(0);
+        delayed.resume();
+        await mode(page, 'Work').click();
+        await assertWorkPlace();
+      } finally {
+        await delayed.release();
+      }
+      await assertWorkPlace();
+      expect((await turnAtTop(page)).turn).toBe(start.turn);
+      await expect(follow).toHaveAttribute('aria-checked', 'false');
     });
 
-    test(`explicit replay seek overrides a detached mode anchor while replay clock stays independent at ${width} px`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 900 });
-      await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
-      await page.goto(`${server.url}/?experience=modern&motion=0#/r/${tallId}`);
-      const history = page.locator('.history'); await expect(history).toBeVisible();
+    test(`a Prompt Rail jump wins before a pending mode page arrives at ${width} px`, async ({ page }) => {
+      const { history, follow } = await openTallWork(page, width);
+      const start = await placeInTallRun(page, 0.5, 1200);
+      const delayed = await delayHistoryPages(page);
+      let wanted: string | null = null;
+      try {
+        await mode(page, 'Conversation').click();
+        await expect.poll(delayed.requested, { timeout: 15000 }).toBeGreaterThan(0);
+        delayed.resume();
+        const chapter = page.getByRole('navigation', { name: 'Prompt positions in history' }).locator('button[data-turn-step]').first();
+        wanted = await chapter.getAttribute('data-turn-step');
+        expect(wanted).toBeTruthy();
+        expect(wanted).not.toBe(start.turn);
+        await chapter.click();
+        await expect.poll(() => turnInView(page, wanted!), { timeout: 6000 }).toBe(true);
+      } finally {
+        await delayed.release();
+      }
+      const prompt = history.locator(`.passage-slot[data-in-turn="${wanted}"]:not([data-unloaded=true]) > .passage > .turn`);
+      await expect(prompt).toBeInViewport();
+      await expect(follow).toHaveAttribute('aria-checked', 'false');
+    });
+
+    test(`an explicit replay seek wins over a pending history restoration at ${width} px`, async ({ page }) => {
+      const { history, replay, timeline } = await openTallReplay(page, width);
+      await timeline.press('End');
+      await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+      await pointAtHistory(page, history);
+      await page.mouse.wheel(0, -200);
+      await expect(page.getByRole('button', { name: 'Back to latest' })).toBeVisible();
+      const start = await placeInTallRun(page, 0.5);
+
+      const delayed = await delayHistoryPages(page);
+      try {
+        await mode(page, 'Conversation').click();
+        await expect.poll(delayed.requested, { timeout: 15000 }).toBeGreaterThan(0);
+        delayed.resume();
+        await timeline.press('Home');
+        await expect(timeline).toHaveAttribute('aria-valuenow', '0');
+        await timeline.press('ArrowRight');
+        await expect(timeline).toHaveAttribute('aria-valuenow', '1');
+        await expect(history.getByText('Prompt 0: look at part 0', { exact: true })).toBeInViewport();
+      } finally {
+        await delayed.release();
+      }
+      await expect(timeline).toHaveAttribute('aria-valuenow', '1');
+      await expect(history.getByText('Prompt 0: look at part 0', { exact: true })).toBeInViewport();
+      expect((await turnAtTop(page)).turn).toBe('0');
+
+      await replay.getByRole('button', { name: 'Play', exact: true }).click();
+      await pointAtHistory(page, history);
+      await page.mouse.wheel(0, -200);
+      await expect.poll(async () => Number(await timeline.getAttribute('aria-valuenow'))).toBeGreaterThan(1);
+      await expect(replay.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+      await timeline.press('End');
+      await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+      await expect(replay.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
       await mode(page, 'Work').click();
-      await expect.poll(() => history.evaluate(el => el.scrollHeight)).toBeGreaterThan(50_000);
+      await expect(history.getByText('Message 169-b: finished part 169.', { exact: true })).toBeInViewport();
+      await expect(history.locator(`[data-passage-id="${start.passageId}"] .ops-row`)).not.toBeInViewport();
+    });
 
-      await page.evaluate(() => localStorage.setItem('drishya-dev-tools', '1'));
-      await page.getByLabel('More workspace options', { exact: true }).click();
-      await page.getByRole('button', { name: 'Replay this session', exact: true }).click();
-      const controls = page.getByRole('contentinfo', { name: 'Replay controls' });
-      const slider = controls.getByRole('slider', { name: 'Timeline' });
-      await expect(controls.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
-      await controls.getByRole('button', { name: 'Pause', exact: true }).click();
-      await expect(controls.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
-      await slider.focus();
-      await slider.press('End');
-      const end = Number(await slider.getAttribute('aria-valuemax'));
-      await expect.poll(async () => Number(await slider.getAttribute('aria-valuenow'))).toBe(end);
-
-      await history.hover();
-      await page.mouse.wheel(0, -400);
-      await history.evaluate(el => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.5); });
-      let detached = await turnAtTop(page);
-      await expect.poll(async () => {
-        detached = await turnAtTop(page);
-        return Number(detached.turn);
-      }, { timeout: 10000 }).toBeGreaterThan(20);
-      await expect.poll(() => history.locator('.passage-slot:not([data-unloaded=true])').count()).toBeGreaterThan(0);
-      detached = await turnAtTop(page);
-      expect(Number(detached.turn)).toBeGreaterThan(20);
-
+    test(`an explicit forward replay seek survives older history results at ${width} px`, async ({ page }) => {
+      const { history, replay, timeline } = await openTallReplay(page, width);
+      const stepsPerTurn = TALL_STEPS / TALL_TURNS;
+      const start = TALL_STEPS - 30 * stepsPerTurn;
+      const olderSuccess = TALL_STEPS - 20 * stepsPerTurn;
+      const olderError = TALL_STEPS - 10 * stepsPerTurn;
+      await timeline.fill(String(start));
+      await expect(timeline).toHaveAttribute('aria-valuenow', String(start));
+      const oldMessage = history.getByText('Message 139-b: finished part 139.', { exact: true });
+      await expect(oldMessage).toBeInViewport();
+      await pointAtHistory(page, history);
+      await page.mouse.wheel(0, -200);
+      await expect(page.getByRole('button', { name: 'Back to latest' })).toBeVisible();
       await mode(page, 'Conversation').click();
-      await page.waitForTimeout(300);
 
-      let release!: () => void;
-      let heldRequest = false;
-      const gate = new Promise<void>(resolve => { release = resolve; });
-      await page.route('**/history', async route => {
-        const body = route.request().postDataJSON() as { step?: number } | null;
-        if (!heldRequest && body && body.step !== undefined && body.step <= 200) {
-          heldRequest = true;
-          await gate;
+      const gate = Promise.withResolvers<void>();
+      const fetched = new Set<number>();
+      const delivered = new Set<number>();
+      await page.route(`**/v1/recordings/${tallId}/history`, async route => {
+        const step = route.request().postDataJSON()?.step;
+        if (step !== olderSuccess && step !== olderError) {
+          await route.continue();
+          return;
         }
-        await route.continue();
+        const response = await route.fetch();
+        if (step === olderSuccess) expect(response.ok()).toBe(true);
+        fetched.add(step);
+        await gate.promise;
+        if (step === olderError) {
+          await route.fulfill({ status: 503, json: { error: 'Obsolete replay page' } });
+        } else {
+          await route.fulfill({ response });
+        }
+        const browserResponse = await route.request().response();
+        if (!browserResponse) throw new Error('Held history response did not reach the browser');
+        expect(await browserResponse.finished()).toBeNull();
+        delivered.add(step);
       });
 
+      const destination = history.getByText('Message 169-b: finished part 169.', { exact: true });
+      const offset = () => destination.evaluate(node =>
+        node.getBoundingClientRect().top - node.closest('.history')!.getBoundingClientRect().top);
+      let beforeRelease: number;
       try {
-        await slider.fill('120');
-        await expect.poll(() => heldRequest, { timeout: 6000 }).toBe(true);
+        await timeline.fill(String(olderSuccess));
+        await expect.poll(() => fetched.has(olderSuccess)).toBe(true);
+        await timeline.fill(String(olderError));
+        await expect.poll(() => fetched.has(olderError)).toBe(true);
+        await timeline.press('End');
+        await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+        await expect(destination).toBeInViewport();
+        // Visible material can arrive before the follow camera reaches the seek edge.
+        await expect.poll(() => history.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+        beforeRelease = await offset();
       } finally {
-        release();
+        gate.resolve();
       }
-      await expect.poll(async () => Number(await slider.getAttribute('aria-valuenow')), { timeout: 10000 }).toBe(120);
-      await page.waitForTimeout(600);
-      await expect.poll(() => turnAtTop(page).then(t => Number(t.turn)), { timeout: 6000 }).toBeLessThan(Number(detached.turn));
 
-      await controls.getByRole('button', { name: 'Play', exact: true }).click();
-      await expect(controls.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
-      const before = Number(await slider.getAttribute('aria-valuenow'));
-      await history.hover();
-      await page.mouse.wheel(0, -200);
-      await expect.poll(async () => Number(await slider.getAttribute('aria-valuenow')), { timeout: 15000 }).toBeGreaterThan(before);
-      await expect(controls.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+      await expect.poll(() => delivered.size).toBe(2);
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await expect(timeline).toHaveAttribute('aria-valuenow', String(TALL_STEPS));
+      await expect(destination).toBeInViewport();
+      expect(Math.abs(await offset() - beforeRelease)).toBeLessThanOrEqual(8);
+      await expect(oldMessage).not.toBeInViewport();
+      await expect(page.getByRole('alert').filter({ hasText: 'Obsolete replay page' })).toHaveCount(0);
+      await expect(replay.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+    });
+
+    test(`a failed page from the previous recording cannot report an error in a newly opened recording at ${width} px`, async ({ page }) => {
+      const { recordingId: destinationId } = await app.ingest.importSource('claude-code', writeLongSession(dir, 'destination', 2, 1));
+      const { history } = await openTallWork(page, width);
+      const start = await placeInTallRun(page, 0.5);
+      await page.evaluate(() => { document.body.dataset.delayedRecordingTest = 'same document'; });
+      const delayed = await delayHistoryPages(page);
+      try {
+        await mode(page, 'Conversation').click();
+        await expect.poll(delayed.requested, { timeout: 15000 }).toBeGreaterThan(0);
+        delayed.resume();
+        await page.evaluate(recordingId => { location.hash = '/r/' + recordingId; }, destinationId);
+        await expect(page.locator('body')).toHaveAttribute('data-delayed-recording-test', 'same document');
+        await expect(page.locator('.reading-status')).toHaveText('10 recorded steps');
+        await expect(history.getByText('Message 1-b: finished part 1.', { exact: true })).toBeInViewport();
+      } finally {
+        await delayed.release(true);
+      }
+      await expect(page.getByRole('alert').filter({ hasText: 'Obsolete history page' })).toHaveCount(0);
+      await expect(page.locator('.reading-status')).toHaveText('10 recorded steps');
+      await expect(history.getByText('Message 1-b: finished part 1.', { exact: true })).toBeInViewport();
+      await expect(history.locator(`[data-passage-id="${start.passageId}"]`)).toHaveCount(0);
     });
   }
+
 });
