@@ -55,6 +55,9 @@ async function measure(source: string) {
   try {
     await pipeline(createReadStream(source,{start:0,end:split-1}),createWriteStream(snapshot));
     app=new App(join(dir,'data'));
+    // The prefix uses the current adapter but may end before its first turn detail. Finish the
+    // one-time legacy startup scan on the empty store so it cannot ingest our timed append.
+    if (browserEnabled) await app.ingest.rescanLegacyCodex();
     if(diagnosticsEnabled)diagnostics=new BenchmarkDiagnostics(app);
     stopPeak=sampleRss(diagnostics ? samples=>{diagnostics!.rss=samples;} : undefined);
     diagnostics?.phase('prefix-import');
