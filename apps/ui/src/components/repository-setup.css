@@ -1,0 +1,25 @@
+.product-dialog.repository-setup {
+  width: min(30rem, calc(100vw - 2rem));
+}
+
+.repository-setup-body {
+  display: grid;
+  gap: 12px;
+  padding: 18px 24px 22px;
+}
+
+.repository-setup-body p {
+  margin: 0;
+}
+
+.repository-setup-path {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.repository-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

@@ -37,7 +37,7 @@ function SessionStats({stats}: {stats: RecordingSummary['stats']}) {
 type Session={key:string;root?:string;repository?:string;time?:string;title:string;harness:string;recording?:RecordingSummary;source?:DiscoveredSource;journalUpdated?:boolean;agents?:number;nested?:boolean};
 const phoneLayout = '(max-width: 650px)', sectionHeight = 34;
 const subscribeLayout = (notify: () => void) => { const media = matchMedia(phoneLayout); media.addEventListener('change', notify); return () => media.removeEventListener('change', notify); };
-export function SessionHome({recordings,sources,now,opening,error,refresh,onOpen}:{recordings:ReaderRecording[];sources?:DiscoveredSource[];now:Date;opening:ImportProgress;error?:string;refresh:()=>Promise<void>;openDemo:()=>void;onOpen:(source:DiscoveredSource,live:boolean)=>void}) {
+export function SessionHome({recordings,sources,now,opening,error,refresh,onOpen,onOpenRecording}:{recordings:ReaderRecording[];sources?:DiscoveredSource[];now:Date;opening:ImportProgress;error?:string;refresh:()=>Promise<void>;openDemo:()=>void;onOpen:(source:DiscoveredSource,live:boolean)=>void;onOpenRecording:(recording:RecordingSummary)=>void}) {
   const phone = useSyncExternalStore(subscribeLayout, () => matchMedia(phoneLayout).matches, () => false);
   const rowHeight = phone ? 84 : 64, previousHeight = useRef(rowHeight);
   const [query,setQuery]=useWorkspaceState('home/query','','@home');
@@ -108,7 +108,7 @@ export function SessionHome({recordings,sources,now,opening,error,refresh,onOpen
   const projects=rail(inventory).filter(g=>g.key!=='subagents').map(g=>({key:g.key,name:g.name,minor:g.key==='temporary'||!g.root,count:g.items.length,latest:g.items.map(s=>s.time??'').sort().at(-1)||undefined}));
   // A row can gain its recording while the journal is still being read, so its key changes mid-import.
   const progressOf=(session:Session)=>opening[session.key]??(session.recording?.sourcePath?opening[session.recording.sourcePath]:undefined);
-  const open=(session:Session)=>{if(session.recording){location.hash=`#/r/${session.key}`;void useApp.getState().openRecording(session.key);}else if(session.source)onOpen(session.source,false);};
+  const open=(session:Session)=>{if(session.recording)onOpenRecording(session.recording);else if(session.source)onOpen(session.source,false);};
   useLayoutEffect(()=>{if(restoring.current&&list.current&&(sources!==undefined||error)) {list.current.scrollTop=memory.get('home/top') as number??0;setListTop(list.current.scrollTop);restoring.current=false;}},[memory,ordered.length,shown,sources!==undefined,error]);
   useLayoutEffect(() => {
     const before = previousHeight.current; previousHeight.current = rowHeight;

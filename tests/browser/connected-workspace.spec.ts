@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
+import type { Page } from '@playwright/test';
 import { expect, test } from './legacy-test.ts';
 import { App } from '../../apps/daemon/src/app.ts';
 import { startServer, type RunningServer } from '../../apps/daemon/src/server.ts';
@@ -52,7 +53,19 @@ createInterface({input:process.stdin}).on('line',line=>{
 });
 test.afterAll(async()=>{ await server?.close(); await app?.close(); if (dir) {if (!resolve(dir).startsWith(resolve(tmpdir())+sep)) throw new Error('unsafe test cleanup'); rmSync(dir,{recursive:true,force:true});} });
 
-async function openComposer(page:import('@playwright/test').Page){
+async function openSessionFromHome(page: Page, title: string) {
+  await page.locator('.mh-session-open').filter({ hasText: title }).click();
+  const setup = page.getByRole('dialog', { name: 'Set up repository', exact: true });
+  const viewer = page.locator('.viewer');
+  await expect(setup.or(viewer).first()).toBeVisible();
+  // Leave workspace access ungranted so these journeys exercise the controls inside the session.
+  if (await setup.isVisible()) {
+    await setup.getByRole('button', { name: 'Open without', exact: true }).click();
+  }
+  await expect(viewer).toBeVisible();
+}
+
+async function openComposer(page: Page){
   const composer=page.getByRole('region',{name:'Harness prompt'});
   await expect(composer).toBeVisible();
   const expand=composer.getByRole('button',{name:'Expand prompt',exact:true});
@@ -62,7 +75,7 @@ async function openComposer(page:import('@playwright/test').Page){
 
 test('Modern native workspace connects its composer, attachments, approval and evidence readers', async ({ page }) => {
   await page.goto(new URL('/?experience=modern', server.launchUrl).href + new URL(server.launchUrl).hash);
-  await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   await expect(page.locator('.studio-header')).toBeVisible();
   await expect(page.getByRole('group', { name: 'Agents' })).toHaveCount(0);
   const composer = page.getByRole('region', { name: 'Harness prompt' });
@@ -91,8 +104,7 @@ for(const version of ['modern']) test(`${version}: current source reading finds,
   // Home also lists sessions discovered on this machine and pages long lists, so a fixture dated in the past may sit
   // beyond the first page; find it the way a reader would.
   await page.getByRole('textbox',{name:'Find sessions'}).fill('Connected workspace synthetic session');
-  const session=page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'});
-  await session.click();
+  await openSessionFromHome(page, 'Connected workspace synthetic session');
   const folders = page.getByRole('complementary', { name: 'Repository files' });
   const enable = folders.getByRole('button', { name: /Enable workspace reading/ });
   await expect(folders).not.toHaveAttribute('data-reading-access','checking');
@@ -147,7 +159,7 @@ const openImports=async(reader:import('@playwright/test').Locator)=>{const optio
 
 test('source reading links qualified current imports to a bounded map neighborhood', async ({ page }) => {
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   await expect(page.locator('.modern-composer-location')).toBeVisible();
   await expect(page.locator('.modern-composer-location')).not.toContainText('Checking…');
   const folders = page.getByRole('complementary', { name: 'Repository files' });
@@ -188,7 +200,7 @@ test('source reading links qualified current imports to a bounded map neighborho
 
 test('native model settings and attachment menus dismiss outside without detaching Follow', async ({ page }) => {
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   const composer = page.getByRole('region', { name: 'Harness prompt' });
   await expect(page.locator('.modern-composer-location')).not.toContainText('Checking…');
   const enable = composer.getByRole('button', { name: 'Enable this workspace', exact: true });
@@ -220,7 +232,7 @@ test('native model settings and attachment menus dismiss outside without detachi
 });
 
 test('selected workspace folders read current files separately from the exact historical source',async({page})=>{
-  await page.goto(server.launchUrl); await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await page.goto(server.launchUrl); await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   const folder = page.getByRole('complementary',{name:'Repository files'});
   await expect(folder).toHaveCount(1);
   await expect(folder).toContainText('session-repository');
@@ -260,7 +272,7 @@ test('selected workspace folders read current files separately from the exact hi
 });
 
 test('composer attaches code and pasted screenshots, removes chips and sends them through the native API', async ({ page }) => {
-  await page.goto(server.launchUrl); await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await page.goto(server.launchUrl); await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   const composer = page.getByRole('region', { name: 'Harness prompt' });
   const enable = composer.getByRole('button', { name: 'Enable this workspace', exact: true });
   await expect(page.locator('.modern-composer-location')).not.toContainText('Checking…');
@@ -299,7 +311,7 @@ test('composer attaches code and pasted screenshots, removes chips and sends the
 });
 
 test('the composer submits through the real API transport, handles one approval and keeps session ownership visible',async({page})=>{
-  await page.goto(server.launchUrl); await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await page.goto(server.launchUrl); await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   await expect(page.getByRole('textbox',{name:'Prompt for selected harness session'})).toBeVisible();
   const composer=page.getByRole('region',{name:'Harness prompt'});
   await expect(composer).toContainText('session-repository');
@@ -348,7 +360,7 @@ test('the composer submits through the real API transport, handles one approval 
 
 test('composer text drafts survive returning to the same recording without persisting attachments', async ({ page }) => {
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   const composer = page.getByRole('region', { name: 'Harness prompt' });
   const input = composer.getByRole('textbox', { name: 'Prompt for selected harness session' });
   await input.fill('Keep this local draft');
@@ -362,7 +374,7 @@ test('composer text drafts survive returning to the same recording without persi
   });
   expect(gap).toBeGreaterThanOrEqual(0);
   await page.getByRole('button', { name: 'Drishya', exact: true }).click();
-  await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   await expect(input).toHaveValue('Keep this local draft');
   await expect(composer.locator('.prompt-attachments')).toHaveCount(0);
   await page.screenshot({ path: resolve('.local/professional-composer.png') });
@@ -376,7 +388,7 @@ test('visible new material animates with Follow off without moving the reading p
   const { recordingId } = await app.ingest.importSource('claude-code', journal);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Independent motion synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Independent motion synthetic session');await openComposer(page);
   await page.getByRole('switch', { name: 'Automatically follow new work' }).click();
   await page.evaluate(() => {
     (window as any).independentArrivals = [];
@@ -443,7 +455,7 @@ test('connected action flow and agent switches replace tabs without inventing ca
 
 test('a large repository groups spatial density and reveals files at the zoomed location', async ({ page }) => {
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Hierarchical map synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Hierarchical map synthetic session');await openComposer(page);
   await page.getByRole('complementary', { name: 'Repository files' }).getByRole('button', { name: /Enable workspace reading/ }).click();
   await page.getByRole('button', { name: 'Explore repository map', exact: true }).click();
   await expect.poll(() => page.locator('.map-group').count()).toBeGreaterThan(0);
@@ -505,7 +517,7 @@ test('long labels and inputs remain inside material allocations on desktop and m
 test('map file reading leaves a usable graph beside the bounded reader', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   await page.getByRole('button', { name: 'Explore repository map', exact: true }).click();
   await page.getByRole('textbox', { name: 'Find a file on the map' }).fill('actual.ts');
   await page.locator('.map-matches').getByRole('button', { name: 'src/actual.ts', exact: true }).click();
@@ -534,7 +546,7 @@ test('a recording without a workspace has a compact read-only state instead of d
   writeFileSync(journal, JSON.stringify({ type: 'user', uuid: 'no-workspace-user', sessionId: '99999999-9999-4999-8999-999999999999', message: { role: 'user', content: 'Recording without workspace' } }) + '\n');
   await app.ingest.importSource('claude-code', journal);
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Recording without workspace'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Recording without workspace');await openComposer(page);
   const composer = page.getByRole('region', { name: 'Harness prompt' });
   await expect(composer).toContainText('Read-only here');
   await expect(composer.locator('textarea')).toHaveCount(0);
@@ -554,7 +566,7 @@ test('compact native composer contains its decoration and narrow form without ar
   await app.ingest.importSource('claude-code', journal);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Glass proof synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Glass proof synthetic session');await openComposer(page);
   const composer = page.getByRole('region', { name: 'Harness prompt' });
   await expect(composer).toBeVisible();
   const field = composer.locator('textarea');
@@ -601,7 +613,7 @@ test('compact native composer contains its decoration and narrow form without ar
 
 test('submission is visible before native output, exposed reasoning hands off to history', async ({ page }) => {
   await page.goto(server.launchUrl);
-  await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   const composer = page.getByRole('region', { name: 'Harness prompt' });
   const enable = composer.getByRole('button', { name: 'Enable this workspace', exact: true });
   await expect(page.locator('.modern-composer-location')).not.toContainText('Checking…');
@@ -632,7 +644,7 @@ test('submission is visible before native output, exposed reasoning hands off to
 });
 
 test('Claude questions use the real local answer endpoint and preserve ordinary permission controls',async({page})=>{
-  await page.goto(server.launchUrl);await page.locator('.mh-session-open').filter({hasText:'Connected workspace synthetic session'}).click();await openComposer(page);
+  await page.goto(server.launchUrl);await openSessionFromHome(page, 'Connected workspace synthetic session');await openComposer(page);
   const composer=page.getByRole('region',{name:'Harness prompt'});
   await expect(page.locator('.modern-composer-location')).not.toContainText('Checking…');
   const grant=composer.getByRole('button',{name:'Enable this workspace',exact:true});if(await grant.count())await grant.click();
