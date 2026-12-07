@@ -55,6 +55,9 @@ async function measure(source: string) {
   try {
     await pipeline(createReadStream(source,{start:0,end:split-1}),createWriteStream(snapshot));
     app=new App(join(dir,'data'));
+    // The prefix uses the current adapter but may end before its first turn detail. Finish the
+    // one-time legacy startup scan on the empty store so it cannot ingest our timed append.
+    if (browserEnabled) await app.ingest.rescanLegacyCodex();
     if(diagnosticsEnabled)diagnostics=new BenchmarkDiagnostics(app);
     stopPeak=sampleRss(diagnostics ? samples=>{diagnostics!.rss=samples;} : undefined);
     diagnostics?.phase('prefix-import');
@@ -100,7 +103,12 @@ async function measure(source: string) {
       const open=page.locator('.mh-session-open, .home .row-main.link').first();
       await open.waitFor({timeout:60000});
       const openAt=performance.now();await open.click();
-      await page.locator('.history').waitFor({timeout:60000});
+      // Sessions whose captured checkout exists locally open the repository-setup sheet on click (e96f00e2).
+      const setup=page.getByRole('dialog',{name:'Set up repository',exact:true});
+      const history=page.locator('.history');
+      await setup.or(history).first().waitFor({timeout:60000});
+      if(await setup.isVisible())await setup.getByRole('button',{name:'Open without',exact:true}).click().catch(()=>{});
+      await history.waitFor({timeout:60000});
       stage('browser-open');
       ui={openMs:performance.now()-openAt,mode:'default resource/motion settings, 1440x900'};
       if(diagnostics){pageDiagnostics=new PageDiagnostics(page);await pageDiagnostics.start();}
