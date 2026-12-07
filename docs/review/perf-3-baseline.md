@@ -31,3 +31,18 @@ One diagnostic run measured a 7.22-second visible update, with 0.75 seconds in t
 ## Reference work still open
 
 The original 166,431,453-, 347,867,796-, and 563,751,533-byte inputs had no size match in the local Codex session inventory. Run the reference matrix where the original journals are available, using isolated copies and publishing numeric evidence only. Capture direct browser interaction latency and divide visible-update timing into capture, history delivery and page work before selecting a product change. The supported range decision stays with the maintainers. [Performance decisions](../decisions/log.md)
+
+## Real-journal follow-up (6 December 2026)
+
+On the maintainer machine holding `.jsonl.zst` archives of two of the three reference inputs (`166,431,453` and `563,751,533` bytes; the `347,867,796`-byte input is unavailable there), running `--browser` against real checkouts initially timed out at 60 seconds because `e96f00e2` opens the **Set up repository** modal on click. With `Open without` dismissal added to [the benchmark](../../scripts/bench-real-journals.ts), Windows (`win32`), Node `v24.14.0`, Playwright Chromium at `1440 × 900`, Intel Core `i9-14900HX` (32 logical CPUs, 31.6 GiB RAM), isolated scratch stores and harness homes, all runs verified `verifiedAgainstFullImport: true`, `rescanIdempotent: true`, `concurrentCaptured: 0`, and `0` gaps:
+
+| Source bytes | Observations | Mode / Run | Import | First history page | Tail (~16.7 MB) | Visible update | API heartbeat p95 | Frame p95 | Sampled RSS |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 166,431,453 | 8,638 | `--full-import` | 2.49 s | 0.99 s | — | — | — | — | 352.5 MiB |
+| 166,431,453 | 8,638 | `--browser` 1 | 2.35 s | 1.00 s | 0.38 s | 4.53 s | 984.8 ms | 66.7 ms | 454.1 MiB |
+| 166,431,453 | 8,638 | `--browser` 2 | 3.28 s | 1.33 s | 0.46 s | 5.65 s | 1185.2 ms | 50.0 ms | 439.9 MiB |
+| 166,431,453 | 8,638 | `--browser` 3 | 3.85 s | 1.55 s | 0.52 s | 6.79 s | 1226.8 ms | 66.7 ms | 435.8 MiB |
+| 563,751,533 | 30,634 | `--full-import` | 10.98 s | 3.94 s | — | — | — | — | 473.1 MiB |
+| 563,751,533 | 30,634 | `--browser` 1 | 15.43 s | 3.89 s | 0.39 s | 12.95 s | 2849.6 ms | 16.8 ms | 594.6 MiB |
+| 563,751,533 | 30,634 | `--browser` 2 | 12.41 s | 3.63 s | 0.34 s | 12.63 s | 2258.7 ms | 16.8 ms | 594.1 MiB |
+| 563,751,533 | 30,634 | `--browser` 3 | 23.48 s | 8.15 s | 0.98 s | 29.32 s | 7108.2 ms | 16.8 ms | 589.8 MiB |
