@@ -154,6 +154,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
   const [extentFloor, setExtentFloor] = useState(0);
   const extent = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ top: memory.get('history/top') as number ?? 0, height: 900 });
+  const followWindow = useRef<{ projection: Projection; range: ReturnType<typeof passageWindow>['viewport'] } | undefined>(undefined);
   const [measurementVersion, setMeasurementVersion] = useState(0);
   const [focusedPassageId, setFocusedPassageId] = useState<string | undefined>();
   const measurements = useRef(new Map<string, number>(memory.get('history/heights') as [string, number][] | undefined));
@@ -328,9 +329,15 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
   }
   const swapIndex = wasPartial.current && !partial && swapAnchor.current ? ids.indexOf(swapAnchor.current.id) : -1;
   const windowTop = swapIndex >= 0 ? Math.max(0, passageWindow(ids, heights, 0, 0, new Set(), 0).prefix[swapIndex]! - swapAnchor.current!.offset) : viewport.top;
-  const layout = useMemo(() => passageWindow(ids, heights, windowTop, viewport.height, pinned, lowResource ? 300 : 900),
+  const stableFollow = follow && mode === 'history' && scene.atEnd && !targetId && !lowResource && !partial && !wasPartial.current && !switching.current;
+  const layout = useMemo(() => {
+    const previous = stableFollow && followWindow.current?.projection === projection ? followWindow.current.range : undefined;
+    return passageWindow(ids, heights, windowTop, viewport.height, pinned, lowResource ? 300 : 900, previous);
     // IDs and pinning are recreated as scene and reader state change. Measurements need their own revision.
-    [scene.passages, viewport, windowTop, heights, targetId, expandedId, focusedPassageId, hoverPassageId, readingAnchor.current?.id, lowResource]);
+  }, [scene.passages, viewport, windowTop, heights, targetId, expandedId, focusedPassageId, hoverPassageId, readingAnchor.current?.id, lowResource, stableFollow, projection]);
+  useLayoutEffect(() => {
+    followWindow.current = stableFollow ? { projection, range: layout.viewport } : undefined;
+  }, [stableFollow, projection, layout.viewport]);
 
   // Opening a turn to show a selection is the reader's choice from then on, so it stays open after the selection clears.
   useEffect(() => {
