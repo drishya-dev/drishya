@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { buildGraph } from '@drishya/indexer';
 import { sanitize } from '@drishya/privacy';
 import { App, dataDir, VERSION } from './app.ts';
+import { acquireServeLock, installShutdownSignals } from './serve-lock.ts';
 import { startServer } from './server.ts';
 import { storageUsage } from './storage.ts';
 
@@ -48,12 +49,32 @@ export async function main() {
 
   switch (cmd) {
     case 'serve': {
-      const running = await startServer({
-        port: values.port ? Number(values.port) : undefined,
-        // For scripted runs (tests, previews). Normal launches get a fresh random token.
-        token: launchToken(process.env.DRISHYA_TOKEN),
-        devOrigins: values.dev ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : [],
+      const lockDir = dataDir();
+      const lock = acquireServeLock(lockDir);
+      const signals = installShutdownSignals({ onRelease: lock.release });
+      let running: Awaited<ReturnType<typeof startServer>>;
+      try {
+        running = await startServer({
+          port: values.port ? Number(values.port) : undefined,
+          // For scripted runs (tests, previews). Normal launches get a fresh random token.
+          token: launchToken(process.env.DRISHYA_TOKEN),
+          devOrigins: values.dev ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : [],
+        });
+      } catch (error) {
+        signals.dispose();
+        lock.release();
+        throw error;
+      }
+      signals.setShutdown(async () => {
+        await running.close();
+        await running.app.close();
       });
+      if (signals.isInterrupted()) {
+        await signals.triggerShutdown(130);
+        return;
+      }
+      const listeningPort = Number(new URL(running.url).port);
+      lock.update({ port: Number.isFinite(listeningPort) ? listeningPort : undefined, phase: 'listening' });
       // CONTENT-21: looks across the project's journals, so only the real daemon does it, not every test server.
       void running.app.ingest.refreshClaudeLineages().catch(() => undefined);
       console.log(`\n  Drishya ${VERSION} — local agent workspace.\n`);
@@ -61,13 +82,6 @@ export async function main() {
       if (values.dev) console.log(`  Dev UI: http://127.0.0.1:5173/#token=${running.token}  (run \`pnpm ui:dev\`)`);
       console.log(`  Data:  ${running.app.store.dataDir}\n`);
       if (!values['no-open'] && !values.dev) openBrowser(running.openUrl()); // SEC-4: a one-time code, not the token: this link is in the browser launcher's command line
-      const stop = async () => {
-        await running.close();
-        await running.app.close();
-        process.exit(0);
-      };
-      process.on('SIGINT', stop);
-      process.on('SIGTERM', stop);
       return;
     }
     case 'sources': {
@@ -111,18 +125,20 @@ export async function main() {
       app.ingest.on('health', (e: { recordingId: string; health: { state: string; error?: { message: string } } }) => {
         if (e.recordingId === r.recordingId) console.log(`  capture: ${e.health.state}${e.health.error ? ` — ${e.health.error.message}` : ''}`);
       });
-      app.ingest.startLive(r.recordingId);
-      console.log('Following. Press Ctrl+C to stop.');
+      const signals = installShutdownSignals();
       // The poll timer is unref'd so a server can exit cleanly; a bare CLI needs its own anchor.
       const keepAlive = setInterval(() => undefined, 60_000);
-      const stop = async () => {
+      signals.setShutdown(async () => {
         clearInterval(keepAlive);
         await app.ingest.stopLive(r.recordingId);
         await app.close();
-        process.exit(0);
-      };
-      process.on('SIGINT', stop);
-      process.on('SIGTERM', stop);
+      });
+      app.ingest.startLive(r.recordingId);
+      if (signals.isInterrupted()) {
+        await signals.triggerShutdown(130);
+        return;
+      }
+      console.log('Following. Press Ctrl+C to stop.');
       return;
     }
     case 'list': {
