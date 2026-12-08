@@ -12,20 +12,21 @@ These routes open the view locally without a model call or model quota. Startup 
 - **Codex**: type `!drishya open` where your version has shell escape; otherwise run `drishya open` in an adjacent terminal.
 - **Antigravity** and anything else: run `drishya open` in its terminal.
 
-### 2. Zero-token `/drishya` across harnesses (Type `/drishya` without calling the model)
+### 2. Zero-token `/drishya` across harnesses (Type `/drishya` or `$drishya` without calling the model)
 
-One explicit setup command configures pre-model hooks for **Claude Code** (`~/.claude/settings.json` `UserPromptSubmit`), **Codex** (`~/.codex/hooks.json` `UserPromptSubmit`), and **Antigravity** (`~/.gemini/config/plugins/drishya/` `PreInvocation`), without copying standalone script files or touching any session journals:
+One explicit setup command configures hooks and slash/skill entries for **Claude Code** (`~/.claude/settings.json` `UserPromptSubmit` + `skills/drishya`), **Codex** (`~/.codex/hooks.json` `UserPromptSubmit` + `skills/drishya`), and **Antigravity** (`~/.gemini/config/plugins/drishya/` `skills/drishya`), embedding the exact resolved `node` + `cli.mjs` path so fallback execution works even when npm's global bin directory is not on `PATH`:
 
 ```sh
-drishya setup                  # install zero-LLM hooks for all three harnesses
+drishya setup                  # install for all three harnesses
 drishya setup --harness codex  # or target one: claude-code | codex | antigravity
-drishya setup --print          # preview target paths and hook commands without writing
-drishya setup --remove         # remove only the hooks Drishya added
+drishya setup --print          # preview target paths and commands without writing
+drishya setup --remove         # remove only the hooks/skills Drishya added
 ```
 
-- **Claude Code & Codex:** typing `/drishya` runs `drishya hook claude-code` or `drishya hook codex`, validates the exact `session_id` and `cwd`, opens the system browser, and blocks the prompt with zero LLM tokens. On Codex's first run, approve trust once via `/hooks`. (On Windows, Codex runs hook commands in PowerShell, so `drishya setup` writes `& '<node>' '<cli.mjs>' hook codex`.)
-- **Antigravity:** installing the plugin registers `drishya hook antigravity` on `PreInvocation`, matching `/drishya` or `!drishya` (`!drishya` skips skill expansion if the optional skill below is also present) and terminating the turn pre-model with zero LLM tokens.
-- Drishya never modifies harness configs automatically at install time (`npm install`) or during `serve`, `embed`, `open`, or `embed-mcp`; only an explicit `drishya setup` run edits hook registrations.
+- **Claude Code:** `/drishya` appears in `/` autocomplete, runs `drishya hook claude-code`, validates the exact `session_id` and `cwd`, opens the system browser, and blocks the prompt with zero LLM tokens.
+- **Codex:** `$drishya` (Codex uses `$` for skills) or `/drishya` in Codex CLI runs `drishya hook codex` pre-model cleanly after confirming `/hooks` trust once in CLI. In the Codex Desktop app, if a skill pill bypasses `UserPromptSubmit`, the installed `SKILL.md` falls back to the exact `node` + `cli.mjs` open invocation. (On Windows, Codex runs hook commands in PowerShell, so `drishya setup` writes `& '<node>' '<cli.mjs>' hook codex`.)
+- **Antigravity:** installs the `/drishya` skill using the resolved `node` + `cli.mjs` command. Use `drishya open` in Antigravity's terminal for zero-LLM launch (Antigravity's current `PreInvocation` hook runtime panics upstream inside `ScrubInternalFields`, so `drishya setup` omits Antigravity's `hooks.json` entry until upstream supports it cleanly).
+- Drishya never modifies harness configs automatically at install time (`npm install`) or during `serve`, `embed`, `open`, or `embed-mcp`; only an explicit `drishya setup` run edits those registrations.
 
 For manual Claude Code setups, you can still copy [`drishya-hook.mjs`](drishya-hook.mjs) into `~/.claude/` and point `UserPromptSubmit` at `node /absolute/path/to/drishya-hook.mjs` (timeout `65`). Both `drishya-hook.mjs` and `drishya hook` wait up to 60 seconds for the launcher, fail closed if exact session identity or checkout is unavailable, and invoke the installed global npm Node entry directly on Windows without a checkout-local shim.
 

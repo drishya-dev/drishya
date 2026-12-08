@@ -79,7 +79,8 @@ export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, in
   return {url: url.href, port: Number(url.port), recordingId: recording.id, mode: 'top-level'};
 }
 export function embedFailure(error: unknown): {code: string; message: string; detail?: string} {
-  const code = error instanceof EmbedError ? error.code : 'EMBED_UNAVAILABLE';
+  const busy = !(error instanceof EmbedError) && error instanceof Error && /\b(?:database is locked|SQLITE_BUSY)\b/i.test(error.message);
+  const code = error instanceof EmbedError ? error.code : busy ? 'DATABASE_BUSY' : 'EMBED_UNAVAILABLE';
   const detail = error instanceof EmbedError ? error.detail : undefined;
   // Fixed messages only: upstream errors may quote filenames, request bodies or credentials.
   return {code, message: code === 'IFRAME_UNSUPPORTED' ? 'Use a top-level pane or separate window.'
@@ -90,6 +91,7 @@ export function embedFailure(error: unknown): {code: string; message: string; de
     : code === 'CHECKOUT_MISMATCH' ? 'That session belongs to a different checkout.'
     : code === 'CHECKOUT_UNAVAILABLE' ? 'The checkout folder could not be read.'
     : code === 'IMPORT_IN_PROGRESS' ? 'Drishya is still importing a large session. Try again in a minute; it continues where it stopped.'
+    : code === 'DATABASE_BUSY' ? 'Drishya’s local database is currently busy (another Drishya process holds the lock). Wait a moment or stop the other process and retry.'
     : code === 'INVALID_SELECTION' ? 'Give exactly one of a recording ID, a native session ID or --latest; --cwd must be absolute.'
     : code === 'DISCOVERY_UNSAFE' ? 'Drishya could not make its embed-discovery folder private to you, so it did not start.'
     : 'Drishya could not open this local view. Check the selector and local installation.', ...(detail ? {detail} : {})};

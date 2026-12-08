@@ -28,13 +28,19 @@ const ALL_HARNESSES: HookHarness[] = ['claude-code', 'codex', 'antigravity'];
 const HOOK_TIMEOUT_SEC = 65;
 const SKILL_MARKER = '<!-- managed-by: drishya setup -->';
 
-function skillContentFor(harness: HookHarness): string {
+function openCommandHint(harness: HookHarness, nodePath: string, cliPath: string, platform: NodeJS.Platform, extraArgs: string): string {
+  if (!cliPath) return `drishya open ${extraArgs}`.trim();
+  if (platform === 'win32') return `& ${psQuote(nodePath)} ${psQuote(cliPath)} open ${extraArgs}`.trim();
+  return `${posixQuote(nodePath)} ${posixQuote(cliPath)} open ${extraArgs}`.trim();
+}
+
+function skillContentFor(harness: HookHarness, nodePath: string, cliPath: string, platform: NodeJS.Platform): string {
   const trigger = harness === 'codex' ? '`/drishya` or `$drishya`' : '`/drishya`';
   const note = harness === 'antigravity'
-    ? 'If the pre-invocation hook did not intercept this turn, run `drishya open` in a terminal to open the current Antigravity session in your browser.'
+    ? `Run this exact command (with the current conversation ID from the transcript path or environment if known, or without \`--session\` to open the newest session in the workspace) and report the opened URL in one short line:\n\n- Terminal / PowerShell:\n  \`\`\`sh\n  ${openCommandHint(harness, nodePath, cliPath, platform, '--harness antigravity')}\n  \`\`\`\n- With an exact session ID:\n  \`\`\`sh\n  ${openCommandHint(harness, nodePath, cliPath, platform, '--session <conversation-id> --harness antigravity')}\n  \`\`\``
     : harness === 'codex'
-      ? 'If the `UserPromptSubmit` hook did not intercept this turn, run `drishya open --session "$CODEX_THREAD_ID" --harness codex` in your terminal.'
-      : 'If the `UserPromptSubmit` hook did not intercept this turn, run `drishya open --session "${CLAUDE_SESSION_ID}" --harness claude-code` in your terminal.';
+      ? `If the \`UserPromptSubmit\` hook did not intercept this turn, run:\n\`\`\`sh\n${openCommandHint(harness, nodePath, cliPath, platform, platform === 'win32' ? '--session "$env:CODEX_THREAD_ID" --harness codex' : '--session "$CODEX_THREAD_ID" --harness codex')}\n\`\`\``
+      : `If the \`UserPromptSubmit\` hook did not intercept this turn, run:\n\`\`\`sh\n${openCommandHint(harness, nodePath, cliPath, platform, '--session "${CLAUDE_SESSION_ID}" --harness claude-code')}\n\`\`\``;
   return `---
 name: drishya
 description: Open the current agent session live in Drishya. Use when the user types ${trigger}.
@@ -207,7 +213,7 @@ function updateUserPromptHookFile(
 
 function updateAntigravityPlugin(
   configRoot: string,
-  command: string,
+  skillContent: string,
   opts: { remove: boolean; dryRun: boolean },
 ): { target: string; status: SetupAction['status'] } {
   const pluginDir = join(configRoot, 'plugins', 'drishya');
@@ -216,14 +222,8 @@ function updateAntigravityPlugin(
   const skillPath = join(pluginDir, 'skills', 'drishya', 'SKILL.md');
   const wantedManifest = {
     name: 'drishya',
-    description: 'Zero-LLM /drishya launcher for Drishya.',
+    description: 'Open the current session in Drishya via /drishya.',
   };
-  const wantedHooks = {
-    'drishya-zero-llm': {
-      PreInvocation: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SEC }],
-    },
-  };
-  const wantedSkill = skillContentFor('antigravity');
 
   if (opts.remove) {
     if (!existsSync(pluginDir)) return { target: pluginDir, status: 'absent' };
@@ -232,20 +232,20 @@ function updateAntigravityPlugin(
     return { target: pluginDir, status: 'removed' };
   }
 
-  const matches = existsSync(manifestPath) && existsSync(hooksPath) && existsSync(skillPath)
+  // Do not install hooks.json for Antigravity yet: current Antigravity PreInvocation panics inside ScrubInternalFields.
+  const matches = existsSync(manifestPath) && !existsSync(hooksPath) && existsSync(skillPath)
     && (() => {
       try {
         return JSON.stringify(readJsonFile(manifestPath)) === JSON.stringify(wantedManifest)
-          && JSON.stringify(readJsonFile(hooksPath)) === JSON.stringify(wantedHooks)
-          && readFileSync(skillPath, 'utf8') === wantedSkill;
+          && readFileSync(skillPath, 'utf8') === skillContent;
       } catch { return false; }
     })();
   if (matches) return { target: pluginDir, status: 'unchanged' };
   if (opts.dryRun) return { target: pluginDir, status: 'would-install' };
   writeJsonAtomic(manifestPath, wantedManifest);
-  writeJsonAtomic(hooksPath, wantedHooks);
+  if (existsSync(hooksPath)) rmSync(hooksPath, { force: true });
   mkdirSync(dirname(skillPath), { recursive: true });
-  writeFileSync(skillPath, wantedSkill);
+  writeFileSync(skillPath, skillContent);
   return { target: pluginDir, status: 'installed' };
 }
 
@@ -273,28 +273,29 @@ export function runSetup(
 
   for (const harness of harnesses) {
     const command = remove ? '' : hookCommandFor(harness, env.nodePath, env.cliPath, env.platform);
+    const skill = remove ? '' : skillContentFor(harness, env.nodePath, env.cliPath, env.platform);
     if (harness === 'claude-code') {
       const target = join(env.claudeHome, 'settings.json');
       const hookStatus = updateUserPromptHookFile(target, 'claude-code', command, { remove, dryRun });
-      const skillStatus = updateManagedSkillFile(join(env.claudeHome, 'skills', 'drishya'), skillContentFor('claude-code'), { remove, dryRun });
+      const skillStatus = updateManagedSkillFile(join(env.claudeHome, 'skills', 'drishya'), skill, { remove, dryRun });
       results.push({ harness, target, status: combineStatus(hookStatus, skillStatus), ...(remove ? {} : { command }) });
     } else if (harness === 'codex') {
       const target = join(env.codexHome, 'hooks.json');
       const hookStatus = updateUserPromptHookFile(target, 'codex', command, { remove, dryRun });
-      const skillStatus = updateManagedSkillFile(join(env.codexHome, 'skills', 'drishya'), skillContentFor('codex'), { remove, dryRun });
+      const skillStatus = updateManagedSkillFile(join(env.codexHome, 'skills', 'drishya'), skill, { remove, dryRun });
       results.push({
         harness,
         target,
         status: combineStatus(hookStatus, skillStatus),
-        ...(remove ? {} : { command, note: 'On first run, confirm trust once via /hooks in Codex.' }),
+        ...(remove ? {} : { command, note: 'Use /drishya or $drishya (confirm /hooks trust once in Codex CLI).' }),
       });
     } else {
-      const { target, status } = updateAntigravityPlugin(env.antigravityConfig, command, { remove, dryRun });
+      const { target, status } = updateAntigravityPlugin(env.antigravityConfig, skill, { remove, dryRun });
       results.push({
         harness,
         target,
         status,
-        ...(remove ? {} : { command, note: 'Zero-LLM plugin registers /drishya and !drishya pre-model.' }),
+        ...(remove ? {} : { note: 'Registers /drishya skill; run `drishya open` in terminal for zero-LLM launch.' }),
       });
     }
   }

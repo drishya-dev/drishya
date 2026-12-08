@@ -64,12 +64,11 @@ it('installs, keeps idempotent, preserves existing settings/hooks, and cleanly r
     expect(codexJson.hooks.UserPromptSubmit).toHaveLength(2);
 
     const agManifest = JSON.parse(readFileSync(join(agConfig, 'plugins', 'drishya', 'plugin.json'), 'utf8'));
-    const agHooks = JSON.parse(readFileSync(join(agConfig, 'plugins', 'drishya', 'hooks.json'), 'utf8'));
     expect(agManifest.name).toBe('drishya');
-    expect(agHooks['drishya-zero-llm'].PreInvocation[0].command).toContain('hook antigravity');
-    expect(existsSync(join(agConfig, 'plugins', 'drishya', 'skills', 'drishya', 'SKILL.md'))).toBe(true);
-    expect(existsSync(join(claudeHome, 'skills', 'drishya', 'SKILL.md'))).toBe(true);
-    expect(existsSync(join(codexHome, 'skills', 'drishya', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(agConfig, 'plugins', 'drishya', 'hooks.json'))).toBe(false);
+    expect(readFileSync(join(agConfig, 'plugins', 'drishya', 'skills', 'drishya', 'SKILL.md'), 'utf8')).toContain(cliPath);
+    expect(readFileSync(join(claudeHome, 'skills', 'drishya', 'SKILL.md'), 'utf8')).toContain(cliPath);
+    expect(readFileSync(join(codexHome, 'skills', 'drishya', 'SKILL.md'), 'utf8')).toContain(cliPath);
 
     // Second run is idempotent.
     const again = runSetup(['claude-code', 'codex', 'antigravity'], {}, env);

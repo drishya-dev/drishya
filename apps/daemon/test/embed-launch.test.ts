@@ -174,4 +174,5 @@ it('a failed step travels as a printable detail, never as arbitrary text',()=>{
  const failure=embedFailure(new EmbedError('DISCOVERY_UNSAFE','icacls grant: exit 5'));
  expect(failure).toMatchObject({code:'DISCOVERY_UNSAFE',detail:'icacls grant: exit 5'});
  expect(embedFailure(new EmbedError('DISCOVERY_UNSAFE','C:\\Users\\someone\\secret path')).detail).toBeUndefined();
+ expect(embedFailure(new Error('SQLITE_BUSY: database is locked'))).toMatchObject({code:'DATABASE_BUSY'});
 });
