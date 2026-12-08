@@ -54,6 +54,8 @@ it('built-in `drishya hook` handles claude-code, codex and antigravity (includin
 
     const codexRes = JSON.parse(await processHook('codex', JSON.stringify({ prompt: ' /drishya ', session_id: 'codex-sess-1234', cwd: root }), runOk));
     expect(codexRes).toMatchObject({ decision: 'block', reason: expect.stringMatching(/Codex/) });
+    const codexSkillRes = JSON.parse(await processHook('codex', JSON.stringify({ prompt: '$drishya', session_id: 'codex-sess-1234', cwd: root }), runOk));
+    expect(codexSkillRes).toMatchObject({ decision: 'block', reason: expect.stringMatching(/Codex/) });
 
     const agInput = '<USER_REQUEST>\n!drishya \n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>';
     const agRes = JSON.parse(await processHook('antigravity', JSON.stringify({ lastUserInput: agInput, conversationId: 'fc41972f-39dc-470b-ada3-f4af77c7a955', workspacePaths: [root] }), runOk));
@@ -62,6 +64,7 @@ it('built-in `drishya hook` handles claude-code, codex and antigravity (includin
 
     expect(calls).toEqual([
       { args: ['open', '--session', 'claude-sess-1234', '--harness', 'claude-code'], cwd: root },
+      { args: ['open', '--session', 'codex-sess-1234', '--harness', 'codex'], cwd: root },
       { args: ['open', '--session', 'codex-sess-1234', '--harness', 'codex'], cwd: root },
       { args: ['open', '--session', 'fc41972f-39dc-470b-ada3-f4af77c7a955', '--harness', 'antigravity'], cwd: root },
     ]);

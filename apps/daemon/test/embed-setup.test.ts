@@ -67,14 +67,19 @@ it('installs, keeps idempotent, preserves existing settings/hooks, and cleanly r
     const agHooks = JSON.parse(readFileSync(join(agConfig, 'plugins', 'drishya', 'hooks.json'), 'utf8'));
     expect(agManifest.name).toBe('drishya');
     expect(agHooks['drishya-zero-llm'].PreInvocation[0].command).toContain('hook antigravity');
+    expect(existsSync(join(agConfig, 'plugins', 'drishya', 'skills', 'drishya', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(claudeHome, 'skills', 'drishya', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(codexHome, 'skills', 'drishya', 'SKILL.md'))).toBe(true);
 
     // Second run is idempotent.
     const again = runSetup(['claude-code', 'codex', 'antigravity'], {}, env);
     expect(again.map(a => a.status)).toEqual(['unchanged', 'unchanged', 'unchanged']);
 
-    // Removal deletes only Drishya entries and removes plugin folder.
+    // Removal deletes only Drishya entries and removes plugin folder + managed skills.
     const removed = runSetup(['claude-code', 'codex', 'antigravity'], { remove: true }, env);
     expect(removed.map(a => a.status)).toEqual(['removed', 'removed', 'removed']);
+    expect(existsSync(join(claudeHome, 'skills', 'drishya', 'SKILL.md'))).toBe(false);
+    expect(existsSync(join(codexHome, 'skills', 'drishya', 'SKILL.md'))).toBe(false);
     expect(JSON.parse(readFileSync(join(claudeHome, 'settings.json'), 'utf8')).hooks.UserPromptSubmit).toEqual([
       { hooks: [{ type: 'command', command: 'echo custom-prompt-check' }] },
     ]);

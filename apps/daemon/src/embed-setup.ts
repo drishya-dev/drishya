@@ -26,6 +26,53 @@ export interface SetupAction {
 
 const ALL_HARNESSES: HookHarness[] = ['claude-code', 'codex', 'antigravity'];
 const HOOK_TIMEOUT_SEC = 65;
+const SKILL_MARKER = '<!-- managed-by: drishya setup -->';
+
+function skillContentFor(harness: HookHarness): string {
+  const trigger = harness === 'codex' ? '`/drishya` or `$drishya`' : '`/drishya`';
+  const note = harness === 'antigravity'
+    ? 'If the pre-invocation hook did not intercept this turn, run `drishya open` in a terminal to open the current Antigravity session in your browser.'
+    : harness === 'codex'
+      ? 'If the `UserPromptSubmit` hook did not intercept this turn, run `drishya open --session "$CODEX_THREAD_ID" --harness codex` in your terminal.'
+      : 'If the `UserPromptSubmit` hook did not intercept this turn, run `drishya open --session "${CLAUDE_SESSION_ID}" --harness claude-code` in your terminal.';
+  return `---
+name: drishya
+description: Open the current agent session live in Drishya. Use when the user types ${trigger}.
+---
+${SKILL_MARKER}
+
+# Open this session in Drishya
+
+${note}
+`;
+}
+
+function updateManagedSkillFile(
+  skillDir: string,
+  content: string,
+  opts: { remove: boolean; dryRun: boolean },
+): 'installed' | 'unchanged' | 'removed' | 'absent' | 'would-install' | 'would-remove' | 'skipped-custom' {
+  const skillPath = join(skillDir, 'SKILL.md');
+  if (opts.remove) {
+    if (!existsSync(skillPath)) return 'absent';
+    const current = readFileSync(skillPath, 'utf8');
+    if (!current.includes(SKILL_MARKER)) return 'skipped-custom';
+    if (opts.dryRun) return 'would-remove';
+    rmSync(skillDir, { recursive: true, force: true });
+    return 'removed';
+  }
+  if (existsSync(skillPath)) {
+    const current = readFileSync(skillPath, 'utf8');
+    if (current === content) return 'unchanged';
+    if (!current.includes(SKILL_MARKER)) return 'skipped-custom';
+  }
+  if (opts.dryRun) return 'would-install';
+  mkdirSync(skillDir, { recursive: true });
+  const tmp = `${skillPath}.drishya-${process.pid}.tmp`;
+  writeFileSync(tmp, content);
+  renameSync(tmp, skillPath);
+  return 'installed';
+}
 
 function envDefaults(overrides: SetupEnv = {}): Required<SetupEnv> {
   const home = overrides.home ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir();
@@ -166,6 +213,7 @@ function updateAntigravityPlugin(
   const pluginDir = join(configRoot, 'plugins', 'drishya');
   const manifestPath = join(pluginDir, 'plugin.json');
   const hooksPath = join(pluginDir, 'hooks.json');
+  const skillPath = join(pluginDir, 'skills', 'drishya', 'SKILL.md');
   const wantedManifest = {
     name: 'drishya',
     description: 'Zero-LLM /drishya launcher for Drishya.',
@@ -175,6 +223,7 @@ function updateAntigravityPlugin(
       PreInvocation: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SEC }],
     },
   };
+  const wantedSkill = skillContentFor('antigravity');
 
   if (opts.remove) {
     if (!existsSync(pluginDir)) return { target: pluginDir, status: 'absent' };
@@ -183,18 +232,30 @@ function updateAntigravityPlugin(
     return { target: pluginDir, status: 'removed' };
   }
 
-  const matches = existsSync(manifestPath) && existsSync(hooksPath)
+  const matches = existsSync(manifestPath) && existsSync(hooksPath) && existsSync(skillPath)
     && (() => {
       try {
         return JSON.stringify(readJsonFile(manifestPath)) === JSON.stringify(wantedManifest)
-          && JSON.stringify(readJsonFile(hooksPath)) === JSON.stringify(wantedHooks);
+          && JSON.stringify(readJsonFile(hooksPath)) === JSON.stringify(wantedHooks)
+          && readFileSync(skillPath, 'utf8') === wantedSkill;
       } catch { return false; }
     })();
   if (matches) return { target: pluginDir, status: 'unchanged' };
   if (opts.dryRun) return { target: pluginDir, status: 'would-install' };
   writeJsonAtomic(manifestPath, wantedManifest);
   writeJsonAtomic(hooksPath, wantedHooks);
+  mkdirSync(dirname(skillPath), { recursive: true });
+  writeFileSync(skillPath, wantedSkill);
   return { target: pluginDir, status: 'installed' };
+}
+
+function combineStatus(a: SetupAction['status'], b: ReturnType<typeof updateManagedSkillFile>): SetupAction['status'] {
+  if (b === 'skipped-custom') return a;
+  if (a === 'installed' || b === 'installed') return 'installed';
+  if (a === 'removed' || b === 'removed') return 'removed';
+  if (a === 'would-install' || b === 'would-install') return 'would-install';
+  if (a === 'would-remove' || b === 'would-remove') return 'would-remove';
+  return a;
 }
 
 export function runSetup(
@@ -211,18 +272,20 @@ export function runSetup(
   const results: SetupAction[] = [];
 
   for (const harness of harnesses) {
-    const command = hookCommandFor(harness, env.nodePath, env.cliPath, env.platform);
+    const command = remove ? '' : hookCommandFor(harness, env.nodePath, env.cliPath, env.platform);
     if (harness === 'claude-code') {
       const target = join(env.claudeHome, 'settings.json');
-      const status = updateUserPromptHookFile(target, 'claude-code', command, { remove, dryRun });
-      results.push({ harness, target, status, ...(remove ? {} : { command }) });
+      const hookStatus = updateUserPromptHookFile(target, 'claude-code', command, { remove, dryRun });
+      const skillStatus = updateManagedSkillFile(join(env.claudeHome, 'skills', 'drishya'), skillContentFor('claude-code'), { remove, dryRun });
+      results.push({ harness, target, status: combineStatus(hookStatus, skillStatus), ...(remove ? {} : { command }) });
     } else if (harness === 'codex') {
       const target = join(env.codexHome, 'hooks.json');
-      const status = updateUserPromptHookFile(target, 'codex', command, { remove, dryRun });
+      const hookStatus = updateUserPromptHookFile(target, 'codex', command, { remove, dryRun });
+      const skillStatus = updateManagedSkillFile(join(env.codexHome, 'skills', 'drishya'), skillContentFor('codex'), { remove, dryRun });
       results.push({
         harness,
         target,
-        status,
+        status: combineStatus(hookStatus, skillStatus),
         ...(remove ? {} : { command, note: 'On first run, confirm trust once via /hooks in Codex.' }),
       });
     } else {

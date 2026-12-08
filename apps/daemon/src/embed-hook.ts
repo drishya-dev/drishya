@@ -56,7 +56,8 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
   }
 
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (prompt !== '/drishya') return '';
+  const triggered = prompt === '/drishya' || (harness === 'codex' && prompt === '$drishya');
+  if (!triggered) return '';
   const sessionId = input.session_id;
   const label = harness === 'codex' ? 'Codex' : 'Claude Code';
   if (typeof sessionId !== 'string' || !NATIVE_ID.test(sessionId)) {
