@@ -1,0 +1,260 @@
+// Explicit opt-in CLI setup (`drishya setup`): installs or removes zero-LLM prompt hooks for Claude Code, Codex, and Antigravity.
+// Never invoked by serve, embed, open, embed-mcp, observers, controllers, or npm lifecycle scripts; never touches session journals or credentials.
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import type { HookHarness } from './embed-hook.ts';
+
+export interface SetupEnv {
+  home?: string;
+  claudeHome?: string;
+  codexHome?: string;
+  antigravityConfig?: string;
+  nodePath?: string;
+  cliPath?: string;
+  platform?: NodeJS.Platform;
+}
+
+export interface SetupAction {
+  harness: HookHarness;
+  target: string;
+  status: 'installed' | 'unchanged' | 'removed' | 'would-install' | 'would-remove' | 'absent';
+  command?: string;
+  note?: string;
+}
+
+const ALL_HARNESSES: HookHarness[] = ['claude-code', 'codex', 'antigravity'];
+const HOOK_TIMEOUT_SEC = 65;
+
+function envDefaults(overrides: SetupEnv = {}): Required<SetupEnv> {
+  const home = overrides.home ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir();
+  const claudeHome = overrides.claudeHome ?? process.env.DRISHYA_CLAUDE_HOME ?? join(home, '.claude');
+  const codexHome = overrides.codexHome ?? process.env.DRISHYA_CODEX_HOME ?? process.env.CODEX_HOME ?? join(home, '.codex');
+  const antigravityConfig = overrides.antigravityConfig ?? process.env.DRISHYA_ANTIGRAVITY_CONFIG ?? join(home, '.gemini', 'config');
+  const rawEntry = overrides.cliPath ?? process.argv[1] ?? '';
+  let cliPath = rawEntry;
+  try { if (rawEntry) cliPath = realpathSync(rawEntry); } catch { /* keep resolved path if symlink check fails */ }
+  return {
+    home,
+    claudeHome,
+    codexHome,
+    antigravityConfig,
+    nodePath: overrides.nodePath ?? process.execPath,
+    cliPath: cliPath ? resolve(cliPath) : '',
+    platform: overrides.platform ?? process.platform,
+  };
+}
+
+function psQuote(s: string): string {
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
+function posixQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+function cmdQuote(s: string): string {
+  return `"${s.replace(/"/g, '\\"')}"`;
+}
+
+/** Format the shell invocation each harness's hook runner expects on this platform. */
+export function hookCommandFor(harness: HookHarness, nodePath: string, cliPath: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    // Codex on Windows executes hook commands inside PowerShell, which requires `& '...'` to invoke quoted paths.
+    if (harness === 'codex') return `& ${psQuote(nodePath)} ${psQuote(cliPath)} hook codex`;
+    return `${cmdQuote(nodePath)} ${cmdQuote(cliPath)} hook ${harness}`;
+  }
+  return `${posixQuote(nodePath)} ${posixQuote(cliPath)} hook ${harness}`;
+}
+
+function isDrishyaHookCommand(command: unknown, harness: HookHarness): boolean {
+  if (typeof command !== 'string') return false;
+  if (harness === 'claude-code' && /drishya-hook\.mjs\b/i.test(command)) return true;
+  return /(?:drishya|apps[\\/]+daemon[\\/]+src[\\/]+cli\.[mt]?js)\b/i.test(command) && new RegExp(`\\bhook\\s+${harness}\\b`).test(command);
+}
+
+type JsonObj = Record<string, unknown>;
+
+function readJsonFile(path: string): JsonObj {
+  if (!existsSync(path)) return {};
+  const raw = readFileSync(path, 'utf8').trim();
+  if (!raw) return {};
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${path} must contain a JSON object`);
+  }
+  return parsed as JsonObj;
+}
+
+function writeJsonAtomic(path: string, data: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.drishya-${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
+  renameSync(tmp, path);
+}
+
+/** Merge a single UserPromptSubmit matcher group into `{ hooks: { UserPromptSubmit: [...] } }` (Claude Code & Codex). */
+function updateUserPromptHookFile(
+  path: string,
+  harness: 'claude-code' | 'codex',
+  command: string,
+  opts: { remove: boolean; dryRun: boolean },
+): SetupAction['status'] {
+  const root = readJsonFile(path);
+  const existingHooks = (root.hooks && typeof root.hooks === 'object' && !Array.isArray(root.hooks)) ? { ...(root.hooks as JsonObj) } : {};
+  const currentList = Array.isArray(existingHooks.UserPromptSubmit) ? (existingHooks.UserPromptSubmit as unknown[]) : [];
+  const nextList: unknown[] = [];
+  let hadEntry = false;
+  let alreadyMatches = false;
+
+  for (const group of currentList) {
+    if (!group || typeof group !== 'object' || Array.isArray(group)) { nextList.push(group); continue; }
+    const rec = group as JsonObj;
+    const inner = Array.isArray(rec.hooks) ? (rec.hooks as unknown[]) : undefined;
+    if (!inner) { nextList.push(group); continue; }
+    const kept = inner.filter((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true;
+      const e = entry as JsonObj;
+      if (!isDrishyaHookCommand(e.command, harness)) return true;
+      hadEntry = true;
+      if (e.type === 'command' && e.command === command && e.timeout === HOOK_TIMEOUT_SEC) alreadyMatches = true;
+      return false;
+    });
+    if (kept.length > 0) nextList.push({ ...rec, hooks: kept });
+  }
+
+  if (opts.remove) {
+    if (!hadEntry) return 'absent';
+    if (opts.dryRun) return 'would-remove';
+    if (nextList.length > 0) existingHooks.UserPromptSubmit = nextList;
+    else delete existingHooks.UserPromptSubmit;
+    if (Object.keys(existingHooks).length > 0) root.hooks = existingHooks;
+    else delete root.hooks;
+    if (harness === 'codex' && Object.keys(root).length === 0) rmSync(path, { force: true });
+    else writeJsonAtomic(path, root);
+    return 'removed';
+  }
+
+  if (alreadyMatches && !opts.dryRun && existsSync(path)) return 'unchanged';
+  if (alreadyMatches && opts.dryRun && existsSync(path)) return 'unchanged';
+  if (opts.dryRun) return 'would-install';
+  nextList.push({ hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SEC }] });
+  existingHooks.UserPromptSubmit = nextList;
+  root.hooks = existingHooks;
+  writeJsonAtomic(path, root);
+  return 'installed';
+}
+
+function updateAntigravityPlugin(
+  configRoot: string,
+  command: string,
+  opts: { remove: boolean; dryRun: boolean },
+): { target: string; status: SetupAction['status'] } {
+  const pluginDir = join(configRoot, 'plugins', 'drishya');
+  const manifestPath = join(pluginDir, 'plugin.json');
+  const hooksPath = join(pluginDir, 'hooks.json');
+  const wantedManifest = {
+    name: 'drishya',
+    description: 'Zero-LLM /drishya launcher for Drishya.',
+  };
+  const wantedHooks = {
+    'drishya-zero-llm': {
+      PreInvocation: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SEC }],
+    },
+  };
+
+  if (opts.remove) {
+    if (!existsSync(pluginDir)) return { target: pluginDir, status: 'absent' };
+    if (opts.dryRun) return { target: pluginDir, status: 'would-remove' };
+    rmSync(pluginDir, { recursive: true, force: true });
+    return { target: pluginDir, status: 'removed' };
+  }
+
+  const matches = existsSync(manifestPath) && existsSync(hooksPath)
+    && (() => {
+      try {
+        return JSON.stringify(readJsonFile(manifestPath)) === JSON.stringify(wantedManifest)
+          && JSON.stringify(readJsonFile(hooksPath)) === JSON.stringify(wantedHooks);
+      } catch { return false; }
+    })();
+  if (matches) return { target: pluginDir, status: 'unchanged' };
+  if (opts.dryRun) return { target: pluginDir, status: 'would-install' };
+  writeJsonAtomic(manifestPath, wantedManifest);
+  writeJsonAtomic(hooksPath, wantedHooks);
+  return { target: pluginDir, status: 'installed' };
+}
+
+export function runSetup(
+  harnesses: HookHarness[],
+  opts: { remove?: boolean; dryRun?: boolean } = {},
+  envOverrides: SetupEnv = {},
+): SetupAction[] {
+  const env = envDefaults(envOverrides);
+  if (!opts.remove && !env.cliPath) {
+    throw new Error('Could not locate the installed drishya CLI entrypoint.');
+  }
+  const remove = !!opts.remove;
+  const dryRun = !!opts.dryRun;
+  const results: SetupAction[] = [];
+
+  for (const harness of harnesses) {
+    const command = hookCommandFor(harness, env.nodePath, env.cliPath, env.platform);
+    if (harness === 'claude-code') {
+      const target = join(env.claudeHome, 'settings.json');
+      const status = updateUserPromptHookFile(target, 'claude-code', command, { remove, dryRun });
+      results.push({ harness, target, status, ...(remove ? {} : { command }) });
+    } else if (harness === 'codex') {
+      const target = join(env.codexHome, 'hooks.json');
+      const status = updateUserPromptHookFile(target, 'codex', command, { remove, dryRun });
+      results.push({
+        harness,
+        target,
+        status,
+        ...(remove ? {} : { command, note: 'On first run, confirm trust once via /hooks in Codex.' }),
+      });
+    } else {
+      const { target, status } = updateAntigravityPlugin(env.antigravityConfig, command, { remove, dryRun });
+      results.push({
+        harness,
+        target,
+        status,
+        ...(remove ? {} : { command, note: 'Zero-LLM plugin registers /drishya and !drishya pre-model.' }),
+      });
+    }
+  }
+  return results;
+}
+
+export async function setupCommand(rest: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: rest,
+    allowPositionals: false,
+    options: {
+      harness: { type: 'string' },
+      remove: { type: 'boolean' },
+      print: { type: 'boolean' },
+      json: { type: 'boolean' },
+    },
+  });
+  let targets: HookHarness[];
+  if (!values.harness || values.harness === 'all') {
+    targets = [...ALL_HARNESSES];
+  } else if (values.harness === 'claude-code' || values.harness === 'codex' || values.harness === 'antigravity') {
+    targets = [values.harness];
+  } else {
+    throw new Error(`Unknown harness "${values.harness}" (expected all, claude-code, codex, or antigravity)`);
+  }
+  const actions = runSetup(targets, { remove: !!values.remove, dryRun: !!values.print });
+  if (values.json) {
+    process.stdout.write(JSON.stringify({ ok: true, actions }) + '\n');
+    return;
+  }
+  for (const a of actions) {
+    console.log(`  ${a.harness.padEnd(12)} ${a.status.padEnd(13)} ${a.target}`);
+    if (a.note && (a.status === 'installed' || a.status === 'would-install')) console.log(`  ${''.padEnd(12)} note: ${a.note}`);
+  }
+  if (!values.remove && !values.print) {
+    console.log('\nType /drishya in Claude Code, Codex, or Antigravity (or run `drishya open` in any terminal) with zero model calls.');
+  }
+}

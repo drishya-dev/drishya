@@ -277,7 +277,7 @@ export async function embedWorker(detached = false): Promise<void> {
   const channel = new Socket({fd: 3, readable: true, writable: true});
   let app: App | undefined, running: RunningServer | undefined, cleanup: (() => Promise<void>) | undefined;
   const codes = new EmbedCodes();
-  let work = Promise.resolve(), queued = 0, closing = false, channelOpen = true;
+  let work = Promise.resolve(), queued = 0, busy = 0, closing = false, channelOpen = true;
   // Windows may terminate the supervisor without delivering a pipe EOF promptly.
   // Only observe our captured parent PID; never signal or attach to another process.
   // A detached worker is meant to outlive its launcher, so it watches its viewers instead.
@@ -292,7 +292,7 @@ export async function embedWorker(detached = false): Promise<void> {
     const activity = running?.activity();
     if (!activity) {if (!channelOpen) void close(); return;}
     if (activity.viewers > 0) lastSeen = Date.now();
-    if (activity.viewers === 0 && Date.now() - Math.max(lastSeen, activity.lastRequestAt) > idleMs) void close();
+    if (busy === 0 && activity.viewers === 0 && Date.now() - Math.max(lastSeen, activity.lastRequestAt) > idleMs) void close();
   }, detached ? Math.min(15_000, Math.max(250, idleMs / 4)) : 1000);
   watch.unref();
   const close = async () => {
@@ -317,6 +317,7 @@ export async function embedWorker(detached = false): Promise<void> {
     queued++;
     work = work.then(async () => {
       if (closing) return;
+      busy++;
       // Tell the launcher the import is alive, so a large first import is not mistaken for a hang.
       const beat = setInterval(() => {if (!closing && channelOpen) channel.write(JSON.stringify({version: 1, requestId: v.requestId, progress: true}) + '\n');}, embedBeatMs());
       try {
@@ -332,7 +333,7 @@ export async function embedWorker(detached = false): Promise<void> {
         if (!closing && channelOpen) channel.write(JSON.stringify({version:1,requestId:v.requestId,result}) + '\n');
       } catch (error) {
         if (!closing && channelOpen) channel.write(JSON.stringify({version:1,requestId:v.requestId,error:embedFailure(error)}) + '\n');
-      } finally {clearInterval(beat); queued--;}
+      } finally {clearInterval(beat); busy--; queued--;}
     });
   }, () => {channel.destroy(); if (!detached || !running) void close();});
 }

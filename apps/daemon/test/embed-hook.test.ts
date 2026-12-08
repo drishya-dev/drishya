@@ -35,3 +35,48 @@ it.runIf(process.platform==='win32')('runs the installed npm CLI directly, ignor
   expect(JSON.parse(readFileSync(capture,'utf8'))).toEqual(['open','--session','session-12345678','--harness','claude-code']);
  } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+it('built-in `drishya hook` handles claude-code, codex and antigravity (including !drishya and USER_REQUEST wrapper)', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const calls: { args: string[]; cwd: string }[] = [];
+  const runOk = async (args: string[], cwd: string) => { calls.push({ args, cwd }); return { status: 0 }; };
+  const root = mkdtempSync(join(tmpdir(), 'drishya-builtin-hook-'));
+  try {
+    // Non-command prompts pass through immediately without invoking open.
+    expect(await processHook('claude-code', JSON.stringify({ prompt: 'explain /drishya', session_id: 'session-12345678', cwd: root }), runOk)).toBe('');
+    expect(await processHook('codex', JSON.stringify({ prompt: 'hello', session_id: 'session-12345678', cwd: root }), runOk)).toBe('');
+    expect(JSON.parse(await processHook('antigravity', JSON.stringify({ lastUserInput: 'explain /drishya', conversationId: 'session-12345678' }), runOk))).toEqual({});
+    expect(calls).toEqual([]);
+
+    // Valid triggers invoke `open` with exact harness & session ID.
+    const claudeRes = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), runOk));
+    expect(claudeRes).toMatchObject({ decision: 'block', reason: expect.stringMatching(/Claude Code/) });
+
+    const codexRes = JSON.parse(await processHook('codex', JSON.stringify({ prompt: ' /drishya ', session_id: 'codex-sess-1234', cwd: root }), runOk));
+    expect(codexRes).toMatchObject({ decision: 'block', reason: expect.stringMatching(/Codex/) });
+
+    const agInput = '<USER_REQUEST>\n!drishya \n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>';
+    const agRes = JSON.parse(await processHook('antigravity', JSON.stringify({ lastUserInput: agInput, conversationId: 'fc41972f-39dc-470b-ada3-f4af77c7a955', workspacePaths: [root] }), runOk));
+    expect(agRes.terminationBehavior).toBe('terminate');
+    expect(agRes.injectSteps[0].systemMessage.metadata.user_markdown).toMatch(/Antigravity/);
+
+    expect(calls).toEqual([
+      { args: ['open', '--session', 'claude-sess-1234', '--harness', 'claude-code'], cwd: root },
+      { args: ['open', '--session', 'codex-sess-1234', '--harness', 'codex'], cwd: root },
+      { args: ['open', '--session', 'fc41972f-39dc-470b-ada3-f4af77c7a955', '--harness', 'antigravity'], cwd: root },
+    ]);
+
+    // Invalid ID fails closed cleanly.
+    const badAg = JSON.parse(await processHook('antigravity', JSON.stringify({ lastUserInput: '/drishya', conversationId: '../bad' }), runOk));
+    expect(badAg.terminationBehavior).toBe('terminate');
+    expect(badAg.injectSteps[0].systemMessage.metadata.user_markdown).toMatch(/conversation ID/);
+
+    // CLI subprocess passthrough smoke check for all 3 harnesses.
+    const cliEntry = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+    const cliPass = spawnSync(process.execPath, [cliEntry, 'hook', 'antigravity'], { input: JSON.stringify({ lastUserInput: 'hi' }), encoding: 'utf8' });
+    expect(cliPass.status).toBe(0);
+    expect(JSON.parse(cliPass.stdout)).toEqual({});
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

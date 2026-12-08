@@ -41,3 +41,9 @@ Channel loss now asks the owned worker to close without waiting on a pending lau
 - Independent review checked credential handling, exact identity, pending-close ownership, documentation and Windows invocation. The final re-review found no actionable issues in those changes.
 
 The Claude desktop app is signed out and a standalone Claude Code CLI was unavailable. A fresh native hook launch and successful OS browser navigation remain unverified. Keep the PR draft until a supported desktop host demonstrates private handoff, credential exclusion from host/model tools and persistence, and navigation, popup and guest close/reopen behaviour. The browser guest suite and display checks do not establish those outcomes.
+
+## Zero-LLM cross-harness hook & setup convenience, 8 December 2026
+
+- Added `drishya hook <claude-code|codex|antigravity>` (`apps/daemon/src/embed-hook.ts`) inside the CLI bundle itself so npm installs include the pre-LLM hook handler directly without copying repository script files.
+- Added explicit opt-in `drishya setup [--harness all|claude-code|codex|antigravity] [--remove] [--print] [--json]` (`apps/daemon/src/embed-setup.ts`) to install or remove Claude Code (`~/.claude/settings.json` `UserPromptSubmit`), Codex (`~/.codex/hooks.json` `UserPromptSubmit`, PowerShell `& '...'` invocation on Windows), and Antigravity (`~/.gemini/config/plugins/drishya/` `PreInvocation`) zero-LLM hooks while keeping `serve`, `embed`, `open`, `embed-mcp`, observers, controllers, and npm install scripts free of native config writes.
+- Guarded `embedWorker(true)`'s idle timer in `apps/daemon/src/embed-runtime.ts` with an in-flight request counter (`busy > 0`) so short idle timeouts do not exit the worker mid-import before `openEmbed` completes.

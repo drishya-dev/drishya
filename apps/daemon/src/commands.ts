@@ -17,6 +17,7 @@ const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const HELP = `drishya ${VERSION} — see what your coding agents did.
 
   drishya serve [--port 7878] [--no-open] [--dev]   start the local app
+  drishya setup [--harness H] [--remove] [--print]   install/remove zero-LLM /drishya hooks (claude-code, codex, antigravity)
   drishya open [--session ID] [--harness H] [--print]   open this folder's newest session in your browser: no agent, no model call
   drishya embed [--json] --latest --cwd DIR [--open]          open this checkout's newest session in a side pane (prints a one-use link)
   drishya embed --session ID | <recording>           the same for one harness session ID or Drishya recording
@@ -42,6 +43,29 @@ export async function main() {
     if (rest.length) throw new Error('embed-mcp takes no arguments');
     return (await import('./embed-mcp.ts')).embedMcp();
   }
+  if (cmd === 'hook') {
+    const { isHookHarness, runHookStdin } = await import('./embed-hook.ts');
+    const harness = rest[0];
+    if (!isHookHarness(harness) || rest.length !== 1) throw new Error('usage: drishya hook <claude-code|codex|antigravity>');
+    const entry = process.argv[1]!;
+    return runHookStdin(harness, (args, cwd, timeoutMs) => new Promise((resolveRun) => {
+      let settled = false;
+      const child = spawn(process.execPath, [entry, ...args], { cwd, windowsHide: true, stdio: 'ignore' });
+      const done = (result: { status: number | null; timedOut?: boolean; failed?: boolean }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveRun(result);
+      };
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch { /* ignore */ }
+        done({ status: null, timedOut: true });
+      }, timeoutMs);
+      child.on('error', () => done({ status: null, failed: true }));
+      child.on('exit', (code) => done({ status: code }));
+    }));
+  }
+  if (cmd === 'setup') return (await import('./embed-setup.ts')).setupCommand(rest);
   if (cmd === 'embed') return embedCommand(rest);
   if (cmd === 'open') return openCommand(rest);
   const { values, positionals } = parseArgs({

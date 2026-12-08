@@ -12,28 +12,22 @@ These routes open the view locally without a model call or model quota. Startup 
 - **Codex**: type `!drishya open` where your version has shell escape; otherwise run `drishya open` in an adjacent terminal.
 - **Antigravity** and anything else: run `drishya open` in its terminal.
 
-### 2. Zero-token `/drishya` hook (Type `/drishya` without calling the model)
-If you prefer typing `/drishya` naturally without spending model quota, configure a `UserPromptSubmit` hook. The hook catches `/drishya` before it ever reaches the LLM, executes `drishya open`, and blocks the prompt:
+### 2. Zero-token `/drishya` across harnesses (Type `/drishya` without calling the model)
 
-In `~/.claude/settings.json` (or `.claude/settings.json`):
-```json
-{
-  "hooks": {
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node /absolute/path/to/drishya-hook.mjs",
-            "timeout": 65
-          }
-        ]
-      }
-    ]
-  }
-}
+One explicit setup command configures pre-model hooks for **Claude Code** (`~/.claude/settings.json` `UserPromptSubmit`), **Codex** (`~/.codex/hooks.json` `UserPromptSubmit`), and **Antigravity** (`~/.gemini/config/plugins/drishya/` `PreInvocation`), without copying standalone script files or touching any session journals:
+
+```sh
+drishya setup                  # install zero-LLM hooks for all three harnesses
+drishya setup --harness codex  # or target one: claude-code | codex | antigravity
+drishya setup --print          # preview target paths and hook commands without writing
+drishya setup --remove         # remove only the hooks Drishya added
 ```
-Copy [`drishya-hook.mjs`](drishya-hook.mjs) to your `~/.claude/` directory. Replace the command with the absolute path to your copy (quote paths containing spaces, including on Windows). The hook uses Claude Code's exact `session_id` and `cwd`; if either is missing or invalid it reports an error instead of opening another session. It waits up to 60 seconds for the launcher; a large initial import can need a terminal retry. The 65-second hook timeout lets that error reach Claude Code. On Windows the hook requires a global npm installation on an absolute PATH entry outside the checkout and runs its Node entry directly, avoiding checkout-local `.cmd` files. This hook opens the system browser and consumes the prompt without a model call.
+
+- **Claude Code & Codex:** typing `/drishya` runs `drishya hook claude-code` or `drishya hook codex`, validates the exact `session_id` and `cwd`, opens the system browser, and blocks the prompt with zero LLM tokens. On Codex's first run, approve trust once via `/hooks`. (On Windows, Codex runs hook commands in PowerShell, so `drishya setup` writes `& '<node>' '<cli.mjs>' hook codex`.)
+- **Antigravity:** installing the plugin registers `drishya hook antigravity` on `PreInvocation`, matching `/drishya` or `!drishya` (`!drishya` skips skill expansion if the optional skill below is also present) and terminating the turn pre-model with zero LLM tokens.
+- Drishya never modifies harness configs automatically at install time (`npm install`) or during `serve`, `embed`, `open`, or `embed-mcp`; only an explicit `drishya setup` run edits hook registrations.
+
+For manual Claude Code setups, you can still copy [`drishya-hook.mjs`](drishya-hook.mjs) into `~/.claude/` and point `UserPromptSubmit` at `node /absolute/path/to/drishya-hook.mjs` (timeout `65`). Both `drishya-hook.mjs` and `drishya hook` wait up to 60 seconds for the launcher, fail closed if exact session identity or checkout is unavailable, and invoke the installed global npm Node entry directly on Windows without a checkout-local shim.
 
 ---
 
@@ -51,9 +45,9 @@ Requires a Drishya build with embed support and Node 24 or newer. The restoratio
 
 A compatible desktop host opens the view in its private top-level guest. Hosts without private handoff can request an ordinary system browser window. Host-specific acceptance is pending. The view runs on `127.0.0.1`. Opening it does not send prompts, approve requests or grant workspace access.
 
-## Agent route: turn it on (opt-in, per harness)
+## Agent route: turn it on (opt-in, per harness, for in-app split panes)
 
-Drishya never edits your harness settings. You add two things yourself, and remove them the same way.
+Drishya never edits your harness MCP or skill files automatically. When using a compatible desktop host pane, add these opt-in entries yourself (and remove them the same way).
 
 ### 1. The tool: `drishya.open_view`
 
@@ -129,13 +123,15 @@ The pane opens on Conversation, the narrowest complete way to read a session, an
 ## Commands
 
 ```sh
+drishya setup [--harness all|claude-code|codex|antigravity] [--remove] [--print]
 drishya open [--session <id>] [--harness H] [--print] [--json]   # no agent, no model call
-drishya embed --session <harness-session-id> [--cwd DIR]   # this exact session
-drishya embed --latest --cwd DIR                            # newest session in this checkout
-drishya embed <rec_…>                                       # an imported Drishya recording
+drishya hook <claude-code|codex|antigravity>                      # zero-LLM prompt hook handler (stdin/stdout)
+drishya embed --session <harness-session-id> [--cwd DIR]          # this exact session
+drishya embed --latest --cwd DIR                                   # newest session in this checkout
+drishya embed <rec_…>                                              # an imported Drishya recording
   --open     open the system browser instead of printing the link
   --attach   keep the view tied to this process (for a host app that owns it)
-drishya embed-mcp                                           # the MCP server above
+drishya embed-mcp                                                  # the MCP server above
 ```
 
 Details for host apps and the security contract: [embed-launcher.md](embed-launcher.md) and [the EMBED contract](../review/embed-1-in-app.md).
