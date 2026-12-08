@@ -46,16 +46,28 @@ function envDefaults(overrides: SetupEnv = {}): Required<SetupEnv> {
   };
 }
 
+function checkPathChars(s: string): void {
+  if (!s || /[\r\n\0]/.test(s)) {
+    throw new Error('Hook executable path contains unsupported control characters.');
+  }
+}
+
 function psQuote(s: string): string {
+  checkPathChars(s);
   return `'${s.replace(/'/g, "''")}'`;
 }
 
 function posixQuote(s: string): string {
+  checkPathChars(s);
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
 function cmdQuote(s: string): string {
-  return `"${s.replace(/"/g, '\\"')}"`;
+  checkPathChars(s);
+  if (/["%!]|\\$/.test(s)) {
+    throw new Error('Hook executable path contains characters unsupported by Windows cmd quoting.');
+  }
+  return `"${s}"`;
 }
 
 /** Format the shell invocation each harness's hook runner expects on this platform. */

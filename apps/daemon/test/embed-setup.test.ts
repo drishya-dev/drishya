@@ -11,6 +11,10 @@ it('formats per-harness commands correctly on Windows and POSIX (including Codex
   expect(hookCommandFor('claude-code', winNode, winCli, 'win32')).toBe(`"${winNode}" "${winCli}" hook claude-code`);
   expect(hookCommandFor('antigravity', winNode, winCli, 'win32')).toBe(`"${winNode}" "${winCli}" hook antigravity`);
   expect(hookCommandFor('codex', '/usr/local/bin/node', "/opt/o'neil/cli.mjs", 'linux')).toBe("'/usr/local/bin/node' '/opt/o'\\''neil/cli.mjs' hook codex");
+  for (const bad of ['C:\\evil"calc\\cli.mjs', 'C:\\dir\\%TEMP%\\cli.mjs', 'C:\\dir\\!var!\\cli.mjs', 'C:\\trailing\\', 'C:\\bad\nline\\cli.mjs']) {
+    expect(() => hookCommandFor('claude-code', winNode, bad, 'win32')).toThrow();
+  }
+  expect(() => hookCommandFor('codex', winNode, 'C:\\bad\nline\\cli.mjs', 'win32')).toThrow();
 });
 
 it('installs, keeps idempotent, preserves existing settings/hooks, and cleanly removes all three harnesses', () => {
