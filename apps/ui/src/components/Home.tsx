@@ -1,7 +1,7 @@
 import { BrandMark } from './BrandMark.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { DiscoveredSource, RecordingSummary } from '@drishya/contracts';
-import type { DiscoveryError } from '../api.ts';
+import { workspaceApi, type DiscoveryError } from '../api.ts';
 import { useApp } from '../state.ts';
 import { relTime } from './common.tsx';
 import { localPreviewId } from '../lib/local-preview.ts';
@@ -12,6 +12,7 @@ import { InterfaceGlyph } from './InterfaceGlyph.tsx';
 import { ModernSessions } from '../modern/ModernSessions.tsx';
 import { SettingsGlyph } from './SettingsGlyph.tsx';
 import { SessionHome } from '../modern/SessionHome.tsx';
+import { RepositorySetup, type RepositorySetupRequest } from './RepositorySetup.tsx';
 
 const HARNESS_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
 
@@ -26,6 +27,8 @@ export function Home({ openDemo }: { openDemo: (growing?: boolean) => void }) {
   const [busy, setBusy] = useState<string>();
   const [opening, setOpening] = useState<ImportProgress>({});
   const openTarget = useRef<string | undefined>(undefined);
+  const setupSelection = useRef(0);
+  const [setup, setSetup] = useState<(RepositorySetupRequest & { selection: number })>();
   const [err, setErr] = useState<string>();
   const [picked, setPicked] = useState<string[]>([]);
   const [q, setQ] = useState('');
@@ -107,10 +110,44 @@ export function Home({ openDemo }: { openDemo: (growing?: boolean) => void }) {
     return () => window.clearInterval(timer);
   }, [importing, source]);
   // Leaving Home abandons the wait, not the import: it finishes and its row stays captured.
-  useEffect(() => () => { openTarget.current = undefined; }, []);
+  useEffect(() => () => { openTarget.current = undefined; setupSelection.current++; }, []);
+
+  const clearSetup = () => {
+    setupSelection.current++;
+    setSetup(undefined);
+  };
+
+  const enter = async (id: string) => {
+    clearSetup();
+    location.hash = `#/r/${id}`;
+    await openRecording(id);
+  };
+
+  const currentSetup = (selection: number) => {
+    const state = useApp.getState();
+    return setupSelection.current === selection && state.source === source && state.screen === 'home';
+  };
+
+  const prepareOpen = async (id: string, harness?: string) => {
+    openTarget.current = undefined;
+    clearSetup();
+    const selection = setupSelection.current;
+    if (!modern || source?.kind !== 'daemon' || id.includes('+')) return enter(id);
+    // Check a remembered grant first so opening an approved session never waits for a CLI probe.
+    const status = await workspaceApi.status(id).catch(() => undefined);
+    if (!currentSetup(selection)) return;
+    if (!status?.root || status.approved) return enter(id);
+    const request = { id, root: status.root, harness, selection };
+    setSetup(request);
+    const details = await workspaceApi.setup(id).catch(() => null);
+    if (!currentSetup(selection)) return;
+    if (details && (!details.identity || (details.approved && details.root === request.root))) return enter(id);
+    setSetup({ ...request, details });
+  };
 
   const open = async (s: DiscoveredSource, live: boolean) => {
     if (!source) return;
+    clearSetup();
     openTarget.current = s.path;
     if (opening[s.path]) return;
     setOpening(old => ({ ...old, [s.path]: {} }));
@@ -118,9 +155,8 @@ export function Home({ openDemo }: { openDemo: (growing?: boolean) => void }) {
     setErr(undefined);
     try {
       const r = await source.importSource(s.path, s.adapterId, live);
-      if (openTarget.current === s.path) {
-        location.hash = `#/r/${r.recordingId}`;
-        await openRecording(r.recordingId);
+      if (openTarget.current === s.path && useApp.getState().source === source && useApp.getState().screen === 'home') {
+        await prepareOpen(r.recordingId, s.harness);
       } else {
         set({ recordings: await source.recordings() });
       }
@@ -148,7 +184,10 @@ export function Home({ openDemo }: { openDemo: (growing?: boolean) => void }) {
 
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
 
-  if(modern)return <SessionHome recordings={recordings} sources={sources} now={now} opening={opening} error={[err,...sourceErrors.map(e=>`${HARNESS_LABEL[e.adapterId]??e.adapterId}: ${e.message}`)].filter(Boolean).join(' · ')} refresh={()=>refresh().catch(e=>setErr(e.message))} openDemo={()=>openDemo(true)} onOpen={(session,live)=>void open(session,live)}/>;
+  if (modern) return <>
+    <SessionHome recordings={recordings} sources={sources} now={now} opening={opening} error={[err,...sourceErrors.map(e=>`${HARNESS_LABEL[e.adapterId]??e.adapterId}: ${e.message}`)].filter(Boolean).join(' · ')} refresh={()=>refresh().catch(e=>setErr(e.message))} openDemo={()=>openDemo(true)} onOpen={(session,live)=>void open(session,live)} onOpenRecording={recording => void prepareOpen(recording.id, recording.harness)} />
+    {setup && <RepositorySetup key={setup.selection} request={setup} close={clearSetup} enter={() => { if (currentSetup(setup.selection)) void enter(setup.id); }} />}
+  </>;
 
   return (
     <div className="home">

@@ -290,14 +290,22 @@ export const useApp = create<State>((set, get) => ({
     const { source, recordingId, mode, step, filter, selectedOp } = get();
     if (!source?.history || !recordingId) return;
     const current = newest('projection');
+    const isCurrent = () => current() && get().recordingId === recordingId;
     const previous = get().historyPage;
     // PERF-4: the swap from the recent-first page to the whole one is not new work: its step numbers count from a
     // different start, so no "since" is carried and nothing arrives.
     const liveInterval = mode === 'history' && previous && !previous.partial
       ? { since: previous.scene.step, previousSince: Math.max(0, previous.since ?? previous.scene.step - 1) } : {};
-    const page = await source.history(recordingId, { step: mode === 'replay' ? step : undefined, ...liveInterval, filter, selectedOperationId: selectedOp, ...query });
-    if (!current() || get().recordingId !== recordingId) return;
-      set({ error: undefined, historyPage: page, projection: page.projection, renderedRevisions: page.revisions,
+    let page: HistoryPage;
+    try {
+      page = await source.history(recordingId, { step: mode === 'replay' ? step : undefined, ...liveInterval, filter, selectedOperationId: selectedOp, ...query });
+    } catch (error) {
+      // An obsolete window cannot report a failure in a newer view.
+      if (!isCurrent()) return;
+      throw error;
+    }
+    if (!isCurrent()) return;
+    set({ error: undefined, historyPage: page, projection: page.projection, renderedRevisions: page.revisions,
       step: mode === 'history' ? page.scene.total : page.scene.step });
     if (!page.partial) { if (previous?.partial) shiftTurns(page.scene.total - previous.scene.total); wholeHistoryArrived(); }
   },

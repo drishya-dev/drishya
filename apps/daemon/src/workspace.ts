@@ -115,25 +115,44 @@ export class WorkspaceAccess {
   evidencePath(id:string,path:string) { const prefix=this.app.checkoutPrefix(id);return prefix?`${prefix}/${path}`:path; }
   currentPath(id:string,path:string) { const prefix=this.app.checkoutPrefix(id);return prefix&&path.startsWith(prefix+'/')?path.slice(prefix.length+1):path; }
 
-  async approve(id: string, remember=false) {
+  async approve(id: string, remember=false, expectedIdentity?: unknown) {
     if (id.includes('+')) throw new HttpError(400, 'choose one session workspace');
     const rec = this.app.workspaceRecording(id);
     if (!rec.workspaceRoot) throw new HttpError(400, 'no captured workspace on this machine');
-    const key=checkoutGrantKey(rec.workspaceRoot);
+    const capturedRoot = rec.workspaceRoot;
+    const key=checkoutGrantKey(capturedRoot);
+    const previousEpoch = this.rootEpoch.get(key) ?? 0;
+    const checkSetupIdentity = async () => {
+      const current = await checkoutIdentity(capturedRoot).catch(() => undefined);
+      if (!current || JSON.stringify(current) !== JSON.stringify(expectedIdentity) || this.knownRecordingRoot(id) !== capturedRoot) {
+        throw new HttpError(409, 'The checkout changed. Close setup and open the session again to review it.');
+      }
+      return current;
+    };
+    // A sheet preview is explicit consent for the checkout observed during setup.
+    // Reject a stale preview before replacing any grant or approving the map.
+    const setupIdentity = expectedIdentity === undefined ? undefined : await checkSetupIdentity();
+    if ((this.rootEpoch.get(key) ?? 0) !== previousEpoch) throw new HttpError(409, 'Workspace access changed during approval.');
+    const publishGraph = setupIdentity ? this.app.prepareGraphRootApproval(id, capturedRoot) : undefined;
     // Changing this session's choice must not revoke another session's temporary grant.
     // Explicit revoke still invalidates every reader of the exact checkout.
-    this.rootEpoch.set(key,(this.rootEpoch.get(key)??0)+1);this.remembered.remove(key);
+    const epoch = previousEpoch + 1;
+    this.rootEpoch.set(key,epoch);this.remembered.remove(key);
     this.accessEpoch.set(id,(this.accessEpoch.get(id)??0)+1);this.grants.delete(id);this.rememberedSessions.delete(id);
+    this.contextIdentity.delete(id);
     for(const image of this.imageGrants.keys())if(image.startsWith(id+'\0'))this.imageGrants.delete(image);
-    const epoch=this.rootEpoch.get(key)??0;
-    const identity=remember||id.includes('~')?await checkoutIdentity(rec.workspaceRoot):undefined;
-    // Uses the existing drive/home checks; the API cannot select an arbitrary root.
-    await this.app.approveGraphRoot(id);
-    const root = await realpath(rec.workspaceRoot);
-    if((this.rootEpoch.get(key)??0)!==epoch)throw new HttpError(409,'Workspace access changed during approval.');
-    if(remember&&identity) {await this.remembered.remember(rec.workspaceRoot,identity,()=>(this.rootEpoch.get(key)??0)===epoch);this.rememberedSessions.add(id);}
-    if((this.rootEpoch.get(key)??0)!==epoch)throw new HttpError(409,'Workspace access changed during approval.');
-    if(id.includes('~')&&identity)this.contextIdentity.set(id,identity);
+    const identity=setupIdentity ?? (remember||id.includes('~')?await checkoutIdentity(capturedRoot):undefined);
+    if (!publishGraph) await this.app.approveGraphRoot(id);
+    const root = setupIdentity?.root ?? await realpath(capturedRoot);
+    const stillCurrent = () => (this.rootEpoch.get(key) ?? 0) === epoch
+      && (!setupIdentity || this.knownRecordingRoot(id) === capturedRoot);
+    if (!stillCurrent()) throw new HttpError(409, 'Workspace access changed during approval.');
+    if (remember && identity) await this.remembered.remember(capturedRoot, identity, stillCurrent);
+    if (!stillCurrent()) throw new HttpError(409, 'Workspace access changed during approval.');
+    // Setup publishes consent only after the checkout grant is validated. The map builds on demand.
+    publishGraph?.();
+    if (remember && identity) this.rememberedSessions.add(id);
+    if(identity && (id.includes('~') || (setupIdentity && !remember))) this.contextIdentity.set(id,identity);
     this.grants.set(id, root);
     return this.status(id);
   }

@@ -480,7 +480,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       if (sub === 'workspace' && subId === 'approve' && m === 'POST') {
         const body=await readJson(req);
         if(body.remember!==undefined&&typeof body.remember!=='boolean')throw new HttpError(400,'Remember must be a boolean.');
-        return json(res, await workspace.approve(id,body.remember===true));
+        return json(res, await workspace.approve(id, body.remember === true, body.expectedIdentity));
       }
       if (sub === 'workspace' && subId === 'file' && m === 'GET') return json(res, await workspace.read(id, url.searchParams.get('path') ?? '', intParam(url, 'start', 0, 0, Number.MAX_SAFE_INTEGER), intParam(url, 'count', 200, 1, 200)));
       if (sub === 'workspace' && subId === 'document' && m === 'GET') return json(res, await workspace.read(id, url.searchParams.get('path') ?? '', 0, Number.MAX_SAFE_INTEGER));
