@@ -52,7 +52,7 @@ export interface RecordingsTiming {
  * lists the remembered panes, or reaches the working tree or Git (`workspace`, `git`, `graph`, `controller`, `export`).
  */
 const PANE_GET_SUBS = new Set(['lineage', 'projection', 'web-result', 'queue', 'observations', 'artifacts', 'verification', 'delegation-thread', 'read-before',
-  'finding-members', 'review-insights', 'commands', 'tools', 'tool-trail', 'screen', 'context-report', 'turns', 'reading-target', 'file-evidence', 'now', 'summary', 'file-operations', 'search', 'segments', 'bookmarks']);
+  'finding-members', 'review-insights', 'commands', 'tools', 'tool-trail', 'screen', 'context-report', 'turns', 'reading-target', 'file-evidence', 'now', 'summary', 'file-operations', 'search', 'segments', 'bookmarks', 'file-roots', 'graph']);
 export function paneMayCall(method: string, pathname: string): boolean {
   let parts: string[];
   try { parts = pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent); } catch { return false; }
@@ -60,10 +60,17 @@ export function paneMayCall(method: string, pathname: string): boolean {
   if (method === 'GET') {
     if (parts.length === 1) return a === 'config' || a === 'revisions' || a === 'changes' || a === 'recordings';
     if (a === 'embed') return id === 'focus' && parts.length === 2;
-    if (a === 'recordings' && id && !id.includes('~')) return sub === undefined ? parts.length === 2 : PANE_GET_SUBS.has(sub);
+    if (a === 'recordings' && id && !id.includes('~')) {
+      if (sub === undefined) return parts.length === 2;
+      // The status of what the viewer shows beside the session (whether prompting or workspace reading is on): the status only.
+      if (sub === 'controller' || sub === 'workspace') return parts.length === 3;
+      return PANE_GET_SUBS.has(sub);
+    }
     return false;
   }
-  return method === 'POST' && a === 'recordings' && !!id && !id.includes('~') && sub === 'history' && parts.length === 3;
+  // POST that only reads or keeps this recording current: paging the history, catching up with its journal, following it live.
+  // (`live` and `refresh` write only this program's own store, never the harness's files or the project.)
+  return method === 'POST' && a === 'recordings' && !!id && !id.includes('~') && parts.length === 3 && (sub === 'history' || sub === 'refresh' || sub === 'live');
 }
 /** How long the session a launcher asked for waits for a pane to come and show it. */
 const PENDING_FOCUS_MS = 120_000;

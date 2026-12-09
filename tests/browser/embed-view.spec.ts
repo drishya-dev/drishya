@@ -118,3 +118,102 @@ test('an open pane switches to another session when a launcher asks, and never t
   // With no pane connected, nobody is told.
   await expect.poll(async () => (await ask(claude))?.result?.switched).toBe(0);
 });
+
+// A pane the person opened once is remembered (read-only): the same tab at the same address signs in again after Drishya
+// restarted, with no new link, and a session a launcher left for it while it was away is the one it shows.
+test('a remembered pane tab signs in silently after a restart and takes the session left for it; it can only read', async ({ browser }) => {
+  const { createClaim } = await import('../../apps/daemon/src/embed-private.ts');
+  const { PaneGrants, paneGrantsPath } = await import('../../apps/daemon/src/pane-grants.ts');
+  const { existsSync, readFileSync } = await import('node:fs');
+  const first = await startServer({ app, port: 0, embedCodes: new EmbedCodes() });
+  const port = Number(new URL(first.url).port);
+  const context = await browser.newContext({ viewport: { width: 600, height: 800 } });
+  const page = await context.newPage();
+  let second: RunningServer | undefined;
+  try {
+    // First open: the one-use link, as always. It also remembers this pane.
+    const codes1 = new EmbedCodes();
+    await first.close();
+    const one = await startServer({ app, port, embedCodes: codes1 });
+    await page.goto(`${one.url}/?embed=1&recording=${claude}&motion=0#launch=${codes1.mint(claude)}`);
+    await expect(page.getByRole('region', { name: 'Session work' })).toBeVisible();
+    const grants = new PaneGrants(app.store.dataDir);
+    expect(grants.count()).toBeGreaterThan(0);
+    // Only the hash is at rest: the cookie value is nowhere in the folder's files.
+    const cookie = (await context.cookies()).find((c) => c.name === 'drishya_pane')!;
+    expect(cookie.httpOnly).toBe(true); expect(cookie.sameSite).toBe('Strict'); expect(cookie.value).toMatch(/^[a-f0-9]{64}$/);
+    expect(readFileSync(paneGrantsPath(app.store.dataDir), 'utf8')).not.toContain(cookie.value);
+    await one.close();
+
+    // Drishya restarts on the same port: every in-memory session is gone. The saved tab reloads and signs in with its grant.
+    second = await startServer({ app, port, embedCodes: new EmbedCodes() });
+    const denied: string[] = [];
+    page.on('response', (r) => { if (r.status() === 403) denied.push(r.url()); });
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Session work' })).toBeVisible();
+    await expect(page).toHaveURL(`${second.url}/?embed=1#/r/${claude}`);
+    await page.waitForTimeout(1500);
+    // Saving where the person was working is a write; a remembered pane never does it, and the viewer does not need it.
+    expect(denied.filter((u) => !u.endsWith('/v1/working-locations')), 'the viewer needs nothing a remembered pane may not call').toEqual([]);
+    // Read-only: with only the grant (the session cookie died with the old process), nothing that acts is allowed.
+    const verdicts = await page.evaluate(async (id) => {
+      const call = async (method: string, path: string) => (await fetch(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : '{}' })).status;
+      return [
+        await call('GET', '/v1/recordings'),
+        await call('POST', `/v1/recordings/${id}/controller/prompt`),
+        await call('POST', `/v1/recordings/${id}/controller/approval`),
+        await call('POST', `/v1/recordings/${id}/workspace/approve`),
+        await call('GET', `/v1/recordings/${id}/export`),
+        await call('GET', '/v1/pane-grants'),
+        await call('POST', '/v1/import'),
+        await call('GET', '/v1/sources'),
+        await call('DELETE', `/v1/recordings/${id}`),
+      ];
+    }, claude);
+    expect(verdicts[0]).toBe(200);
+    expect(verdicts.slice(1)).toEqual([403, 403, 403, 403, 403, 403, 403, 403]);
+    denied.length = 0; // those were this test's own probes
+
+    // A launcher leaves a session for it while no pane is connected: the pane that comes back lands on it.
+    await page.close();
+    await expect.poll(() => second!.activity().viewers).toBe(0); // no pane is connected
+    const claim = await createClaim(app.store.dataDir);
+    try {
+      const res = await fetch(`${second.url}/v1/embed/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ claim: claim.nonce, switch: true, sessionId: codex }) });
+      expect(JSON.parse((await res.text()).trim().split('\n').pop()!).result).toMatchObject({ switched: 0, recordingId: codex });
+    } finally { await claim.release(); }
+    const back = await context.newPage();
+    back.on('response', (r) => { if (r.status() === 403) denied.push(r.url()); });
+    await back.goto(`${second.url}/?embed=1&motion=0`);
+    await expect(back).toHaveURL(`${second.url}/?embed=1#/r/${codex}`);
+    await expect(back.getByRole('region', { name: 'Session work' })).toBeVisible();
+    await back.waitForTimeout(1500);
+    expect(denied.filter((u) => !u.endsWith('/v1/working-locations'))).toEqual([]);
+    // It was handed over once: the next tab does not get it again.
+    await back.goto(`${second.url}/?embed=1&motion=0#/r/${claude}`);
+    await expect(back).toHaveURL(`${second.url}/?embed=1#/r/${claude}`);
+
+    // Revoking it (from Settings, with a full session) ends it: the same cookie now signs nothing in.
+    const stranger = await browser.newContext();
+    const sp = await stranger.newPage();
+    const codes3 = new EmbedCodes(); await second.close();
+    second = await startServer({ app, port, embedCodes: codes3 });
+    await sp.goto(`${second.url}/?embed=1&recording=${claude}&motion=0#launch=${codes3.mint(claude)}`);
+    await expect(sp.getByRole('region', { name: 'Session work' })).toBeVisible();
+    const id = grants.list().at(-1)!.id;
+    await sp.evaluate(async (grant) => { await fetch(`/v1/pane-grants/${grant}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' }); }, id);
+    expect(grants.list().some((g) => g.id === id)).toBe(false);
+    await stranger.close();
+    // A browser with no grant and no link says how to open it, calmly.
+    const fresh = await browser.newContext();
+    const fp = await fresh.newPage();
+    await fp.goto(`${second.url}/?embed=1&motion=0`);
+    await expect(fp.getByRole('heading', { name: 'This link has been used' })).toBeVisible();
+    await expect(fp.getByText('drishya setup --pane-link')).toBeVisible();
+    await fresh.close();
+    expect(existsSync(paneGrantsPath(app.store.dataDir))).toBe(true);
+  } finally {
+    await second?.close().catch(() => undefined);
+    await context.close();
+  }
+});
