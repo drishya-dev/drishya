@@ -4,8 +4,12 @@
 // imported dynamically after it.
 import './quiet.ts';
 
-const { main } = await import('./commands.ts');
+const [{ main }, { dataDir }, { formatCliError }] = await Promise.all([
+  import('./commands.ts'),
+  import('./app.ts'),
+  import('./serve-lock.ts'),
+]);
 main().catch((e) => {
-  console.error(`drishya: ${e instanceof Error ? e.message : e}`);
+  console.error(`drishya: ${formatCliError(e, dataDir())}`);
   process.exit(1);
 });
