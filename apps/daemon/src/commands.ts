@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util';
 import { buildGraph } from '@drishya/indexer';
 import { sanitize } from '@drishya/privacy';
 import { App, dataDir, VERSION } from './app.ts';
-import { acquireServeLock, installShutdownSignals } from './serve-lock.ts';
+import { acquireServeLock, installShutdownSignals, readServeLock } from './serve-lock.ts';
 import { startServer } from './server.ts';
 import { storageUsage } from './storage.ts';
 
@@ -50,11 +50,28 @@ export async function main() {
   switch (cmd) {
     case 'serve': {
       const lockDir = dataDir();
+      const other = readServeLock(lockDir);
+      if (other?.alive && other.info.pid !== process.pid) {
+        const port = other.info.port !== undefined ? ` on port ${other.info.port}` : '';
+        console.warn(`drishya: another Drishya (PID ${other.info.pid}${port}) is already using ${lockDir}. Two processes on one data folder contend for its database; stop the other one first.`);
+      }
       const lock = acquireServeLock(lockDir);
+      // Opening the store runs its migrations synchronously. A signal listener cannot run until that work returns, so
+      // installing one first would make Ctrl+C wait for the whole migration. Before the listeners, Ctrl+C keeps Node's
+      // default and ends the process at once; SQLite rolls back the open transaction, and the stale serve.pid is
+      // reclaimed by the next start.
+      let app: App;
+      try {
+        app = new App();
+      } catch (error) {
+        lock.release();
+        throw error;
+      }
       const signals = installShutdownSignals({ onRelease: lock.release });
       let running: Awaited<ReturnType<typeof startServer>>;
       try {
         running = await startServer({
+          app,
           port: values.port ? Number(values.port) : undefined,
           // For scripted runs (tests, previews). Normal launches get a fresh random token.
           token: launchToken(process.env.DRISHYA_TOKEN),
@@ -62,6 +79,7 @@ export async function main() {
         });
       } catch (error) {
         signals.dispose();
+        await app.close().catch(() => undefined);
         lock.release();
         throw error;
       }

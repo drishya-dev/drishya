@@ -141,7 +141,7 @@ export function formatCliError(
       try { rmSync(serveLockPath(dir), { force: true }); } catch { /* best-effort cleanup */ }
       return `SQLite database in ${dir} is locked by another process (removed stale serve.pid for exited PID ${existing.info.pid}). Wait for the holding process to finish or stop it, then retry.`;
     }
-    return `SQLite database in ${dir} is locked by another process holding SQLite write access (for example an active daemon, import, or privacy migration). Wait for it to finish or stop that process, then retry.`;
+    return `SQLite database in ${dir} is locked by another process holding SQLite write access (for example another "drishya serve", an open embed view, "drishya import --live", or a privacy migration). Wait for it to finish or stop that process, then retry.`;
   }
   return error instanceof Error ? error.message : String(error);
 }
@@ -159,8 +159,8 @@ export interface InterruptController {
 }
 
 /**
- * Registers SIGINT/SIGTERM/SIGBREAK before async startup so early Ctrl+C never leaves an orphan
- * holding resources, and forces exit on a second interrupt or after the shutdown grace timeout.
+ * Registers SIGINT/SIGTERM/SIGBREAK once the store is open, before the server starts listening, so Ctrl+C during the
+ * remaining async startup closes cleanly instead of leaving an orphan holding resources, and forces exit on a second interrupt or after the shutdown grace timeout.
  */
 export function installShutdownSignals(opts: {
   graceMs?: number;
