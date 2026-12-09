@@ -9,6 +9,7 @@ import {request} from 'node:http';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {App} from '../../apps/daemon/src/app.ts';
 import {EmbedCodes} from '../../apps/daemon/src/embed-auth.ts';
+import {createClaim} from '../../apps/daemon/src/embed-private.ts';
 import {startServer, type RunningServer} from '../../apps/daemon/src/server.ts';
 
 let home: string, normal: RunningServer, embedded: RunningServer, id: string, time = 10;
@@ -46,6 +47,26 @@ it('embed refused when disabled, public minting absent, non-loopback refused',as
   expect((await call(normal,'/v1/embed/session',{method:'POST'})).status).toBe(404);
   expect((await call(embedded,'/v1/embed/mint',{method:'POST'})).status).toBe(401);
   await expect(startServer({host:'0.0.0.0'})).rejects.toThrow('loopback');
+});
+it('the local launcher route is off without embed codes, and a page, a cookie, a query or a missing claim never gets in',async()=>{
+  const open=(body:unknown,headers:Record<string,string>={},path='/v1/embed/open')=>call(embedded,path,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
+  expect((await call(normal,'/v1/embed/open',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status).toBe(404);
+  expect((await open({sessionId:id},{host:'evil.invalid'})).status).toBe(421);
+  for(const origin of ['https://evil.invalid','null','file://','http://127.0.0.1:1']) expect((await open({sessionId:id},{origin})).status).toBe(403);
+  expect((await call(embedded,'/v1/embed/open',{method:'POST',headers:{'content-type':'text/plain'},body:'{}'})).status).toBe(415);
+  expect((await open({sessionId:id})).status).toBe(401); // no claim
+  expect((await open({claim:'a'.repeat(32),sessionId:id})).status).toBe(401); // a claim nobody made
+  expect((await open({claim:'../../x',sessionId:id})).status).toBe(401);
+  const claim=await createClaim(embedded.app.store.dataDir);
+  expect((await open({claim:claim.nonce,sessionId:id},{origin:embedded.url})).status).toBe(400); // even its own origin: a page is no launcher
+  expect((await open({claim:claim.nonce,sessionId:id},{cookie:'drishya_session=abc'})).status).toBe(400);
+  expect((await open({claim:claim.nonce,sessionId:id},{authorization:'Bearer synthetic'})).status).toBe(400);
+  expect((await open({claim:claim.nonce,sessionId:id},{},'/v1/embed/open?claim='+claim.nonce)).status).toBe(400);
+  const answered=await open({claim:claim.nonce,sessionId:id});expect(answered.status).toBe(200);
+  const lines=answered.text.trim().split('\n').map(line=>JSON.parse(line));
+  expect(lines.at(-1).result.recordingId).toBe(id);
+  expect((await open({claim:claim.nonce,sessionId:id})).status).toBe(401); // single use
+  await claim.release();
 });
 it('launch exchange keeps Host, Origin and JSON gates, never returns failed input',async()=>{
   const code=codes.mint(id);

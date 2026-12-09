@@ -124,7 +124,7 @@ export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, in
     if (v.latest) eligible.sort((a,b) => b.modifiedAt.localeCompare(a.modifiedAt) || recordingIdFor(a.adapterId,a.path).localeCompare(recordingIdFor(b.adapterId,b.path)));
     const source = v.nativeSessionId ? pickNative(eligible, v.nativeSessionId) : eligible[0];
     if (!source) throw new EmbedError(v.nativeSessionId ? 'SESSION_NOT_FOUND' : 'NO_SESSION');
-    recordingId = (await app.ingest.importSource(source.adapterId, source.path)).recordingId;
+    recordingId = (await app.ingest.importSource(source.adapterId, source.path, {lineage: 'later'})).recordingId;
   }
   const recording = recordingId ? app.store.getRecording(recordingId) : undefined;
   if (!recording) throw new EmbedError('SESSION_NOT_FOUND');
