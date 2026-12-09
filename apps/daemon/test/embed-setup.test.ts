@@ -257,3 +257,61 @@ it('a project skill carries the absolute node and cli paths when drishya is not 
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('--remove also forgets every remembered pane, and --print only says how many it would', async () => {
+  const { setupCommand } = await import('../src/embed-setup.ts');
+  const { PaneGrants } = await import('../src/pane-grants.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-setup-panes-'));
+  const saved = { home: process.env.DRISHYA_HOME, claude: process.env.DRISHYA_CLAUDE_HOME, userprofile: process.env.USERPROFILE, homeDir: process.env.HOME };
+  process.env.DRISHYA_HOME = join(root, 'data'); process.env.DRISHYA_CLAUDE_HOME = join(root, '.claude'); process.env.USERPROFILE = root; process.env.HOME = root;
+  const lines: string[] = [];
+  const log = console.log; console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+  try {
+    const grants = new PaneGrants(process.env.DRISHYA_HOME);
+    await grants.issue(); await grants.issue();
+    await setupCommand(['--harness', 'claude-code', '--remove', '--print']);
+    expect(grants.count()).toBe(2); // a dry run changes nothing
+    expect(lines.join('\n')).toMatch(/remembered panes would be revoked: 2/);
+    lines.length = 0;
+    await setupCommand(['--harness', 'claude-code', '--remove']);
+    expect(grants.count()).toBe(0);
+    expect(lines.join('\n')).toMatch(/remembered panes revoked: 2/);
+  } finally {
+    console.log = log;
+    for (const [k, v] of [['DRISHYA_HOME', saved.home], ['DRISHYA_CLAUDE_HOME', saved.claude], ['USERPROFILE', saved.userprofile], ['HOME', saved.homeDir]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('setup hands over a one-use pane link in an app with a pane (or with --pane-link), and says when the usual port was taken', async () => {
+  const { setupCommand } = await import('../src/embed-setup.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-setup-link-'));
+  const saved = { host: process.env.DRISHYA_HOST, claude: process.env.DRISHYA_CLAUDE_HOME, userprofile: process.env.USERPROFILE, homeDir: process.env.HOME, data: process.env.DRISHYA_HOME };
+  process.env.DRISHYA_HOME = join(root, 'data'); process.env.DRISHYA_CLAUDE_HOME = join(root, '.claude'); process.env.USERPROFILE = root; process.env.HOME = root;
+  const url = `http://127.0.0.1:7878/?embed=1&recording=rec_0123456789abcdef#launch=${'A'.repeat(43)}`;
+  const run = async (args: string[], link: () => Promise<{ url: string; port: number; fixedPort: boolean } | undefined>) => {
+    const lines: string[] = [];
+    const log = console.log; console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+    try { await setupCommand(args, () => ({ error: 'no install here' }), link); } finally { console.log = log; }
+    return lines.join('\n');
+  };
+  try {
+    process.env.DRISHYA_HOST = 'pane';
+    const pane = await run(['--harness', 'claude-code'], async () => ({ url, port: 7878, fixedPort: true }));
+    expect(pane).toContain(`Open this once in your app's Browser pane`);
+    expect(pane).toContain(url);
+    expect(pane).toMatch(/switches that pane to the current session with no model call/);
+    expect(pane).not.toMatch(/usual port is taken/);
+    expect(await run(['--harness', 'claude-code'], async () => ({ url: url.replace('7878', '49152'), port: 49152, fixedPort: false }))).toMatch(/port 49152 because its usual port is taken/);
+    // A terminal gets no link unless it asks; asking with no session yet says so.
+    process.env.DRISHYA_HOST = 'terminal';
+    expect(await run(['--harness', 'claude-code'], async () => ({ url, port: 7878, fixedPort: true }))).not.toContain('launch=');
+    expect(await run(['--harness', 'claude-code', '--pane-link'], async () => ({ url, port: 7878, fixedPort: true }))).toContain('launch=');
+    expect(await run(['--harness', 'claude-code', '--pane-link'], async () => undefined)).toMatch(/no session to show yet/);
+    // Dry runs and removal never open anything.
+    expect(await run(['--harness', 'claude-code', '--print', '--pane-link'], async () => { throw new Error('must not open'); })).not.toContain('launch=');
+  } finally {
+    for (const [k, v] of [['DRISHYA_HOST', saved.host], ['DRISHYA_HOME', saved.data], ['DRISHYA_CLAUDE_HOME', saved.claude], ['USERPROFILE', saved.userprofile], ['HOME', saved.homeDir]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(root, { recursive: true, force: true });
+  }
+});

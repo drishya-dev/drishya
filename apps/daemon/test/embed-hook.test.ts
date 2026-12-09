@@ -190,3 +190,22 @@ it('with a Drishya pane already open the hook switches it with no model and no l
     expect(await ask(JSON.stringify({ switched: 1 }), {}, '../bad')).toBe(''); // no exact session identity: no call at all
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('with a remembered pane but none open the hook tells the person to open it; with nothing remembered it steps aside', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-grant-'));
+  try {
+    const ask = (stdout: string, host: { kind: 'claude-desktop' | 'codex-app'; pane: true } = { kind: 'claude-desktop', pane: true }) => processHook(host.kind === 'codex-app' ? 'codex' : 'claude-code', JSON.stringify({ prompt: host.kind === 'codex-app' ? '$drishya' : '/drishya', session_id: 'claude-sess-1234', cwd: root }), async () => ({ status: 0, stdout }), false, host);
+    const parked = JSON.stringify({ switched: 0, grants: 1, recordingId: 'rec_0123456789abcdef' });
+    const claude = JSON.parse(await ask(parked)).reason as string;
+    expect(claude).toMatch(/open the Browser pane \(Ctrl\+Shift\+B/);
+    expect(JSON.parse(await ask(parked, { kind: 'codex-app', pane: true })).reason).toBe('Drishya: open the Browser pane to see this session.');
+    for (const reply of [claude]) expect(reply).not.toMatch(/http|launch|token/); // nothing secret, no link
+    // A view that is open wins over a remembered one; no grant (or no saved focus) is the skill route, one model turn.
+    expect(JSON.parse(await ask(JSON.stringify({ switched: 1, grants: 1, recordingId: 'rec_0123456789abcdef' }))).reason).toBe('Drishya: showing this session in the pane.');
+    expect(await ask(JSON.stringify({ switched: 0, grants: 0, recordingId: 'rec_0123456789abcdef' }))).toBe('');
+    expect(await ask(JSON.stringify({ switched: 0, grants: 1 }))).toBe(''); // the instance kept no session for it
+    expect(await ask(JSON.stringify({ switched: 0, grants: 1, recordingId: '../x' }))).toBe('');
+    expect(await ask(JSON.stringify({ switched: 0, grants: 0 }))).toBe('');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

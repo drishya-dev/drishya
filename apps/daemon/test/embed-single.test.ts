@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {spawn, spawnSync, type ChildProcess} from 'node:child_process';
+import {createServer} from 'node:net';
 import {afterEach, expect, it} from 'vitest';
 import {App} from '../src/app.ts';
 import {askInstance, embedClient, findInstance} from '../src/embed-instance.ts';
@@ -191,4 +192,53 @@ it('a launcher can switch the open embed panes to a session, with a typed event 
   expect((await post({sessionId, switch: true, claim: 'a'.repeat(32)}, {origin: u.origin})).status).toBe(400);
   // A session that is not in this data folder cannot be switched to.
   await expect(askInstance(instance, home, {sessionId: 'rec_00000000deadbeef'}, {switch: true})).rejects.toMatchObject({code: 'SESSION_NOT_FOUND'});
+}, 120_000);
+
+const freePort = () => new Promise<number>((ok, fail) => { const s = createServer(); s.once('error', fail); s.listen(0, '127.0.0.1', () => { const p = (s.address() as {port: number}).port; s.close(() => ok(p)); }); });
+
+it('the one Drishya prefers a stable port, so a saved pane tab stays valid across restarts, and says so when it has to use another', async () => {
+  const wanted = await freePort();
+  const a = await scratch('60000');
+  const env = {...a.env, DRISHYA_EMBED_PORT: String(wanted)};
+  const first = await embedClient(a.home, entry, env).open({sessionId: a.sessionId});
+  expect(first.port).toBe(wanted);
+  // It stops and starts again: the same address.
+  const record = await readRecord(a.home);
+  process.kill(record.pid as number);
+  await wait(800);
+  const again = await embedClient(a.home, entry, env).open({sessionId: a.sessionId});
+  expect(again.port).toBe(wanted);
+  // Another data folder wants the same port while the first still holds it: it listens elsewhere, and the caller can tell.
+  const b = await scratch('60000');
+  const other = await embedClient(b.home, entry, {...b.env, DRISHYA_EMBED_PORT: String(wanted)}).open({sessionId: b.sessionId});
+  expect(other.port).not.toBe(wanted);
+  expect(other.port > 0).toBe(true);
+  // DRISHYA_EMBED_PORT=0 means a random port, which is what every test run uses.
+  const c = await scratch('60000');
+  expect((await embedClient(c.home, entry, {...c.env, DRISHYA_EMBED_PORT: '0'}).open({sessionId: c.sessionId})).port).not.toBe(7878);
+}, 120_000);
+
+it('switching: nothing remembered and nothing running starts nothing; a remembered pane gets the session as pending focus', async () => {
+  const {home, env, sessionId} = await scratch('60000');
+  const client = embedClient(home, entry, env);
+  // No grant and no instance: nothing is started.
+  expect(await client.switchView({sessionId})).toEqual({switched: 0, grants: 0});
+  expect(existsSync(serveLockPath(home))).toBe(false);
+  // A pane redeems its link, which remembers it.
+  const opened = await client.open({sessionId});
+  const u = new URL(opened.url);
+  const code = new URLSearchParams(u.hash.slice(1)).get('launch')!;
+  const exchange = await fetch(u.origin + '/v1/embed/session', {method: 'POST', headers: {'content-type': 'application/json', origin: u.origin}, body: JSON.stringify({code, recordingId: opened.recordingId})});
+  const cookies = exchange.headers.getSetCookie().map(c => c.split(';')[0]!);
+  expect(cookies.some(c => c.startsWith('drishya_pane='))).toBe(true);
+  // With no pane connected, a switch is kept for the one that comes back, and only once.
+  expect(await client.switchView({sessionId})).toMatchObject({switched: 0, grants: 1, recordingId: opened.recordingId});
+  const focus = () => fetch(u.origin + '/v1/embed/focus', {headers: {cookie: cookies.join('; ')}}).then(r => r.json()) as Promise<{recordingId: string | null}>;
+  expect(await focus()).toEqual({recordingId: opened.recordingId});
+  expect(await focus()).toEqual({recordingId: null});
+  // After Drishya stops, a remembered pane means the next switch starts it again.
+  process.kill((await readRecord(home)).pid as number);
+  await wait(800);
+  expect(await client.switchView({sessionId})).toMatchObject({switched: 0, grants: 1, recordingId: opened.recordingId});
+  expect(existsSync(serveLockPath(home))).toBe(true);
 }, 120_000);
