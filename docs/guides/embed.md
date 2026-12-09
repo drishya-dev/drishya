@@ -18,14 +18,37 @@ Already installed? `drishya setup` alone is the second step. `drishya setup --in
 
 | Host | `/drishya` does | Model turn | Opens in |
 |---|---|---|---|
-| **Claude desktop app** (Code tab) | The hook steps aside; the `drishya` skill runs `drishya open --json`, which prints the link, and the agent opens it with the app's built-in Browser tool | Yes: one skill turn, two tool calls | The app's Browser pane |
+| **Claude desktop app** (Code tab) | First open: the hook steps aside and the `drishya` skill runs `drishya open --json`, then opens the link with the app's Browser tool. Later opens, with a Drishya pane already open: the hook switches that pane to this session | First open: one skill turn, two tool calls. Switch: none | The app's Browser pane |
 | **Claude Code CLI** | The hook blocks the prompt and opens the system browser | None | The system browser (a terminal has no pane) |
-| **Codex app** | Treated as a pane host (see below): the hook steps aside and the skill hands the link to the app's Browser | Yes, as above | The app's Browser (not run) |
+| **Codex app** | Treated as a pane host (see below). The hook switches an open pane, and otherwise steps aside; the skill (`$drishya` in the composer, or `@drishya`) hands the link to the app's Browser | First open: one skill turn. Switch: none | The app's Browser (not run) |
 | **Codex CLI** | The hook opens the system browser | None | The system browser |
 | **Antigravity** | The `/drishya` skill runs `drishya open`; there is no hook | Yes | The system browser: the IDE has no embedded browser |
 | Any terminal | `drishya` or `drishya open` | None | The system browser |
 
 When the session cannot be named (a brand-new session has no journal until its first reply), the skill uses `--home-if-missing`: the link opens Drishya's home page in the same pane and you pick the session there. `drishya open --home` does the same on demand, and `--system-browser` forces a window.
+
+### After the first open: the hook switches the pane, with no model (10 December)
+
+A hook's block message is plain text in the Claude desktop app and the Codex CLI (Yash's test, 9 December): the link in it is not clickable and nothing reaches the pane. So the hook never carries a link in a pane host. Instead, once a Drishya pane is open, `/drishya` is model-free there too:
+
+1. The hook runs `drishya open --switch --session <id> --harness <harness>` in the checkout. That asks the Drishya already running for this data folder (same claim-file proof as every launcher call; it starts nothing) to show this session in its open panes.
+2. The running Drishya finds or imports the session, then sends the panes it has open (their change stream carries `?embed=1`) one typed event, `embed-switch`, whose whole payload is `{"recordingId":"rec_…"}`. No link, code, token or path travels, and the pane ignores anything that is not a recording id of this data folder. The pane opens that session in place.
+3. The hook replies "Drishya: showing this session in the pane." and the prompt is blocked: no model turn.
+
+When no pane is connected (the first `/drishya`, a closed pane, no Drishya running, a session it cannot name), the answer is `switched: 0`, the hook steps aside, and the skill opens the pane with one model turn as before. The whole call takes about 0.3 s when nothing is running.
+
+**Verified:** unit tests for the hook decision (switched, none open, bad output, failure, timeout, no exact session identity); a daemon test that only an embed stream hears the event and that it carries no credential; a Playwright spec where an open pane moves between two sessions and stays put for a session outside the data folder. **Not verified:** that a Browser pane in the real Claude desktop app or Codex app stays connected to its Drishya between two prompts (the pane's change stream is a normal Server-Sent Events connection; a host that suspends a background pane would just lead to the skill route).
+
+### Codex: how `/drishya` is typed, and what must be approved
+
+- The Codex docs say `prompt` in `UserPromptSubmit` is "User prompt that's about to be sent". They do **not** say whether a skill mention reaches the hook as typed or rewritten. The hook therefore accepts the whole prompt being just `/drishya`, `$drishya` or `@drishya`, or a Markdown link whose text is one of those; a prompt with any other words goes to the model untouched. Scanning this PC's 7 local Codex rollouts (shapes only) found one user message with an `@name` token and one with a `<skill>` block: too few to say what the app sends for a mention, so this is not a guarantee.
+- The docs give `$skill` for the CLI and IDE and `@` for the app, and say enabled skills also appear in the app's slash list. They do not say a skill can register its own slash name, so `/drishya` may not exist in the Codex app; `@drishya` or `$drishya` are the forms to use there.
+- **Hooks need approval.** Non-managed hooks "must be reviewed and trusted before they run": new or changed hooks are skipped until trusted. In the CLI run `/hooks`; the app's page names **Review hooks** in the composer (or Settings > Hooks) for plugin hooks and does not say whether it also covers `~/.codex/hooks.json`. After `drishya setup codex`, review and trust the Drishya hook there; until then only the skill runs.
+- **Not run:** the hook and the skill in the Codex desktop app itself (no account or build here), so the `@drishya` trigger and Review hooks are from the documentation only.
+
+### Which `drishya` the skills and hooks run
+
+`setup` knows the absolute `node` and the Drishya program that is running it. When `drishya` is on `PATH`, a project skill says plain `drishya`; when it is not (as in the Claude desktop app's shell), every skill and hook command carries those absolute paths, so the skill works with no install step and no `PATH` edit. User-level skills always carry them.
 
 ### How Drishya knows which host it is in
 
