@@ -98,6 +98,8 @@ export function DiffView({ hunks, path, maxLines, skipLines = 0, showRemaining =
   let lineIndex = 0;
   const total = hunks.reduce((s, h) => s + h.lines.length, 0);
   const end = skipLines + (maxLines ?? Infinity);
+  // A newly created file has no old lines: one number column, not an empty one beside it.
+  const pureAdd = total > 0 && hunks.every(h => h.oldStart === 0 && h.lines.every(l => l[0] === '+'));
   return (
     <div className="code diff" role="region" aria-label={path ? `Changes to ${path}` : 'Changes'}>
       {hunks.map((h, hi) => {
@@ -122,7 +124,7 @@ export function DiffView({ hunks, path, maxLines, skipLines = 0, showRemaining =
               if (!visible) return null;
               return (
                 <div key={i} className={`ln ${cls}${lineIndex - 1 === activeOffset ? ' patch-match' : ''}`}>
-                  <span className="ln-no">{oldNo}</span>
+                  {!pureAdd && <span className="ln-no">{oldNo}</span>}
                   <span className="ln-no">{newNo}</span>
                   <span className="ln-sign">{t === ' ' ? '' : t === '-' ? '−' : t}</span>
                   <span className="ln-tx">

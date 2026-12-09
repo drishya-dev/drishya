@@ -75,7 +75,10 @@ export function outcomeFor(tool: string, args: Args, content: string): ToolOutco
     case 'read_file': case 'view_file': {
       const range = content.match(/Showing lines\s+(\d+)\s*[-–]\s*(\d+)\s+of\s+(\d+)/i);
       const rows = content.split(/\r?\n/).filter(line => /^\s*\d+:/.test(line));
-      return { kind: 'read', path: pathFor(args), content: rows.length ? rows.join('\n') : content,
+      // The harness prints "N: text". Strip that one prefix so the stored excerpt is the file's own
+      // text (the UI draws the gutter from startLine); the raw result stays in the observation's `text`.
+      const stripped = rows.map(line => line.replace(/^\s*\d+: ?/, ''));
+      return { kind: 'read', path: pathFor(args), content: rows.length ? stripped.join('\n') : content,
         ...(range ? { startLine: Number(range[1]), numLines: rows.length || Number(range[2]) - Number(range[1]) + 1, totalLines: Number(range[3]) } : rows.length ? { startLine: Number(/^\s*(\d+):/.exec(rows[0]!)![1]), numLines: rows.length } : {}),
         ...(rows.length ? { harnessLineNumbers: true } : {}) };
     }
