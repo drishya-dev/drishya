@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {PassThrough} from 'node:stream';
 import {expect,it} from 'vitest';
 import {App} from '../src/app.ts';
-import {selection,openEmbed,nativeIdMatches,embedFailure,EmbedError} from '../src/embed-launch.ts';
+import {selection,openEmbed,nativeIdMatches,pickNative,embedFailure,EmbedError} from '../src/embed-launch.ts';
 import {EmbedCodes} from '../src/embed-auth.ts';
 import {embedSupervisor,jsonLines,discoveryEntry,privateDacl,otherSids} from '../src/embed-runtime.ts';
 import {execFileSync} from 'node:child_process';
@@ -82,7 +82,8 @@ it('the harness session ID selects that exact journal, and nothing path-shaped i
  expect(nativeIdMatches({path:'x.jsonl',sessionId:uuid},uuid)).toBe(true);
  expect(nativeIdMatches({path:join('p','other-'+uuid+'-x.jsonl')},uuid)).toBe(false);
  expect(nativeIdMatches({path:join('p','9'+uuid+'.jsonl')},uuid)).toBe(false);
- expect(nativeIdMatches({path:join('p',uuid+'.jsonl'),sessionId:'different-native-id'},uuid)).toBe(false);
+ // A resumed session's journal is named for the new ID and repeats the original in its records: the name wins.
+ expect(nativeIdMatches({path:join('p',uuid+'.jsonl'),sessionId:'different-native-id'},uuid)).toBe(true);
  for(const v of [{nativeSessionId:'../x/../../y'},{nativeSessionId:'short'},{nativeSessionId:uuid,latest:true},{nativeSessionId:uuid,sessionId:'rec_0123456789abcdef'}]) expect(()=>selection(v)).toThrow();
  const id='rec_00000000000000aa';let imported='';
  const app={store:{getRecording:(key:string)=>key===id?{id,workspaceRoot:tmpdir()}:undefined},ingest:{
@@ -95,18 +96,28 @@ it('the harness session ID selects that exact journal, and nothing path-shaped i
  await expect(openEmbed(app,'http://127.0.0.1:42000',new EmbedCodes(),{nativeSessionId:'99999999-1111-4222-8333-444455556666'})).rejects.toMatchObject({code:'SESSION_NOT_FOUND'});
 });
 
-it('an exact native ID with multiple matching journals requires an unambiguous selector',async()=>{
- const nativeSessionId='0123abcd-1111-4222-8333-444455556666';
- let imports=0;
- const app={ingest:{
-  discover:async()=>['first','second'].map((folder,index)=>({
-   adapterId:'claude-code',harness:'claude-code',path:join(folder,nativeSessionId+'.jsonl'),
-   sessionId:nativeSessionId,modifiedAt:`2026-11-18T1${index}:00:00Z`,
-  })),
-  importSource:async()=>{imports++;throw Error('ambiguous selection imported a journal');},
+it('a resumed journal answers to its own file name, not to the original ID it repeats',async()=>{
+ const original='0123abcd-1111-4222-8333-444455556666',resumed='fedc9876-1111-4222-8333-444455556666';
+ const id='rec_00000000000000bb';let imported='';
+ const app={store:{getRecording:(key:string)=>key===id?{id,workspaceRoot:tmpdir()}:undefined},ingest:{
+  // Both journals state the original ID in their records; only the names differ.
+  discover:async()=>[{adapterId:'claude-code',harness:'claude-code',path:join('p',original+'.jsonl'),sessionId:original,modifiedAt:'2026-11-18T09:00:00Z'},
+   {adapterId:'claude-code',harness:'claude-code',path:join('p',resumed+'.jsonl'),sessionId:original,modifiedAt:'2026-11-18T12:00:00Z'}],
+  importSource:async(_a:string,path:string)=>{imported=path;return{recordingId:id};},startLive:()=>{},
  }} as unknown as App;
- await expect(openEmbed(app,'http://127.0.0.1:42000',new EmbedCodes(),{nativeSessionId})).rejects.toMatchObject({code:'SESSION_AMBIGUOUS'});
- expect(imports).toBe(0);
+ await openEmbed(app,'http://127.0.0.1:42000',new EmbedCodes(),{nativeSessionId:resumed});expect(imported).toBe(join('p',resumed+'.jsonl'));
+ await openEmbed(app,'http://127.0.0.1:42000',new EmbedCodes(),{nativeSessionId:original});expect(imported).toBe(join('p',original+'.jsonl'));
+ // With no file of that name, the stated ID is the fallback: the newest journal that repeats it.
+ const gone={...app,ingest:{...app.ingest,discover:async()=>[{adapterId:'claude-code',harness:'claude-code',path:join('p',resumed+'.jsonl'),sessionId:original,modifiedAt:'2026-11-18T12:00:00Z'}]}} as unknown as App;
+ await openEmbed(gone,'http://127.0.0.1:42000',new EmbedCodes(),{nativeSessionId:original});expect(imported).toBe(join('p',resumed+'.jsonl'));
+});
+
+it('copies of one journal are one session, and only an undecidable tie stays ambiguous',()=>{
+ const nativeSessionId='0123abcd-1111-4222-8333-444455556666';
+ const copy=(folder:string,modifiedAt:string,bytes:number)=>({path:join(folder,nativeSessionId+'.jsonl'),modifiedAt,bytes});
+ expect(pickNative([copy('b','2026-11-18T10:00:00Z',9),copy('a','2026-11-18T10:00:00Z',9)],nativeSessionId)?.path).toBe(join('a',nativeSessionId+'.jsonl'));
+ expect(pickNative([copy('a','2026-11-18T10:00:00Z',9),copy('b','2026-11-18T11:00:00Z',12)],nativeSessionId)?.path).toBe(join('b',nativeSessionId+'.jsonl'));
+ expect(()=>pickNative([copy('a','2026-11-18T10:00:00Z',9),copy('b','2026-11-18T10:00:00Z',12)],nativeSessionId)).toThrow(expect.objectContaining({code:'SESSION_AMBIGUOUS'}));
 });
 
 it('a released detached worker keeps serving its pane, then stops by itself and removes its discovery entry',async()=>{

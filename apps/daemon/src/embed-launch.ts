@@ -42,11 +42,30 @@ async function canonical(path: string): Promise<string> {
   const p = await realpath(path).catch(() => {throw new EmbedError('CHECKOUT_UNAVAILABLE');});
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
-/** The harness's own ID: stated in the first records, or the journal's name (Claude `<id>.jsonl`, Codex `rollout-…-<id>.jsonl`). */
-export function nativeIdMatches(source: Pick<DiscoveredSource, 'sessionId' | 'path'>, id: string): boolean {
-  if (source.sessionId) return source.sessionId === id;
+/**
+ * How a journal answers to a harness session ID. The hook's `session_id` is the file name of the journal being written
+ * (Claude `<id>.jsonl`, Codex `rollout-…-<id>.jsonl`), so the name is the strongest evidence. A resumed session's journal
+ * repeats the original session's ID inside its records, so the stated ID can match two files; it is only the fallback for
+ * harnesses whose journal names carry no ID.
+ */
+export function nativeIdMatch(source: Pick<DiscoveredSource, 'sessionId' | 'path'>, id: string): 'name' | 'stated' | undefined {
   const name = basename(source.path);
-  return name === `${id}.jsonl` || name.endsWith(`-${id}.jsonl`);
+  if (name === `${id}.jsonl` || name.endsWith(`-${id}.jsonl`)) return 'name';
+  return source.sessionId === id ? 'stated' : undefined;
+}
+export function nativeIdMatches(source: Pick<DiscoveredSource, 'sessionId' | 'path'>, id: string): boolean {
+  return nativeIdMatch(source, id) !== undefined;
+}
+/**
+ * Among journals that answer to one ID: prefer those whose name carries it, then the newest. Two journals that tie on
+ * modification time yet differ in size cannot be told apart, so they stay ambiguous; byte-identical copies are one session.
+ */
+export function pickNative<T extends Pick<DiscoveredSource, 'sessionId' | 'path' | 'modifiedAt'> & {bytes?: number}>(sources: T[], id: string): T | undefined {
+  const named = sources.filter(s => nativeIdMatch(s, id) === 'name');
+  const pool = (named.length ? named : sources.filter(s => nativeIdMatches(s, id))).slice();
+  pool.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.path.localeCompare(b.path));
+  if (pool.length > 1 && pool[0]!.modifiedAt === pool[1]!.modifiedAt && pool[0]!.bytes !== pool[1]!.bytes) throw new EmbedError('SESSION_AMBIGUOUS');
+  return pool[0];
 }
 export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, input: unknown): Promise<EmbedLaunch> {
   const v = selection(input);
@@ -56,14 +75,13 @@ export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, in
     const sources = (await app.ingest.discover()).filter(s => !s.parentSessionId);
     const eligible = [];
     for (const source of sources) {
-      if (v.nativeSessionId && !nativeIdMatches(source, v.nativeSessionId)) continue;
+      if (v.nativeSessionId && nativeIdMatch(source, v.nativeSessionId) === undefined) continue;
       if (v.harness && source.harness !== v.harness) continue;
       if (cwd && (!source.cwd || await canonical(source.cwd).catch(() => undefined) !== cwd)) continue;
       eligible.push(source);
     }
-    if (v.nativeSessionId && eligible.length > 1) throw new EmbedError('SESSION_AMBIGUOUS');
     if (v.latest) eligible.sort((a,b) => b.modifiedAt.localeCompare(a.modifiedAt) || recordingIdFor(a.adapterId,a.path).localeCompare(recordingIdFor(b.adapterId,b.path)));
-    const source = eligible[0];
+    const source = v.nativeSessionId ? pickNative(eligible, v.nativeSessionId) : eligible[0];
     if (!source) throw new EmbedError(v.nativeSessionId ? 'SESSION_NOT_FOUND' : 'NO_SESSION');
     recordingId = (await app.ingest.importSource(source.adapterId, source.path)).recordingId;
   }
