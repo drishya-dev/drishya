@@ -9,11 +9,12 @@ export type HookRunResult = { status: number | null; timedOut?: boolean; failed?
 export type RunOpenFn = (args: string[], cwd: string, timeoutMs: number) => Promise<HookRunResult>;
 
 /**
- * What Codex sends for a skill mention is not documented (its docs say `prompt` is "User prompt that's about to be sent", and
- * give `$skill` for the CLI, `@` for the app). So the whole prompt must be just the name behind one of those marks, or a
- * markdown link whose text is that mention; anything with other words is a prompt for the model, never a trigger.
+ * What the Codex app writes for a skill mention is a Markdown link, `[$drishya](<path to the skill>/SKILL.md)`: the prompt history of
+ * the Codex app on a real PC held exactly that form (docs/guides/embed.md). The docs give `$skill` for the CLI and `@` for ChatGPT but
+ * do not say what `prompt` holds. So the whole prompt must be just the name behind one of those marks, or a Markdown link whose text is
+ * that mention (the path may hold spaces, or be wrapped in angle brackets); anything with other words is a prompt for the model.
  */
-const CODEX_TRIGGER = /^(?:[/$@]drishya|\[[$@]?drishya\]\([^()\s]{0,300}\))$/i;
+const CODEX_TRIGGER = /^(?:[/$@]drishya|\[[$@]?drishya\]\((?:<[^<>\r\n]{1,500}>|[^()\r\n]{1,500})\))$/i;
 
 const NATIVE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
 

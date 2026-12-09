@@ -461,6 +461,26 @@ export function fileVerb(file: string, remove: boolean, dryRun: boolean): string
   return remove ? `${w}delete` : `${w}write`;
 }
 
+/**
+ * Whether Codex's own config records a review of this hook file's UserPromptSubmit hook. Codex keeps that as
+ * `[hooks.state.'<hooks.json path>:user_prompt_submit:<group>:<hook>']` with a `trusted_hash` (seen in a real Codex app config); an
+ * unreviewed or changed hook is skipped until trusted (the Codex hooks docs). Read-only: Drishya never edits Codex's config, and it
+ * cannot recompute the hash, so `entry` means "listed", not "current".
+ */
+export function codexHookTrust(codexHome: string, hooksFile: string): 'entry' | 'none' {
+  let text: string;
+  try { text = readFileSync(join(codexHome, 'config.toml'), 'utf8'); } catch { return 'none'; }
+  // TOML basic strings double their backslashes; a literal string does not. Compare on one separator and lower case.
+  const norm = (value: string) => value.replace(/\\\\/g, '\\').replace(/\//g, '\\').toLowerCase();
+  const want = norm(hooksFile);
+  for (const line of text.split('\n')) {
+    const key = /^\s*\[hooks\.state\.(?:'([^']+)'|"([^"]+)")\]\s*$/.exec(line);
+    const name = key && (key[1] ?? key[2]);
+    if (name && norm(name).startsWith(want + ':user_prompt_submit:')) return 'entry';
+  }
+  return 'none';
+}
+
 /** What /drishya does in each harness, for the line setup ends with: Antigravity's is a skill, so a model turn. */
 export function usageLines(targets: HookHarness[]): string[] {
   const lines: string[] = [];
@@ -566,6 +586,22 @@ export async function setupCommand(rest: string[], install: (version: string) =>
         console.log('  After that, /drishya switches that pane to the current session with no model call.');
         if (!opened.fixedPort) console.log(`  Note: Drishya is listening on port ${opened.port} because its usual port is taken, so a saved pane tab cannot reconnect after a restart.`);
       } else if (values['pane-link']) console.log('\n  There is no session to show yet. Run drishya setup --pane-link again after the agent has replied once.');
+    }
+    // Codex skips a hook nobody reviewed, and then /drishya is an ordinary model turn. Say so, and what to do.
+    if (targets.includes('codex')) {
+      const codexHome = envDefaults().codexHome;
+      for (const a of actions) {
+        if (a.harness !== 'codex' || (a.status !== 'installed' && a.status !== 'unchanged')) continue;
+        const hooksFile = a.files.find(f => f.endsWith('hooks.json'));
+        if (!hooksFile) continue;
+        console.log(codexHookTrust(codexHome, hooksFile) === 'entry'
+          ? `
+  Codex lists a review for ${hooksFile}. If you changed that hook (a new path or --link), review it again.`
+          : `
+  Codex has not reviewed ${hooksFile} yet, so it skips it and /drishya takes a model turn. In the Codex app open Review hooks (in the composer, or Settings > Hooks) and trust it; in the CLI run /hooks.`);
+      }
+      const { embedPreferredPort } = await import('./embed-runtime.ts');
+      if (embedPreferredPort() > 0) console.log(`  If the Codex app runs no hook for you, its Browser can open http://127.0.0.1:${embedPreferredPort()}/?embed=1 (bookmark it): after a pane was opened once from a link, it shows your newest session, with no model call, while Drishya runs (it stays up for 24 hours after a remembered pane was last used).`);
     }
     if (!drishyaOnPath(process.env.PATH) && envDefaults(installedCli ? { cliPath: installedCli } : {}).cliPath) {
       const env = envDefaults(installedCli ? { cliPath: installedCli } : {});

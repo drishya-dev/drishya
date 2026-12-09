@@ -166,7 +166,8 @@ it('Codex triggers on /drishya, $drishya, @drishya and a link around one of them
     const run = async () => ({ status: 0, stdout: JSON.stringify({ opened: 'system-browser' }) });
     const term = { kind: 'codex-cli', pane: false } as const;
     const ask = (prompt: string) => processHook('codex', JSON.stringify({ prompt, session_id: 'codex-sess-1234', cwd: root }), run, false, term);
-    for (const yes of ['/drishya', '$drishya', '@drishya', ' @Drishya ', '[$drishya](skill://drishya)', '[@drishya](/Users/x/.agents/skills/drishya/SKILL.md)']) expect(await ask(yes), yes).not.toBe('');
+    // The Codex app's own prompt history holds a skill mention as a Markdown link to the skill file, a Windows path included.
+    for (const yes of [String.raw`[$drishya](C:\Users\Some One\.agents\skills\drishya\SKILL.md)`, String.raw`[$drishya](<C:\Users\Some One\.codex\skills\drishya\SKILL.md>)`, '/drishya', '$drishya', '@drishya', ' @Drishya ','[$drishya](skill://drishya)', '[@drishya](/Users/x/.agents/skills/drishya/SKILL.md)']) expect(await ask(yes), yes).not.toBe('');
     for (const no of ['drishya', 'please /drishya now', '$drishya open the session', '@drishya-other', '[drishya](https://example.com) and more', '']) expect(await ask(no), no).toBe('');
     // Claude Code keeps to the one exact slash command.
     expect(await processHook('claude-code', JSON.stringify({ prompt: '@drishya', session_id: 'claude-sess-1234', cwd: root }), run, false, { kind: 'claude-cli', pane: false })).toBe('');

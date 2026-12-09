@@ -315,3 +315,22 @@ it('setup hands over a one-use pane link in an app with a pane (or with --pane-l
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('reads, never edits, Codex config to say whether a hook was reviewed (the [hooks.state] entry format a real Codex app writes)', async () => {
+  const { codexHookTrust } = await import('../src/embed-setup.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-codex-trust-'));
+  try {
+    const hooks = String.raw`C:\Users\Some One\.codex\hooks.json`;
+    expect(codexHookTrust(root, hooks)).toBe('none'); // no config at all
+    const literal = `[hooks.state]\n[hooks.state.'${hooks}:user_prompt_submit:0:0']\ntrusted_hash = "sha256:00"\n`;
+    writeFileSync(join(root, 'config.toml'), literal);
+    expect(codexHookTrust(root, hooks)).toBe('entry');
+    expect(codexHookTrust(root, hooks.toLowerCase().split(String.fromCharCode(92)).join('/'))).toBe('entry'); // other separator and case
+    expect(codexHookTrust(root, String.raw`C:\Users\Other\.codex\hooks.json`)).toBe('none');
+    writeFileSync(join(root, 'config.toml'), `[hooks.state."${hooks.split(String.fromCharCode(92)).join(String.fromCharCode(92, 92))}:user_prompt_submit:0:0"]\ntrusted_hash = "x"\n`); // a basic string doubles backslashes
+    expect(codexHookTrust(root, hooks)).toBe('entry');
+    writeFileSync(join(root, 'config.toml'), `[hooks.state.'${hooks}:post_tool_use:0:0']\ntrusted_hash = "x"\n`); // another event does not count
+    expect(codexHookTrust(root, hooks)).toBe('none');
+    expect(readFileSync(join(root, 'config.toml'), 'utf8')).toContain('post_tool_use'); // untouched
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
