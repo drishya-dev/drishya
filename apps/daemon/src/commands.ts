@@ -54,8 +54,12 @@ export async function main() {
     const entry = process.argv[1]!;
     return runHookStdin(harness, (args, cwd, timeoutMs) => new Promise((resolveRun) => {
       let settled = false;
-      const child = spawn(process.execPath, [entry, ...args], { cwd, windowsHide: true, stdio: 'ignore' });
-      const done = (result: { status: number | null; timedOut?: boolean; failed?: boolean }) => {
+      // `--json` makes a failure a fixed one-line message the hook can show; stdout is read back, never inherited.
+      const child = spawn(process.execPath, [entry, ...args, '--json'], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      let stdout = '';
+      child.stdout!.setEncoding('utf8');
+      child.stdout!.on('data', (chunk: string) => { if (stdout.length < 4096) stdout += chunk; });
+      const done = (result: { status: number | null; timedOut?: boolean; failed?: boolean; stdout?: string }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -66,7 +70,7 @@ export async function main() {
         done({ status: null, timedOut: true });
       }, timeoutMs);
       child.on('error', () => done({ status: null, failed: true }));
-      child.on('exit', (code) => done({ status: code }));
+      child.on('close', (code) => done({ status: code, stdout }));
     }));
   }
   if (cmd === 'setup') return (await import('./embed-setup.ts')).setupCommand(rest);

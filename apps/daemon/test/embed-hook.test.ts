@@ -83,3 +83,16 @@ it('built-in `drishya hook` handles claude-code, codex and antigravity (includin
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('a failed open tells the person why in the hook\'s own words, never with captured text', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-why-'));
+  try {
+    const failing = (error: unknown) => async () => ({ status: 1, stdout: JSON.stringify({ error }) + '\n' });
+    const ask = async (run: ReturnType<typeof failing>) => JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), run)).reason as string;
+    expect(await ask(failing({ code: 'SESSION_NOT_FOUND', message: 'No session with this ID was found on this computer.' }))).toMatch(/no journal yet/);
+    expect(await ask(failing({ code: 'DATABASE_BUSY', message: 'Drishya is busy.' }))).toBe('Drishya: Drishya is busy.');
+    expect(await ask(failing({ code: 'X', message: 'x'.repeat(500) }))).toMatch(/Check the installation/); // an oversized message is not trusted
+    expect(await ask(async () => ({ status: 1, stdout: 'not json' }))).toMatch(/Check the installation/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
