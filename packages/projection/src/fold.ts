@@ -58,6 +58,13 @@ export interface FoldHead {
   generations: Record<string, number>;
   /** Workspace roots seen in observations; a new one changes path namespacing everywhere. */
   roots: string[];
+  /** Highest parsed Antigravity step index (-1 before any); pure monotonic appends past this match a full rebuild. */
+  antigravityStep?: number;
+}
+
+function antigravityStep(o: Observation): number {
+  const step = Number.parseInt(o.source.recordId?.split(':')[1] ?? '-1', 10);
+  return Number.isFinite(step) ? step : -1;
 }
 
 const clockTime = (time: string | undefined) => time && Number.isFinite(Date.parse(time)) ? new Date(time).toISOString() : undefined;
@@ -175,12 +182,30 @@ export class ProjectionFold {
     const h = this.h;
     if (h.format !== FOLD_FORMAT || h.reducerVersion !== REDUCER_VERSION) return undefined;
     const last = h.recordingId;
-    // Antigravity replaces a step's receipt in place (same id and sequence), orders by its own step index rather than a
-    // clock, and adds side-file observations without a journal line. None of that is an append, so it is always rebuilt.
-    if (added.some(o => o.source.adapterId === 'antigravity')) return undefined;
+    const hasAntigravity = added.some(o => o.source.adapterId === 'antigravity');
+    if (hasAntigravity && h.parts.length > 1) return undefined;
     const bySequence = [...added].sort((a, b) => a.receivedSequence - b.receivedSequence);
     const carry = new Map(Object.entries(h.sourceClocks).map(([k, v]) => [k, v.clock]));
     let sequence = h.sequences[last] ?? -1;
+    let maxStep = h.antigravityStep ?? -1;
+    if (hasAntigravity) {
+      if (h.antigravityStep === undefined && (h.counts[last] ?? 0) > 0) return undefined;
+      const keyed: { o: Observation; step: number }[] = [];
+      for (const o of bySequence) {
+        if (o.recordingId !== last || o.receivedSequence <= sequence) return undefined;
+        sequence = o.receivedSequence;
+        const src = `${o.recordingId}/${o.source.sourceId}`;
+        const known = h.generations[src];
+        if (known !== undefined && known !== o.source.generation) return undefined;
+        if (o.kind === 'capture.gap' && (o.payload as { reason?: unknown }).reason === 'source-truncated') return undefined;
+        for (const root of rootsOf(o)) if (!this.roots.has(root)) return undefined;
+        const step = antigravityStep(o);
+        if (step < maxStep) return undefined;
+        keyed.push({ o, step });
+      }
+      keyed.sort((a, b) => a.step - b.step || a.o.receivedSequence - b.o.receivedSequence);
+      return { bySequence, ordered: keyed.map((k) => k.o) };
+    }
     const keyed: { o: Observation; t: string; i: number }[] = [];
     for (let i = 0; i < bySequence.length; i++) {
       const o = bySequence[i]!;
@@ -214,6 +239,7 @@ function track(h: FoldHead, roots: Set<string>, o: Observation): void {
   h.counts[o.recordingId] = (h.counts[o.recordingId] ?? 0) + 1;
   h.sequences[o.recordingId] = Math.max(h.sequences[o.recordingId] ?? -1, o.receivedSequence);
   h.generations[src] = o.source.generation;
+  if (o.source.adapterId === 'antigravity') h.antigravityStep = Math.max(h.antigravityStep ?? -1, antigravityStep(o));
   for (const root of rootsOf(o)) roots.add(root);
 }
 

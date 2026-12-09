@@ -91,15 +91,15 @@ const ioFor = (ids: string[]) => ({
 // Metadata is already known by the owner. The read-only worker does not need
 // native journal parser modules on every cold start/replacement.
 const adapters = workerData.adapters as Record<string,AdapterDescriptor>;
-const HISTORY_VERSION = `h3-lineage-4096-${PRIVACY_POLICY_VERSION}`;
+const HISTORY_VERSION = `h4-lineage-4096-${PRIVACY_POLICY_VERSION}`;
 // At most one complete reducer workspace is resident, independent of how many recordings exist.
 interface View { id: string; revision: string; projection: Projection; revisions: Record<string, number>; partial?: { observations: number } }
 let cached: View | undefined;
 const queueEvidenceFor = createQueueEvidenceCache(source);
 /** The resident full fold of the last view built (PERF-4: the versioned `ProjectionFold`, as the daemon's followed recordings use). */
-let resident: { id: string; ids: string[]; fold: ProjectionFold; lineage?: ChunkedFold['lineage']; sequence: number; rows: number; ancestors: string; saved: number } | undefined;
+let resident: { id: string; ids: string[]; fold: ProjectionFold; lineage?: ChunkedFold['lineage']; sequence: number; rows: number; ancestors: string; rewrites: string; saved: number } | undefined;
 /** PERF-4: a recent-first view of a large recording, answered while its full fold runs in the background. */
-let tail: { id: string; ids: string[]; fold: ProjectionFold; observations: number; ancestors: string; last?: Projection } | undefined;
+let tail: { id: string; ids: string[]; fold: ProjectionFold; observations: number; ancestors: string; rewrites: string; last?: Projection } | undefined;
 let background: { id: string; ids: string[]; cancelled: boolean; finished: Promise<void> } | undefined;
 /** Observations a followed view appends in one go; a bigger backlog is rebuilt. */
 const APPEND_BATCH = 5000;
@@ -110,6 +110,9 @@ const TAIL_HOLD_MS = Number(process.env.DRISHYA_TAIL_HOLD_MS) > 0 ? Number(proce
 const TAIL_PROMPT_COUNT = Number(process.env.DRISHYA_TAIL_PROMPTS) > 0 ? Number(process.env.DRISHYA_TAIL_PROMPTS) : undefined;
 /** What every part but the last holds: a followed lineage grows only at its end, so growth in an ancestor means a rebuild. (Counts, not revisions: following or pausing an ancestor changes its revision and not its content.) */
 const ancestorRevisions = (ids: string[], counts: Record<string, number>) => JSON.stringify(ids.slice(0, -1).map((key) => counts[key]));
+const rewritesKey = (ids: string[], rewrites: Record<string, number>) => JSON.stringify(ids.map((key) => rewrites[key] ?? 0));
+const isResidentFor = (id: string, ids: string[], counts: Record<string, number>, rewrites: Record<string, number>) =>
+  resident?.id === id && resident.ids.join('+') === ids.join('+') && resident.ancestors === ancestorRevisions(ids, counts) && resident.rewrites === rewritesKey(ids, rewrites);
 const reduceOptions = (live: boolean) => ({ adapters, live, ordered: true, maxProseChars: 4096, maxInputChars: 4096 }) as const;
 const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -125,13 +128,11 @@ function shaped(projection: Projection, ids: string[]): Projection {
 }
 
 /** Folds a whole view in this thread with no pause, or resumes the resident fold with what was stored after it. */
-function build(id: string, ids: string[], live: boolean, counts: Record<string, number>): { projection: Projection; appended: boolean } {
+function build(id: string, ids: string[], live: boolean, counts: Record<string, number>, rewrites: Record<string, number>): { projection: Projection; appended: boolean } {
   const last = ids.at(-1)!;
-  // Antigravity replaces a step's receipt in place (same id and sequence): a fold that only appends cannot see that, so its views are always rebuilt and never resumed.
-  const replaces = ids.some((key) => source.getRecording(key)?.harness === 'antigravity');
-  const residentFor = () => !replaces && resident?.id === id && resident.ids.join('+') === ids.join('+') && resident.ancestors === ancestorRevisions(ids, counts);
+  const residentFor = () => isResidentFor(id, ids, counts, rewrites);
   // A stored view with no fold behind it (a restart) resumes the remembered fold instead of folding the history again.
-  if (!replaces && !residentFor() && (counts[last] ?? 0) >= TAIL_FIRST_OBSERVATIONS) resume(id, { ids, counts });
+  if (!residentFor() && (counts[last] ?? 0) >= TAIL_FIRST_OBSERVATIONS) resume(id, { ids, counts, rewrites });
   if (resident && residentFor()) {
     const added = source.observations(last, resident.sequence, APPEND_BATCH + 1);
     // The rows stored must be exactly the rows folded plus these: a row deleted or rewritten under the fold is a rebuild.
@@ -153,7 +154,7 @@ function build(id: string, ids: string[], live: boolean, counts: Record<string, 
   const chunked = new ChunkedFold(source, ids, ioFor(ids), reduceOptions(live), (o) => rememberCapturedBlobs(o.payload));
   while (!chunked.step(2000));
   const projection = shaped(chunked.fold.snapshot(live), ids);
-  resident = { id, ids, fold: chunked.fold, lineage: chunked.lineage, sequence: source.lastSequence(last), rows: source.countObservations(last), ancestors: ancestorRevisions(ids, counts), saved: 0 };
+  resident = { id, ids, fold: chunked.fold, lineage: chunked.lineage, sequence: source.lastSequence(last), rows: source.countObservations(last), ancestors: ancestorRevisions(ids, counts), rewrites: rewritesKey(ids, rewrites), saved: 0 };
   scheduleCheckpoint();
   return { projection, appended: false };
 }
@@ -178,7 +179,7 @@ function saveCheckpoint(force = false): boolean {
   const r = resident;
   if (!r || (!force && (r.rows < TAIL_FIRST_OBSERVATIONS || (r.saved > 0 && r.rows - r.saved < CHECKPOINT_MIN_GAIN)))) return false;
   const checkpoint = r.fold.checkpoint();
-  const meta = JSON.stringify({ head: checkpoint.head, blobs: checkpoint.blobs, sequence: r.sequence, rows: r.rows, ancestors: r.ancestors, lineage: r.lineage?.exportSeen() });
+  const meta = JSON.stringify({ head: checkpoint.head, blobs: checkpoint.blobs, sequence: r.sequence, rows: r.rows, ancestors: r.ancestors, rewrites: r.rewrites, lineage: r.lineage?.exportSeen() });
   db.prepare('INSERT INTO folds VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET key=excluded.key, meta=excluded.meta, state=excluded.state').run(r.id, checkpointKey(r.ids), meta, encodeCheckpoint(checkpoint.state));
   r.saved = r.rows;
   return true;
@@ -195,17 +196,17 @@ function scheduleCheckpoint() {
  * of a lineage grew, that the last recording still holds at least the rows folded, that the lineage is the same, that
  * the head is a head this code can append to (restore), and that the blobs the state names are still stored.
  */
-function resume(id: string, ctx: Pick<Lookup, 'ids' | 'counts'>): boolean {
+function resume(id: string, ctx: Pick<Lookup, 'ids' | 'counts' | 'rewrites'>): boolean {
   if (resident?.id === id) return false;
-  if (ctx.ids.some((key) => source.getRecording(key)?.harness === 'antigravity')) return false; // in-place receipt replacement: never resumed
   const row = db.prepare('SELECT key, meta, state FROM folds WHERE id=?').get(id) as { key: string; meta: string; state: Uint8Array } | undefined;
   if (!row) return false;
   const reject = () => { dropCheckpoint(id); return false; };
   if (row.key !== checkpointKey(ctx.ids)) return reject();
-  let meta: { head: FoldHead; blobs: string[]; sequence: number; rows: number; ancestors: string; lineage?: LineageSeen };
+  let meta: { head: FoldHead; blobs: string[]; sequence: number; rows: number; ancestors: string; rewrites?: string; lineage?: LineageSeen };
   try { meta = JSON.parse(row.meta); } catch { return reject(); }
   const last = ctx.ids.at(-1)!;
-  if (meta.ancestors !== ancestorRevisions(ctx.ids, ctx.counts) || ctx.counts[last]! < meta.rows || source.lastSequence(last) < meta.sequence) return reject();
+  const expectedRewrites = rewritesKey(ctx.ids, ctx.rewrites);
+  if (meta.ancestors !== ancestorRevisions(ctx.ids, ctx.counts) || meta.rewrites !== expectedRewrites || ctx.counts[last]! < meta.rows || source.lastSequence(last) < meta.sequence) return reject();
   const lineage = ctx.ids.length > 1 ? source.lineageForIds(ctx.ids) : undefined;
   if (ctx.ids.length > 1 && (!lineage || !meta.lineage)) return reject();
   const reader = lineage ? source.lineageReader(lineage, meta.lineage) : undefined;
@@ -215,7 +216,7 @@ function resume(id: string, ctx: Pick<Lookup, 'ids' | 'counts'>): boolean {
   const fold = ProjectionFold.restore({ head: meta.head, state, blobs: meta.blobs }, ioFor(ctx.ids), { ...reduceOptions(false), ...(lineage ? { lineage } : {}) });
   if (!fold) return reject();
   capturedBlobs.clear();
-  resident = { id, ids: ctx.ids, fold, lineage: reader, sequence: meta.sequence, rows: meta.rows, ancestors: meta.ancestors, saved: meta.rows };
+  resident = { id, ids: ctx.ids, fold, lineage: reader, sequence: meta.sequence, rows: meta.rows, ancestors: meta.ancestors, rewrites: expectedRewrites, saved: meta.rows };
   return true;
 }
 
@@ -228,8 +229,9 @@ function lookup(id: string) {
     const recordings = ids.map((key) => { const rec = source.getRecording(key); if (!rec) throw new Error('Recording not found'); return rec; });
     const revisions = Object.fromEntries(recordings.map((r) => [r.id, r.revision ?? 0]));
     const counts = Object.fromEntries(recordings.map((r) => [r.id, r.observationCount]));
+    const rewrites = Object.fromEntries(recordings.map((r) => [r.id, source.rewriteVersion(r.id)]));
     const revision = JSON.stringify(recordings.map((r) => [r.id, r.revision, r.live, REDUCER_VERSION, HISTORY_VERSION]));
-    return { ids, recordings, revisions, counts, revision, live: recordings.some((r) => r.live), observations: recordings.reduce((n, r) => n + r.observationCount, 0) };
+    return { ids, recordings, revisions, counts, rewrites, revision, live: recordings.some((r) => r.live), observations: recordings.reduce((n, r) => n + r.observationCount, 0) };
   } finally { source.db.exec('COMMIT'); }
 }
 type Lookup = ReturnType<typeof lookup>;
@@ -311,7 +313,7 @@ function current(id: string): View {
     // reducer's cross-source ordering and worktree identity until their merged disk cursor lands.
     cached = undefined;
     const t0 = performance.now();
-    const built = build(id, ctx.ids, ctx.live, ctx.counts);
+    const built = build(id, ctx.ids, ctx.live, ctx.counts, ctx.rewrites);
     const t1 = performance.now();
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -345,7 +347,7 @@ async function full(id: string, wait = true): Promise<View> {
     const hit = stored(id, ctx);
     if (hit) return hit;
     if (ctx.observations >= TAIL_FIRST_OBSERVATIONS && attempt === 0) resume(id, ctx);
-    const resumable = resident?.id === id && resident.ids.join('+') === ctx.ids.join('+') && resident.ancestors === ancestorRevisions(ctx.ids, ctx.counts);
+    const resumable = isResidentFor(id, ctx.ids, ctx.counts, ctx.rewrites);
     if (resumable || ctx.observations < TAIL_FIRST_OBSERVATIONS || attempt === 3) break;
     startBackground(id, ctx);
     // A caller that would only hold a connection open until the whole view exists is told it is still loading and asks again.
@@ -358,7 +360,8 @@ async function full(id: string, wait = true): Promise<View> {
 /** PERF-4 step 1: the last prompts of a large recording, reduced on their own. Appends what is stored since, or rebuilds. */
 function tailView(id: string, ctx: Lookup): View {
   const last = ctx.ids.at(-1)!;
-  if (tail?.id === id && tail.ids.join('+') === ctx.ids.join('+') && tail.ancestors === ancestorRevisions(ctx.ids, ctx.counts)) {
+  const tailRewrites = rewritesKey(ctx.ids, ctx.rewrites);
+  if (tail?.id === id && tail.ids.join('+') === ctx.ids.join('+') && tail.ancestors === ancestorRevisions(ctx.ids, ctx.counts) && tail.rewrites === tailRewrites) {
     const added = source.observations(last, tail.fold.sequenceOf(last), APPEND_BATCH + 1);
     if (added.length <= APPEND_BATCH && tail.fold.append(added)) {
       const projection = shaped(tail.fold.snapshot(ctx.live), ctx.ids);
@@ -368,7 +371,7 @@ function tailView(id: string, ctx: Lookup): View {
   }
   const built = buildTail(source, ctx.ids, ioFor(ctx.ids), reduceOptions(ctx.live), { prompts: TAIL_PROMPT_COUNT });
   const projection = shaped(built.fold.snapshot(ctx.live), ctx.ids);
-  tail = { id, ids: ctx.ids, fold: built.fold, observations: built.observations, ancestors: ancestorRevisions(ctx.ids, ctx.counts), last: projection };
+  tail = { id, ids: ctx.ids, fold: built.fold, observations: built.observations, ancestors: ancestorRevisions(ctx.ids, ctx.counts), rewrites: tailRewrites, last: projection };
   return { id, revision: ctx.revision, projection, revisions: ctx.revisions, ...(built.complete ? {} : { partial: { observations: built.observations } }) };
 }
 
@@ -407,7 +410,7 @@ function startBackground(id: string, ctx: Lookup): void {
       const rowsFolded = source.countObservations(last);
       const accepted = chunked.lineage ? chunked.lineage.filter(added) : added;
       for (const o of accepted) rememberCapturedBlobs(o.payload);
-      if (ancestorRevisions(from.ids, now.counts) !== ancestorRevisions(from.ids, from.counts) || added.length > APPEND_BATCH || !chunked.fold.append(accepted)) continue;
+      if (ancestorRevisions(from.ids, now.counts) !== ancestorRevisions(from.ids, from.counts) || rewritesKey(from.ids, now.rewrites) !== rewritesKey(from.ids, from.rewrites) || added.length > APPEND_BATCH || !chunked.fold.append(accepted)) continue;
       const lap = (label: string, since: number) => { if (process.env.DRISHYA_HISTORY_TIMING) console.error('history background', label, Math.round(performance.now() - since), 'ms'); };
       let mark = performance.now();
       const projection = shaped(chunked.fold.snapshot(now.live), from.ids);
@@ -416,7 +419,7 @@ function startBackground(id: string, ctx: Lookup): void {
       let longest = 0;
       for (let step = write.next(); !step.done; ) { mark = performance.now(); step = write.next(); longest = Math.max(longest, performance.now() - mark); await yieldToLoop(); if (job.cancelled) return; }
       lap('longest write chunk', performance.now() - longest);
-      resident = { id, ids: from.ids, fold: chunked.fold, lineage: chunked.lineage, sequence: Math.max(chunked.fold.sequenceOf(last), ...added.map((o) => o.receivedSequence)), rows: rowsFolded, ancestors: ancestorRevisions(from.ids, from.counts), saved: 0 };
+      resident = { id, ids: from.ids, fold: chunked.fold, lineage: chunked.lineage, sequence: Math.max(chunked.fold.sequenceOf(last), ...added.map((o) => o.receivedSequence)), rows: rowsFolded, ancestors: ancestorRevisions(from.ids, from.counts), rewrites: rewritesKey(from.ids, now.rewrites), saved: 0 };
       cached = { id, revision: now.revision, projection, revisions: now.revisions };
       tail = undefined;
       if (background === job) background = undefined;
@@ -440,7 +443,7 @@ async function pageView(id: string, allowPartial: boolean, wait = true): Promise
   if (hit) return hit;
   // A remembered fold (after a restart or a session switch) is resumed and appended with the new tail: no recent-first detour.
   if (ctx.observations >= TAIL_FIRST_OBSERVATIONS) resume(id, ctx);
-  const resumable = resident?.id === id && resident.ids.join('+') === ctx.ids.join('+') && resident.ancestors === ancestorRevisions(ctx.ids, ctx.counts);
+  const resumable = isResidentFor(id, ctx.ids, ctx.counts, ctx.rewrites);
   if (resumable || ctx.observations < TAIL_FIRST_OBSERVATIONS) return full(id);
   const view = tailView(id, ctx);
   if (view.partial) startBackground(id, ctx);

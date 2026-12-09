@@ -17,7 +17,21 @@ const object = (value: unknown): Row => value && typeof value === 'object' && !A
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 interface Call { id: string; tool: string; input: Row; protected: boolean }
 const isChildSpawn = (call: Call) => call.tool === 'invoke_subagent' || call.tool === 'swarm' && call.input.action === 'add';
-interface Task { call: Call; id: string; step: number; terminal?: { step: number; text: string; time?: string; error: boolean }; emitted?: string; nextPollAt?: number }
+interface Task {
+  call: Call;
+  id: string;
+  step: number;
+  terminal?: { step: number; text: string; time?: string; error: boolean };
+  emitted?: string;
+  nextPollAt?: number;
+  unchangedPolls?: number;
+  pollDelayMs?: number;
+  postTerminalPolls?: number;
+  settled?: boolean;
+  primedBlobTerminal?: boolean;
+  primedOutputFingerprint?: string;
+}
+const hashText = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** Async reads stay outside parse(), then ingest seals both journal and side-file material. */
 export function liveParser(parser: RecordParser, ctx: ParseContext, root: string, id: string, summary: () => Summary | undefined, inspectedStep: () => number | undefined = () => undefined): RecordParser {
@@ -116,18 +130,25 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
     if (task.call.protected) return;
     const terminal = task.terminal, available = output?.available === true;
     if (!terminal && !available) return;
+    const outputHash = available ? hashText(output.text) : undefined;
+    // Large taskResultText strings are stored as blobs, so prime() cannot recover the plain text string synchronously.
+    // Avoid re-emitting a false mismatch unless terminal state or the disk output file actually changed.
+    if (task.primedBlobTerminal && task.emitted && outputHash === task.primedOutputFingerprint) return;
     const body = [terminal?.text, available ? output.text : undefined].filter(Boolean).join('\n\n');
     // Identical captured bytes stay identical across unrelated journal appends and restarts.
     // Changed bytes are a new file snapshot, bounded after the last whole native step we saw.
     const signature = createHash('sha256').update(JSON.stringify([sanitize(body).value, terminal?.error, terminal?.step])).digest('hex');
     if (task.emitted === signature) return;
     task.emitted = signature;
+    task.primedBlobTerminal = false;
+    task.primedOutputFingerprint = outputHash;
     const exitCode = terminal ? recordedExitCode(terminal.text) : undefined;
     return { recordId: `${id}:${lastStep}:task-output:${task.id}:${signature}`, part: 0, agentId, operationId: task.call.id,
       kind: 'tool.result', correlation: { operationId: task.call.id, basis: 'source-id' },
       availability: !terminal || !available || output.truncated ? 'partial' : 'complete', contentKeys: ['text', 'outcome', 'taskResultText'],
       payload: { tool: task.call.tool, text: body, status: terminal ? 'complete' : 'running', isError: terminal?.error ?? false, exitCode,
         resultUpdate: true, nativeTaskId: task.id, taskResultText: terminal?.text, snapshotFingerprint: signature,
+        outputFingerprint: outputHash,
         observedAfterNativeStep: lastStep, terminalNativeStep: terminal?.step, terminalTime: terminal?.time, derived: 'antigravity-task-reference-v1',
         resultAvailability: terminal ? 'recorded' : 'not-recorded',
         outputSource: available ? { path: output.path, bytes: output.bytes, truncated: output.truncated, source: 'captured-harness-file' } : { unavailable: output?.reason ?? 'not-recorded' },
@@ -152,11 +173,23 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
           if (isChildSpawn(call) && Number.isSafeInteger(step)) rememberSpawn(call, step);
           const native = taskId(object(object(p.outcome).run).backgroundTaskId);
           if (call.tool === 'run_command' && native) rememberTask(call, native, step);
+          if (call.tool === 'manage_task') {
+            const managed = taskId(call.input.TaskId), task = managed ? tasks.get(managed) : undefined, content = text(p.text), state = taskState(content);
+            if (task && state && state !== 'running') {
+              task.terminal = { step, text: content, time: o.sourceTime, error: state === 'error' };
+              task.primedBlobTerminal = typeof p.text !== 'string';
+            }
+          }
           if (p.resultUpdate === true && typeof p.nativeTaskId === 'string') {
             const task = tasks.get(p.nativeTaskId);
             if (task) {
               task.emitted = text(p.snapshotFingerprint);
-              if (p.status === 'complete') task.terminal = { step: typeof p.terminalNativeStep === 'number' ? p.terminalNativeStep : step, text: text(p.taskResultText), time: typeof p.terminalTime === 'string' ? p.terminalTime : o.sourceTime, error: p.isError === true };
+              task.primedOutputFingerprint = typeof p.outputFingerprint === 'string' ? p.outputFingerprint : undefined;
+              if (p.status === 'complete') {
+                task.terminal = { step: typeof p.terminalNativeStep === 'number' ? p.terminalNativeStep : step, text: text(p.taskResultText), time: typeof p.terminalTime === 'string' ? p.terminalTime : o.sourceTime, error: p.isError === true };
+                task.primedBlobTerminal = typeof p.taskResultText !== 'string';
+                task.postTerminalPolls = 1;
+              }
             }
           }
         }
@@ -175,7 +208,16 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
     },
     parse(value) {
       const row = object(value), step = Number(row.step_index), content = text(row.content);
-      if (Number.isSafeInteger(step)) lastStep = Math.max(lastStep, step);
+      if (Number.isSafeInteger(step) && step > lastStep) {
+        lastStep = step;
+        for (const task of tasks.values()) {
+          if (!task.settled && !task.terminal) {
+            task.unchangedPolls = 0;
+            task.nextPollAt = undefined;
+            task.pollDelayMs = undefined;
+          }
+        }
+      }
       const raws = parser.parse(value);
       for (const raw of raws) {
         const p = raw.payload;
@@ -204,7 +246,15 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
         }
         if (call.tool === 'manage_task') {
           const native = taskId(call.input.TaskId), task = native ? tasks.get(native) : undefined, state = taskState(content);
-          if (task && state && state !== 'running') { task.terminal = { step, text: content, time: raw.sourceTime, error: state === 'error' }; task.nextPollAt = undefined; }
+          if (task && state && state !== 'running') {
+            task.terminal = { step, text: content, time: raw.sourceTime, error: state === 'error' };
+            task.primedBlobTerminal = false;
+            task.settled = false;
+            task.unchangedPolls = 0;
+            task.postTerminalPolls = 0;
+            task.nextPollAt = undefined;
+            task.pollDelayMs = undefined;
+          }
         }
       }
       if (preparedMedia?.references.some(reference => reference.mediaType)) raws.push({ recordId: `${id}:${step}`, part: 30000, agentId, kind: 'capture.gap', availability: 'metadata-only', payload: { reason: 'unsupported-content', detail: 'Non-image attachment referenced by Antigravity; bytes were not imported. Recorded references:\n' + preparedMedia.references.filter(reference => reference.mediaType).map(reference => `${reference.mediaType}: ${reference.uri}`).join('\n'), mediaReferences: preparedMedia.references.filter(reference => reference.mediaType) } });
@@ -214,16 +264,37 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
     async refresh() {
       if (Date.now() - childRefresh >= 5000) { children = await readChildren(root, id); childRefresh = Date.now(); }
       const out = [...childReceipts(), ...await artifactReceipts()];
+      const now = Date.now();
       // Bound each polling turn even when an old conversation contains hundreds of tasks.
-      const pending = [...tasks.values()].filter(task => !task.call.protected && (!task.nextPollAt || Date.now() >= task.nextPollAt));
+      const pending = [...tasks.values()].filter(task => !task.call.protected && !task.settled && (!task.nextPollAt || now >= task.nextPollAt));
       const batch = pending.slice(taskOffset, taskOffset + 8); taskOffset = taskOffset + 8 >= pending.length ? 0 : taskOffset + 8;
       for (const task of batch) {
         const path = taskOutputPath(root, id, task.id);
         const result = path ? await readOutput(root, id, path) : undefined;
-        // A completion receipt may precede the final log write. Continue bounded,
-        // slower checks rather than permanently losing a late file or its suffix.
-        task.nextPollAt = task.terminal ? Date.now() + 5000 : undefined;
         const receipt = taskReceipt(task, result);
+        if (task.terminal) {
+          if (receipt) {
+            task.postTerminalPolls = 0;
+            task.nextPollAt = now + 5000;
+          } else {
+            task.postTerminalPolls = (task.postTerminalPolls ?? 0) + 1;
+            // Allow bounded late-flush checks right after completion, then settle so idle sessions stop polling disk.
+            if (task.postTerminalPolls >= 2 || result?.available) task.settled = true;
+            else task.nextPollAt = now + 5000;
+          }
+        } else if (receipt) {
+          task.unchangedPolls = 0;
+          task.pollDelayMs = undefined;
+          task.nextPollAt = undefined;
+        } else {
+          task.unchangedPolls = (task.unchangedPolls ?? 0) + 1;
+          if (task.unchangedPolls >= 4) {
+            task.pollDelayMs = Math.min(30_000, Math.round(task.pollDelayMs ? task.pollDelayMs * 2 : 5000));
+            task.nextPollAt = now + task.pollDelayMs;
+          } else {
+            task.nextPollAt = undefined;
+          }
+        }
         if (receipt) {
           out.push(receipt);
           if (task.terminal) out.push(matched({ ...task.call, args: task.call.input, intent: { kind: 'other' }, step: Number.parseInt(task.call.id.split(':')[1] ?? '', 10) }, { agentId }));

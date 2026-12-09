@@ -176,3 +176,51 @@ it('a followed (live) recording serves the same projection as a full rebuild whe
     expect(projectionDigest(ingest.projection(result.recordingId))).toBe(rebuild());
   }
 });
+
+it('does not re-emit blobbed terminal task receipts after restart and stops polling once settled (#591)', async () => {
+  const bigStatus = 'Status: COMPLETED\nExit code: 0\n' + 'x'.repeat(16 * 1024);
+  writeFileSync(
+    journal,
+    line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] }))
+      + line(row(1, 'GENERIC', 'Task ID: task-blob', { status: 'RUNNING' }))
+      + line(row(2, 'PLANNER_RESPONSE', '', { tool_calls: [call('manage_task', { TaskId: 'task-blob', Action: 'status' })] }))
+      + line(row(3, 'GENERIC', bigStatus)),
+  );
+  const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-blob.log');
+  mkdirSync(join(log, '..'), { recursive: true });
+  writeFileSync(log, 'final output line');
+
+  const result = await ingest.importSource('antigravity', journal);
+  await ingest.close();
+  ingest = new Ingestor(store, [createAntigravityAdapter([dir])]);
+  expect((await ingest.sync(result.recordingId)).added).toBe(0);
+  expect((await ingest.sync(result.recordingId)).added).toBe(0);
+
+  // Appending to an already-settled terminal task log after settling avoids idle polling churn.
+  const count = () => store.observationsOfKinds(result.recordingId, ['tool.result']).filter(o => (o.payload as any).resultUpdate).length;
+  const before = count();
+  appendFileSync(log, '\ntoo late after settle');
+  expect((await ingest.sync(result.recordingId)).added).toBe(0);
+  expect(count()).toBe(before);
+});
+
+it('tracks rewriteVersion on in-place Antigravity updates and stays incremental on pure tail appends (#591)', async () => {
+  writeFileSync(journal, line(row(0, 'USER_INPUT', 'First question', { source: 'USER_EXPLICIT' })) + line(row(1, 'PLANNER_RESPONSE', 'Working')));
+  const result = await ingest.importSource('antigravity', journal);
+  store.updateRecordingMeta(result.recordingId, { live: true });
+  ingest.projection(result.recordingId);
+  const beforeRewrites = store.rewriteVersion(result.recordingId);
+  const beforeAppends = ingest.foldStats.appended;
+
+  // Pure tail append stays incremental with no rewrite bump.
+  appendFileSync(journal, line(row(2, 'PLANNER_RESPONSE', 'Second answer')));
+  await ingest.sync(result.recordingId);
+  ingest.projection(result.recordingId);
+  expect(store.rewriteVersion(result.recordingId)).toBe(beforeRewrites);
+  expect(ingest.foldStats.appended).toBeGreaterThan(beforeAppends);
+
+  // In-place step update bumps rewriteVersion cleanly.
+  appendFileSync(journal, line(row(2, 'PLANNER_RESPONSE', 'Updated second answer')));
+  await ingest.sync(result.recordingId);
+  expect(store.rewriteVersion(result.recordingId)).toBe(beforeRewrites + 1);
+});

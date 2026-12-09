@@ -145,7 +145,7 @@ export class Ingestor extends EventEmitter {
    * projection, and is released after a quiet minute, when the recording stops being followed, is forgotten, or
    * the process closes. Never more than FOLD_RESIDENT of them.
    */
-  private folds = new Map<string, { fold: ProjectionFold; updates: number; timer: NodeJS.Timeout }>();
+  private folds = new Map<string, { fold: ProjectionFold; updates: number; rewrites: number; timer: NodeJS.Timeout }>();
   /** Developer switch: every Nth incremental update is compared with a full rebuild (DRISHYA_FOLD_CHECK=N). Local only. */
   private foldCheckEvery = Number(process.env.DRISHYA_FOLD_CHECK) > 0 ? Math.floor(Number(process.env.DRISHYA_FOLD_CHECK)) : 0;
   /** Unknown until the server says; the short poll is the safe assumption. */
@@ -675,8 +675,7 @@ export class Ingestor extends EventEmitter {
     if (!live) {
       const stored = this.store.getProjection(recordingId);
       if (stored && stored.observationCount === count && stored.reducerVersion === REDUCER_VERSION) projection = JSON.parse(stored.body);
-    } else if (count <= 10_000 && this.store.getRecording(recordingId)?.harness !== 'antigravity') {
-      // Antigravity replaces a step's receipt in place (same id and sequence), which an append-only fold cannot see: it is rebuilt.
+    } else if (count <= 10_000) {
       // A recording the history worker also reads is folded here too: the Files tree, Toolbox and the like ask the
       // worker, but the reader's own projection request lands here and would otherwise rebuild on every update.
       projection = this.foldedProjection(recordingId, count);
@@ -701,8 +700,9 @@ export class Ingestor extends EventEmitter {
    */
   private foldedProjection(recordingId: string, count: number): Projection {
     const opts = { adapters: this.descriptors, live: true, ordered: true } as const;
+    const rewrites = this.store.rewriteVersion(recordingId);
     let entry = this.folds.get(recordingId);
-    let fold = entry?.fold;
+    let fold = entry?.rewrites === rewrites ? entry.fold : undefined;
     let appended = false;
     if (fold) {
       const added = this.store.observations(recordingId, fold.sequenceOf(recordingId), FOLD_BATCH + 1);
@@ -710,7 +710,7 @@ export class Ingestor extends EventEmitter {
       else { fold = undefined; this.foldStats.rebuilt++; }
     }
     if (!fold) fold = ProjectionFold.build([recordingId], [...this.store.orderedObservations(recordingId)], this.store.blobsFor([recordingId]), opts);
-    entry = this.keepFold(recordingId, fold, appended ? (entry?.updates ?? 0) + 1 : 0);
+    entry = this.keepFold(recordingId, fold, appended ? (entry?.updates ?? 0) + 1 : 0, rewrites);
     let projection = fold.snapshot(true);
     if (appended && this.foldCheckEvery && entry.updates % this.foldCheckEvery === 0) {
       // The runtime check: a full rebuild must hash the same. A mismatch is logged locally, the rebuild is served and the fold replaced.
@@ -726,13 +726,13 @@ export class Ingestor extends EventEmitter {
     return projection;
   }
 
-  private keepFold(recordingId: string, fold: ProjectionFold, updates: number) {
+  private keepFold(recordingId: string, fold: ProjectionFold, updates: number, rewrites: number) {
     const old = this.folds.get(recordingId);
     if (old) clearTimeout(old.timer);
     this.folds.delete(recordingId);
     const timer = setTimeout(() => this.folds.delete(recordingId), FOLD_IDLE_MS);
     timer.unref();
-    const entry = { fold, updates, timer };
+    const entry = { fold, updates, rewrites, timer };
     this.folds.set(recordingId, entry);
     while (this.folds.size > FOLD_RESIDENT) this.dropFold(this.folds.keys().next().value!);
     return entry;
