@@ -3,6 +3,7 @@ import type {Readable} from 'node:stream';
 import {App, dataDir} from './app.ts';
 import {EmbedCodes} from './embed-auth.ts';
 import {acquireServeLock, installShutdownSignals} from './serve-lock.ts';
+import {PaneGrants} from './pane-grants.ts';
 import {startServer} from './server.ts';
 
 /** Bounded newline transport. Never includes untrusted bytes in an error. */
@@ -45,6 +46,19 @@ export function embedIdleMs(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 /**
+ * How long the worker stays up with no pane connected while a remembered pane exists, so the fixed address keeps answering for
+ * a saved tab or a bookmark (the Codex app's Browser) through a working day. 24 hours by default; `DRISHYA_EMBED_KEEP_ALIVE_MS`
+ * changes it, and 0 turns it off (the test suites set 0). With no remembered pane the ordinary idle stop applies. There is no
+ * start-at-login: after a restart of the computer nothing listens until `/drishya` or `drishya` runs.
+ */
+export function embedKeepAliveMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DRISHYA_EMBED_KEEP_ALIVE_MS;
+  if (raw === undefined || raw === '') return 24 * 60 * 60 * 1000;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 && n <= 7 * 24 * 60 * 60 * 1000 ? n : 24 * 60 * 60 * 1000;
+}
+
+/**
  * The detached embed worker: the one Drishya for this home when no `drishya serve` runs. It claims the instance record
  * before opening the store, so a second worker (two launchers racing) exits at once and its launcher uses the first, and
  * a `serve` started later finds it and reuses it instead of opening a second writer on the same database.
@@ -68,6 +82,8 @@ export async function embedWorker(options: {exitWith?: number} = {}): Promise<vo
   if (signals.isInterrupted()) {await signals.triggerShutdown(130); return;}
   lock.update({port: Number(new URL(running.url).port), phase: 'listening', kind: 'embed-worker', instanceId: randomBytes(16).toString('hex')});
   const idleMs = embedIdleMs();
+  const keepMs = embedKeepAliveMs();
+  const remembered = new PaneGrants(dataDir());
   let lastSeen = Date.now();
   const watch = setInterval(() => {
     if (options.exitWith) {
@@ -75,7 +91,7 @@ export async function embedWorker(options: {exitWith?: number} = {}): Promise<vo
     }
     const activity = running.activity();
     if (activity.viewers > 0 || activity.busy > 0) lastSeen = Date.now();
-    else if (Date.now() - Math.max(lastSeen, activity.lastRequestAt) > idleMs) void signals.triggerShutdown(0);
+    else if (Date.now() - Math.max(lastSeen, activity.lastRequestAt) > (keepMs > 0 && remembered.count() > 0 ? Math.max(idleMs, keepMs) : idleMs)) void signals.triggerShutdown(0);
   }, Math.min(15_000, Math.max(250, idleMs / 4)));
   watch.unref();
 }

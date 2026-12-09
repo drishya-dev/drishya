@@ -242,3 +242,35 @@ it('switching: nothing remembered and nothing running starts nothing; a remember
   expect(await client.switchView({sessionId})).toMatchObject({switched: 0, grants: 1, recordingId: opened.recordingId});
   expect(existsSync(serveLockPath(home))).toBe(true);
 }, 120_000);
+
+it('with a remembered pane the worker outlives the idle timer (so the fixed address keeps answering); with none it stops as before', async () => {
+  const redeem = async (link: {url: string; recordingId: string}) => {
+    const u = new URL(link.url);
+    const code = new URLSearchParams(u.hash.slice(1)).get('launch')!;
+    const res = await fetch(u.origin + '/v1/embed/session', {method: 'POST', headers: {'content-type': 'application/json', origin: u.origin}, body: JSON.stringify({code, recordingId: link.recordingId})});
+    expect(res.status).toBe(200); await res.text();
+  };
+  // No pane was ever remembered: the idle timer applies.
+  const a = await scratch('1000');
+  const envA = {...a.env, DRISHYA_EMBED_KEEP_ALIVE_MS: '60000'};
+  await embedClient(a.home, entry, envA).open({sessionId: a.sessionId});
+  const pidA = (await readRecord(a.home)).pid as number;
+  for (let i = 0; i < 40 && alive(pidA); i++) await wait(250);
+  expect(alive(pidA)).toBe(false);
+  // A remembered pane exists: the worker is still there well past the idle time.
+  const b = await scratch('1000');
+  const envB = {...b.env, DRISHYA_EMBED_KEEP_ALIVE_MS: '60000'};
+  const link = await embedClient(b.home, entry, envB).open({sessionId: b.sessionId});
+  await redeem(link);
+  const pidB = (await readRecord(b.home)).pid as number;
+  await wait(4000);
+  expect(alive(pidB)).toBe(true);
+  // Keep-alive off: back to the ordinary stop, even with a remembered pane.
+  const c = await scratch('1000');
+  const envC = {...c.env, DRISHYA_EMBED_KEEP_ALIVE_MS: '0'};
+  const linkC = await embedClient(c.home, entry, envC).open({sessionId: c.sessionId});
+  await redeem(linkC);
+  const pidC = (await readRecord(c.home)).pid as number;
+  for (let i = 0; i < 40 && alive(pidC); i++) await wait(250);
+  expect(alive(pidC)).toBe(false);
+}, 120_000);
