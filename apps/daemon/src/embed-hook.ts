@@ -8,6 +8,13 @@ export type HookHarness = 'claude-code' | 'codex' | 'antigravity';
 export type HookRunResult = { status: number | null; timedOut?: boolean; failed?: boolean; /** `drishya open --json` output, for its fixed failure message. */ stdout?: string };
 export type RunOpenFn = (args: string[], cwd: string, timeoutMs: number) => Promise<HookRunResult>;
 
+/**
+ * What Codex sends for a skill mention is not documented (its docs say `prompt` is "User prompt that's about to be sent", and
+ * give `$skill` for the CLI, `@` for the app). So the whole prompt must be just the name behind one of those marks, or a
+ * markdown link whose text is that mention; anything with other words is a prompt for the model, never a trigger.
+ */
+const CODEX_TRIGGER = /^(?:[/$@]drishya|\[[$@]?drishya\]\([^()\s]{0,300}\))$/i;
+
 const NATIVE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
 
 function validCwd(value: unknown): value is string {
@@ -93,7 +100,7 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
   }
 
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  const triggered = prompt === '/drishya' || (harness === 'codex' && prompt === '$drishya');
+  const triggered = harness === 'codex' ? CODEX_TRIGGER.test(prompt) : prompt === '/drishya';
   if (!triggered) return '';
   // In an app with its own pane the hook starts no browser and steps aside: the `drishya` skill, which is what `/drishya` names
   // when nothing intercepts it, hands the link to the app's own browser pane. `--link` instead puts the link in this message.

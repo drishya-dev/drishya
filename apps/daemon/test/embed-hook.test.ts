@@ -154,3 +154,17 @@ it('the hook says it opened a system browser only when drishya open really did',
     expect(await ask('{}')).not.toMatch(/system browser/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('Codex triggers on /drishya, $drishya, @drishya and a link around one of them, and on nothing with other words', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-codex-'));
+  try {
+    const run = async () => ({ status: 0, stdout: JSON.stringify({ opened: 'system-browser' }) });
+    const term = { kind: 'codex-cli', pane: false } as const;
+    const ask = (prompt: string) => processHook('codex', JSON.stringify({ prompt, session_id: 'codex-sess-1234', cwd: root }), run, false, term);
+    for (const yes of ['/drishya', '$drishya', '@drishya', ' @Drishya ', '[$drishya](skill://drishya)', '[@drishya](/Users/x/.agents/skills/drishya/SKILL.md)']) expect(await ask(yes), yes).not.toBe('');
+    for (const no of ['drishya', 'please /drishya now', '$drishya open the session', '@drishya-other', '[drishya](https://example.com) and more', '']) expect(await ask(no), no).toBe('');
+    // Claude Code keeps to the one exact slash command.
+    expect(await processHook('claude-code', JSON.stringify({ prompt: '@drishya', session_id: 'claude-sess-1234', cwd: root }), run, false, { kind: 'claude-cli', pane: false })).toBe('');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
