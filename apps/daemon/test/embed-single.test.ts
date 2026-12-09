@@ -1,0 +1,124 @@
+import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
+import {spawn, spawnSync, type ChildProcess} from 'node:child_process';
+import {afterEach, expect, it} from 'vitest';
+import {App} from '../src/app.ts';
+import {embedClient, findInstance} from '../src/embed-instance.ts';
+import {createClaim} from '../src/embed-private.ts';
+import {serveLockPath} from '../src/serve-lock.ts';
+
+// One Drishya process per data folder, whichever entry point starts it first.
+const entry = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+const fixture = fileURLToPath(new URL('../../../fixtures/synthetic/claude/checkout-fix.jsonl', import.meta.url));
+const alive = (pid: number) => {try {process.kill(pid, 0); return true;} catch {return false;}};
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {while (cleanups.length) await cleanups.pop()!();});
+async function scratch(idleMs = '1500') {
+  const home = await mkdtemp(join(tmpdir(), 'drishya-embed-single-'));
+  const app = new App(home); const imported = await app.ingest.importSource('claude-code', fixture); await app.close();
+  const env = {...process.env, DRISHYA_HOME: home, DRISHYA_EMBED_IDLE_MS: idleMs};
+  cleanups.push(async () => {
+    const record = JSON.parse(await readFile(serveLockPath(home), 'utf8').catch(() => 'null')) as {pid?: number} | null;
+    if (record?.pid && record.pid !== process.pid && alive(record.pid)) {try {process.kill(record.pid);} catch { /* already gone */ }}
+    await wait(300);
+    await rm(home, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
+  });
+  return {home, env, sessionId: imported.recordingId};
+}
+const readRecord = async (home: string) => JSON.parse(await readFile(serveLockPath(home), 'utf8')) as Record<string, unknown>;
+
+it('launchers racing on a fresh home end with one worker, one record and one port', async () => {
+  const {home, env, sessionId} = await scratch();
+  const launches = await Promise.all([1, 2, 3].map(() => embedClient(home, entry, env).open({sessionId})));
+  expect(new Set(launches.map(l => l.port)).size).toBe(1);
+  expect(launches[0]!.port !== 7878 && launches[0]!.port !== 5180).toBe(true);
+  expect(new Set(launches.map(l => l.url)).size).toBe(3); // each launcher got its own one-use code
+  const record = await readRecord(home);
+  expect(Object.keys(record).sort()).toEqual(['instanceId', 'kind', 'phase', 'pid', 'port', 'startedAt']);
+  expect(record).toMatchObject({kind: 'embed-worker', phase: 'listening', port: launches[0]!.port});
+  const code = new URLSearchParams(new URL(launches[0]!.url).hash.slice(1)).get('launch')!;
+  expect(JSON.stringify(record).includes(code)).toBe(false);
+  // The record is the only instance file: no second discovery entry, and every claim has been consumed or removed.
+  expect((await readdir(home)).filter(name => /discovery|worker/.test(name) && name !== 'embed-discovery')).toEqual([]);
+  expect((await readdir(join(home, 'embed-discovery'))).filter(name => name.startsWith('claim-'))).toEqual([]);
+}, 60_000);
+
+it('the pane link exchanges once for a cookie; the open route refuses a page, a replay and a missing claim', async () => {
+  const {home, env, sessionId} = await scratch();
+  const a = await embedClient(home, entry, env).open({sessionId});
+  const u = new URL(a.url);
+  const code = new URLSearchParams(u.hash.slice(1)).get('launch')!;
+  const exchange = await fetch(u.origin + '/v1/embed/session', {method: 'POST', headers: {'content-type': 'application/json', origin: u.origin}, body: JSON.stringify({code, recordingId: a.recordingId})});
+  expect(exchange.status).toBe(200);
+  const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!;
+  expect((await fetch(u.origin + '/v1/config', {headers: {cookie}})).status).toBe(200);
+  const post = (body: unknown, headers: Record<string, string> = {}) => fetch(u.origin + '/v1/embed/open', {method: 'POST', headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(body)});
+  expect((await post({sessionId})).status).toBe(401); // no claim
+  expect((await post({claim: 'a'.repeat(32), sessionId})).status).toBe(401); // a claim nobody made
+  const claim = await createClaim(home);
+  expect((await post({claim: claim.nonce, sessionId}, {origin: u.origin})).status).toBe(400); // a page always carries an Origin
+  expect((await post({claim: claim.nonce, sessionId}, {cookie})).status).toBe(400); // and a signed-in page is no launcher either
+  const used = await post({claim: claim.nonce, sessionId});
+  expect(used.status).toBe(200); await used.text();
+  expect((await post({claim: claim.nonce, sessionId})).status).toBe(401); // a replay
+  await claim.release();
+}, 60_000);
+
+it('a worker stops by itself when nobody looks, and removes the one record', async () => {
+  const {home, env, sessionId} = await scratch('1000');
+  const client = embedClient(home, entry, env);
+  await client.open({sessionId});
+  const pid = (await readRecord(home)).pid as number;
+  const deadline = Date.now() + 30_000;
+  while (alive(pid) && Date.now() < deadline) await wait(200);
+  expect(alive(pid)).toBe(false);
+  expect(existsSync(serveLockPath(home))).toBe(false);
+}, 60_000);
+
+it('a view opened while `drishya serve` runs reuses it, and a second serve reuses it too', async () => {
+  const {home, env, sessionId} = await scratch();
+  const serve: ChildProcess = spawn(process.execPath, [entry, 'serve', '--no-open', '--port', '0'], {env, stdio: 'ignore', windowsHide: true});
+  cleanups.push(() => {serve.kill();});
+  const deadline = Date.now() + 40_000;
+  let instance = undefined;
+  while (!instance && Date.now() < deadline) {instance = await findInstance(home).catch(() => undefined); if (!instance) await wait(150);}
+  expect(instance).toMatchObject({pid: serve.pid, kind: 'serve'});
+  const launched = await embedClient(home, entry, env).open({sessionId});
+  expect(launched.port).toBe(instance!.port); // no worker started: the serve answered
+  expect((await readRecord(home)).pid).toBe(serve.pid);
+  const second = spawnSync(process.execPath, [entry, 'serve', '--no-open'], {env, encoding: 'utf8', timeout: 40_000, windowsHide: true});
+  expect(second.status).toBe(0);
+  expect(second.stdout).toContain('already running');
+  expect(second.stdout).toContain(`port ${instance!.port}`);
+  expect((await readRecord(home)).pid).toBe(serve.pid);
+  const conflicting = spawnSync(process.execPath, [entry, 'serve', '--no-open', '--dev'], {env, encoding: 'utf8', timeout: 40_000, windowsHide: true});
+  expect(conflicting.status).toBe(1);
+}, 120_000);
+
+it('`drishya serve` started while a worker runs reuses the worker', async () => {
+  const {home, env, sessionId} = await scratch('60000');
+  const launched = await embedClient(home, entry, env).open({sessionId});
+  const worker = (await readRecord(home)).pid as number;
+  const serve = spawnSync(process.execPath, [entry, 'serve', '--no-open'], {env, encoding: 'utf8', timeout: 40_000, windowsHide: true});
+  expect(serve.status).toBe(0);
+  expect(serve.stdout).toContain('already running');
+  expect(serve.stdout).toContain('stops by itself');
+  expect((await readRecord(home)).pid).toBe(worker);
+  expect((await readRecord(home)).port).toBe(launched.port);
+}, 120_000);
+
+it('an instance that was killed without cleaning up is replaced by the next launcher', async () => {
+  const {home, env, sessionId} = await scratch('60000');
+  await embedClient(home, entry, env).open({sessionId});
+  const first = (await readRecord(home)).pid as number;
+  process.kill(first); // on Windows this runs no cleanup: the record stays
+  const gone = Date.now() + 15_000;
+  while (alive(first) && Date.now() < gone) await wait(100);
+  const second = await embedClient(home, entry, env).open({sessionId});
+  expect(second.recordingId).toBe(sessionId);
+  expect((await readRecord(home)).pid).not.toBe(first);
+}, 120_000);

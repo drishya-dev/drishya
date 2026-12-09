@@ -1,12 +1,12 @@
 import {PassThrough} from 'node:stream';
 import {expect,it} from 'vitest';
 import {embedMcp} from '../src/embed-mcp.ts';
-import type {EmbedSupervisor} from '../src/embed-runtime.ts';
+import type {EmbedClient} from '../src/embed-instance.ts';
 const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
 const code='x'.repeat(43);
 const launchUrl='http://127.0.0.1:42345/?embed=1&recording=rec_0000000000000000#launch='+code;
-const fake=(onClose=()=>{}):EmbedSupervisor=>({pid:1,release:()=>{},open:async()=>({url:launchUrl,port:42345,recordingId:'rec_0000000000000000',mode:'top-level'}),close:async()=>{onClose();}});
-async function client(privateLaunch:boolean,factory:()=>EmbedSupervisor,opened:string[]=[]) {
+const fake=(onClose=()=>{}):EmbedClient=>({pid:1,open:async()=>({url:launchUrl,port:42345,recordingId:'rec_0000000000000000',mode:'top-level'}),close:async()=>{onClose();}});
+async function client(privateLaunch:boolean,factory:()=>EmbedClient,opened:string[]=[]) {
  const input=new PassThrough(),output=new PassThrough();const replies:any[]=[];let pending='';
  output.on('data',b=>{pending+=String(b);for(;;){const at=pending.indexOf('\n');if(at<0)break;replies.push(JSON.parse(pending.slice(0,at)));pending=pending.slice(at+1);}});
  await embedMcp(input,output,factory,url=>{opened.push(url);});
@@ -62,9 +62,9 @@ it('systemBrowser hands the link to the opener and never to the model',async()=>
 });
 it('closing the MCP channel cancels its active launch without opening a late browser',async()=>{
  const opened:string[]=[];
- let markStarted!:()=>void, finishLaunch!:(value:Awaited<ReturnType<EmbedSupervisor['open']>>)=>void;
+ let markStarted!:()=>void, finishLaunch!:(value:Awaited<ReturnType<EmbedClient['open']>>)=>void;
  const started=new Promise<void>(resolve=>{markStarted=resolve;});
- const holding=new Promise<Awaited<ReturnType<EmbedSupervisor['open']>>>(resolve=>{finishLaunch=resolve;});
+ const holding=new Promise<Awaited<ReturnType<EmbedClient['open']>>>(resolve=>{finishLaunch=resolve;});
  let closes=0;
  const supervisor=fake(()=>{closes++;});
  const completed=supervisor.open({sessionId:'rec_0000000000000000'});

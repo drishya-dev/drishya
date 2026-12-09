@@ -1,6 +1,6 @@
 // Advisory server PID tracking, clean interrupt teardown, and SQLite lock diagnostics.
 
-import { readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { linkSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface ServeLockInfo {
@@ -8,9 +8,14 @@ export interface ServeLockInfo {
   port?: number;
   startedAt: string;
   phase: 'starting' | 'listening';
+  /** EMBED: the one instance record per Drishya home. A `serve` stays until stopped; an embed worker stops when nobody looks. */
+  kind?: 'serve' | 'embed-worker';
+  instanceId?: string;
 }
 
 export interface ServeLockHandle {
+  /** False when another live process already owns the record: this process must reuse that one instead of serving. */
+  readonly owned: boolean;
   update: (patch: Partial<ServeLockInfo>) => void;
   release: () => void;
 }
@@ -42,6 +47,8 @@ export function readServeLock(
       port: typeof parsed.port === 'number' ? parsed.port : undefined,
       startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
       phase: parsed.phase === 'listening' ? 'listening' : 'starting',
+      ...(parsed.kind === 'serve' || parsed.kind === 'embed-worker' ? { kind: parsed.kind } : {}),
+      ...(typeof parsed.instanceId === 'string' && /^[a-f0-9]{32}$/.test(parsed.instanceId) ? { instanceId: parsed.instanceId } : {}),
     };
     return { info, alive: aliveCheck(info.pid) };
   } catch {
@@ -63,6 +70,25 @@ function writeServeLockAtomic(dir: string, info: ServeLockInfo) {
 }
 
 /**
+ * Creates the record only if none exists: the content is written to a private temporary file first and then hard-linked
+ * into place, so a concurrent reader never sees a half-written record and two starters cannot both win.
+ */
+function claimServeLock(dir: string, info: ServeLockInfo): boolean {
+  mkdirSync(dir, { recursive: true });
+  const temp = join(dir, `.serve-${info.pid}-${Date.now()}.claim.tmp`);
+  writeFileSync(temp, `${JSON.stringify(info)}\n`, 'utf8');
+  try {
+    linkSync(temp, serveLockPath(dir));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    try { rmSync(temp, { force: true }); } catch { /* best-effort cleanup */ }
+  }
+}
+
+/**
  * Records this daemon PID in `<dataDir>/serve.pid` unless another live daemon already owns it.
  * Stale lock files left behind by crashed/killed processes are reclaimed automatically.
  */
@@ -71,22 +97,33 @@ export function acquireServeLock(
   pid: number = process.pid,
   aliveCheck: (pid: number) => boolean = isPidAlive,
 ): ServeLockHandle {
-  const existing = readServeLock(dir, aliveCheck);
-  if (existing?.alive && existing.info.pid !== pid) {
-    return { update: () => undefined, release: () => undefined };
-  }
+  const none: ServeLockHandle = { owned: false, update: () => undefined, release: () => undefined };
   let current: ServeLockInfo = {
     pid,
     startedAt: new Date().toISOString(),
     phase: 'starting',
   };
-  let owned = true;
-  try {
-    writeServeLockAtomic(dir, current);
-  } catch {
-    owned = false;
+  let owned = false;
+  for (let attempt = 0; attempt < 3 && !owned; attempt++) {
+    const existing = readServeLock(dir, aliveCheck);
+    if (existing?.alive && existing.info.pid !== pid) return none;
+    // A record of an exited process (or of this very process) is replaced; the exclusive link decides a race.
+    if (existing) {
+      // Re-read first: a racing starter may have just replaced the dead record with its own live one.
+      const again = readServeLock(dir, aliveCheck);
+      if (again && !(again.alive && again.info.pid !== pid) && again.info.pid === existing.info.pid) { try { rmSync(serveLockPath(dir), { force: true }); } catch { /* retried below */ } }
+    }
+    try {
+      owned = claimServeLock(dir, current);
+    } catch {
+      // The folder is unwritable: serve without a record rather than not at all, as before.
+      owned = true;
+      return { owned: true, update: () => undefined, release: () => undefined };
+    }
   }
+  if (!owned) return none;
   return {
+    get owned() { return owned; },
     update(patch) {
       if (!owned) return;
       const latest = readServeLock(dir, () => true);

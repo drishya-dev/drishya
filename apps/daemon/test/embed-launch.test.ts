@@ -8,7 +8,8 @@ import {expect,it} from 'vitest';
 import {App} from '../src/app.ts';
 import {selection,openEmbed,nativeIdMatches,pickNative,locateNativeJournals,embedFailure,EmbedError} from '../src/embed-launch.ts';
 import {EmbedCodes} from '../src/embed-auth.ts';
-import {embedSupervisor,jsonLines,discoveryEntry,privateDacl,otherSids} from '../src/embed-runtime.ts';
+import {jsonLines} from '../src/embed-runtime.ts';
+import {privateDirectory,privateDacl,otherSids} from '../src/embed-private.ts';
 import {execFileSync} from 'node:child_process';
 const entry=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const fixture=fileURLToPath(new URL('../../../fixtures/synthetic/claude/checkout-fix.jsonl',import.meta.url));
@@ -26,25 +27,6 @@ it('iframe declarations fail before storage or child startup',async()=>{
   expect(await readdir(dir)).toEqual([]);
  }finally{await rm(dir,{recursive:true,force:true});}
 },30_000); // Six cold CLI starts can exceed Vitest's 5s default on hosted Windows.
-it('inherited worker opens/reuses only its own instance with credential-free private discovery',async()=>{
- const home=await mkdtemp(join(tmpdir(),'drishya-embed-worker-'));
- let supervisor:ReturnType<typeof embedSupervisor>|undefined;
- try {
-  const app=new App(home);const imported=await app.ingest.importSource('claude-code',fixture);await app.close();
-  supervisor=embedSupervisor(entry,{...process.env,DRISHYA_HOME:home});
-  const a=await supervisor.open({sessionId:imported.recordingId});const b=await supervisor.open({sessionId:imported.recordingId});
-  expect(a.port===b.port&&a.port!==7878&&a.port!==5180&&a.url!==b.url).toBe(true);
-  const u=new URL(a.url);const code=new URLSearchParams(u.hash.slice(1)).get('launch')!;
-  const r=await fetch(u.origin+'/v1/embed/session',{method:'POST',headers:{'content-type':'application/json',origin:u.origin},body:JSON.stringify({code,recordingId:a.recordingId})});
-  expect(r.status).toBe(200);const cookie=r.headers.get('set-cookie')!.split(';')[0]!;
-  expect((await fetch(u.origin+'/v1/config',{headers:{cookie}})).status).toBe(200);
-  const directory=join(home,'embed-discovery');const names=await readdir(directory);expect(names.length).toBe(1);
-  const raw=await readFile(join(directory,names[0]!),'utf8');const meta=JSON.parse(raw);
-  expect(Object.keys(meta).sort()).toEqual(['instanceId','pid','port','version']);expect(!raw.includes(code)&&!raw.includes('token')).toBe(true);
-  if(process.platform!=='win32') {expect((await lstat(directory)).mode&0o777).toBe(0o700);expect((await lstat(join(directory,names[0]!))).mode&0o777).toBe(0o600);}
-  await supervisor.close();supervisor=undefined;expect(await readdir(directory)).toEqual([]);
- }finally{await supervisor?.close();await rm(home,{recursive:true,force:true});}
-},30_000);
 it('newline transport rejects oversized, malformed and partial data without echoing',async()=>{
  for(const value of ['x'.repeat(65),'not json\n','{"half":']) {
   const input=new PassThrough();let failed=false;jsonLines(input,64,()=>{},()=>{failed=true;});input.end(value);await new Promise(resolve=>setImmediate(resolve));expect(failed).toBe(true);
@@ -67,12 +49,6 @@ it('latest restricts canonical checkout and never falls through to a sibling',as
   const empty={...app,ingest:{...app.ingest,discover:async()=>[]}} as unknown as App;
   await expect(openEmbed(empty,'http://127.0.0.1:42000',codes,{latest:true,cwd:root})).rejects.toMatchObject({code:'NO_SESSION'});expect(imports).toBe(1);
  }finally{await rm(home,{recursive:true,force:true});}
-});
-
-it('an already-exited worker closes without waiting for another exit event',async()=>{
- const supervisor=embedSupervisor(join(tmpdir(),'drishya-no-such-cli.mjs'));
- await expect(supervisor.open({sessionId:'rec_0000000000000000'})).rejects.toMatchObject({code:'EMBED_UNAVAILABLE'});
- await supervisor.close();
 });
 
 it('the harness session ID selects that exact journal, and nothing path-shaped is accepted',async()=>{
@@ -120,24 +96,6 @@ it('copies of one journal are one session, and only an undecidable tie stays amb
  expect(()=>pickNative([copy('a','2026-11-18T10:00:00Z',9),copy('b','2026-11-18T10:00:00Z',12)],nativeSessionId)).toThrow(expect.objectContaining({code:'SESSION_AMBIGUOUS'}));
 });
 
-it('a released detached worker keeps serving its pane, then stops by itself and removes its discovery entry',async()=>{
- const home=await mkdtemp(join(tmpdir(),'drishya-embed-detached-'));let supervisor:ReturnType<typeof embedSupervisor>|undefined;
- try {
-  const app=new App(home);const imported=await app.ingest.importSource('claude-code',fixture);await app.close();
-  supervisor=embedSupervisor(entry,{...process.env,DRISHYA_HOME:home,DRISHYA_EMBED_IDLE_MS:'1500'},{detached:true});
-  const launched=await supervisor.open({sessionId:imported.recordingId});const pid=supervisor.pid!;
-  supervisor.release();supervisor=undefined;
-  const u=new URL(launched.url);const code=new URLSearchParams(u.hash.slice(1)).get('launch')!;
-  // The launcher is gone from the channel; the code it handed out still signs in exactly once.
-  const r=await fetch(u.origin+'/v1/embed/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({code,recordingId:launched.recordingId})});
-  expect(r.status).toBe(200);
-  const alive=()=>{try{process.kill(pid,0);return true;}catch{return false;}};
-  const deadline=Date.now()+20_000;while(alive()&&Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,200));
-  expect(alive()).toBe(false);
-  expect(await readdir(join(home,'embed-discovery'))).toEqual([]);
- }finally{await supervisor?.close();await rm(home,{recursive:true,force:true});} // a failed open must not leave the worker holding the store
-},40_000);
-
 it('the SDDL check accepts only a protected DACL of this user\'s allow entries, and names every other account',()=>{
  const me='S-1-5-21-1-2-3-1001';
  expect(privateDacl(`x\r\nD:PAI(A;;FA;;;${me})(A;OICI;FA;;;${me})\r\n`,me)).toBeUndefined();
@@ -173,11 +131,11 @@ it.runIf(process.platform==='win32')('Windows discovery is this user only, even 
   const seed=`$ProgressPreference='SilentlyContinue'; $d=$env:DRISHYA_TEST_ACL_DIRECTORY; $a=[System.IO.Directory]::GetAccessControl($d); $s=New-Object System.Security.Principal.SecurityIdentifier('${orphan}'); $r=New-Object System.Security.AccessControl.FileSystemAccessRule($s,'Read','Allow'); $a.AddAccessRule($r); [System.IO.Directory]::SetAccessControl($d,$a)`;
   execFileSync(join(process.env.SystemRoot??'C:/Windows','System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(seed,'utf16le').toString('base64')],{windowsHide:true,env:{...process.env,DRISHYA_TEST_ACL_DIRECTORY:dir}});
   expect((await sddl(dir)).includes(orphan)).toBe(true);
-  const done=await discoveryEntry(home,1);
-  expect((await readdir(dir)).length).toBe(1);
+  await privateDirectory(home);
+  expect(await readdir(dir)).toEqual(['.private-v1']);
   const me=/"(S-1-[0-9-]+)"\s*$/.exec(execFileSync(join(process.env.SystemRoot??'C:/Windows','System32','whoami.exe'),['/user','/fo','csv','/nh'],{encoding:'utf8',windowsHide:true}).trim())![1]!;
   expect(privateDacl(await sddl(dir),me)).toBeUndefined();
-  await done();expect(await readdir(dir)).toEqual([]);
+  await privateDirectory(home); // the marker makes a second call free
  }finally{await rm(home,{recursive:true,force:true});}
 });
 

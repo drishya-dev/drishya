@@ -1,4 +1,6 @@
 import type { EmbedCodes } from './embed-auth.ts';
+import { consumeClaim } from './embed-private.ts';
+import { embedFailure, openEmbed } from './embed-launch.ts';
 import {queuedInputChunk} from './queued-inputs.ts';
 import {recordedFileRoots,withFileRootDiskState} from './file-roots.ts';
 import { HistoryLoading } from './history.ts';
@@ -43,7 +45,7 @@ export interface RecordingsTiming {
 }
 
 export interface ServerOptions {
-  /** Set only by the local embed worker; ordinary `serve` has no embed exchange endpoint. */
+  /** Set by `drishya serve` and the embed worker, never by a test server that does not ask: it enables `/v1/embed/session` and `/v1/embed/open`. */
   embedCodes?: EmbedCodes;
   /** In-process benchmark observer only; no endpoint, headers or persistence are added. */
   recordingsTiming?: (sample: RecordingsTiming) => void;
@@ -109,7 +111,7 @@ export interface RunningServer {
    */
   openUrl(): string;
   /** EMBED: open change streams and the last request time, so a detached embed worker can stop when nobody is looking. */
-  activity(): { viewers: number; lastRequestAt: number };
+  activity(): { viewers: number; lastRequestAt: number; /** Open requests still importing: not idle. */ busy: number };
   app: App;
   server: Server;
   close(): Promise<void>;
@@ -263,6 +265,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 
   const inFlight = new Set<Promise<void>>();
   let lastRequestAt = Date.now();
+  let openBusy = 0;
+  let running: RunningServer | undefined;
+  const url_ = () => `http://127.0.0.1:${port}`;
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     lastRequestAt = Date.now();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
@@ -294,6 +299,28 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           throw new HttpError(401, 'invalid or expired launch');
         issueSession(res);
         return json(res, { ok: true, recordingId: body.recordingId });
+      }
+      // EMBED: a launcher on this computer asks this running Drishya for a one-use pane link. It proves it may by quoting a
+      // claim file only this user could create; a browser page has no such file, and any Origin is refused outright.
+      if (url.pathname === '/v1/embed/open' && req.method === 'POST') {
+        if (!opts.embedCodes) throw new HttpError(404, 'embed launch is not enabled');
+        res.setHeader('cache-control', 'no-store');
+        if (origin || url.search || req.headers.authorization || req.headers.cookie) throw new HttpError(400, 'a local launcher request has no Origin, query, credential or cookie');
+        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'a JSON launch body is required');
+        const body = await readJson(req, 4096) as Record<string, unknown> | null;
+        if (!body || Array.isArray(body) || typeof body.claim !== 'string' || !(await consumeClaim(app.store.dataDir, body.claim))) throw new HttpError(401, 'invalid or expired claim');
+        const { claim: _claim, app: wantsApp, ...selector } = body;
+        openBusy++;
+        res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+        // A first import of a large journal takes minutes: say so every few seconds, so the launcher knows it is not a hang.
+        const beat = setInterval(() => { if (!res.destroyed) res.write('{"progress":true}\n'); }, 5000);
+        try {
+          const done = wantsApp === true ? { url: running!.openUrl() } : await openEmbed(app, url_(), opts.embedCodes, selector);
+          if (!res.destroyed) res.write(JSON.stringify({ result: done }) + '\n');
+        } catch (e) {
+          if (!res.destroyed) res.write(JSON.stringify({ error: embedFailure(e) }) + '\n');
+        } finally { clearInterval(beat); openBusy--; res.end(); }
+        return;
       }
       const auth = authed(req);
       if (!auth) throw new HttpError(401, 'not signed in to this Drishya launch — open the link printed by `drishya serve`');
@@ -819,13 +846,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // Enrichment uses the existing passive, sealed ingest path; the server is already listening.
   void app.ingest.rescanLegacyCodex().catch(() => undefined);
   void app.ingest.rescanLegacyClaude().catch(() => undefined);
-  return {
+  running = {
     url,
     token,
     // The token travels in the fragment, which browsers never send to a server or a log.
     launchUrl: `${url}/#token=${token}`,
     openUrl: () => `${url}/#token=${issueLaunchCode()}`,
-    activity: () => ({ viewers: clients.size, lastRequestAt }),
+    activity: () => ({ viewers: clients.size, lastRequestAt, busy: openBusy }),
     app,
     server,
     close: async () => {
@@ -848,6 +875,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       await Promise.allSettled([...inFlight]);
     },
   };
+  return running;
 }
 
 function serveStatic(uiDir: string, pathname: string, res: ServerResponse) {

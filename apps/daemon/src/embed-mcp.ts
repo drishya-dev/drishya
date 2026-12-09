@@ -3,7 +3,9 @@
 import type {Readable, Writable} from 'node:stream';
 import {openBrowser} from './commands.ts';
 import {embedFailure, EmbedError, selection, type EmbedLaunch} from './embed-launch.ts';
-import {embedSupervisor, jsonLines, type EmbedSupervisor} from './embed-runtime.ts';
+import {dataDir} from './app.ts';
+import {embedClient, type EmbedClient} from './embed-instance.ts';
+import {jsonLines} from './embed-runtime.ts';
 
 export const OPEN_VIEW = 'drishya.open_view';
 const tool = {
@@ -25,9 +27,9 @@ const clean = (launched: EmbedLaunch) => {
   return cleaned.href;
 };
 export async function embedMcp(input: Readable = process.stdin, output: Writable = process.stdout,
-  factory: () => EmbedSupervisor = () => embedSupervisor(), open: (url: string) => void = openBrowser): Promise<void> {
+  factory: () => EmbedClient = () => embedClient(dataDir()), open: (url: string) => void = openBrowser): Promise<void> {
   let initialized = false, ready = false, privateHandoff = false, closed = false, queued = 0;
-  let supervisor: EmbedSupervisor | undefined, work = Promise.resolve();
+  let supervisor: EmbedClient | undefined, work = Promise.resolve();
   const send = (value: unknown) => {if (!closed) output.write(JSON.stringify(value) + '\n');};
   const close = () => {
     if (closed) return;

@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildGraph } from '@drishya/indexer';
 import { sanitize } from '@drishya/privacy';
+import { randomBytes } from 'node:crypto';
 import { App, dataDir, VERSION } from './app.ts';
+import { EmbedCodes } from './embed-auth.ts';
 import { acquireServeLock, installShutdownSignals, readServeLock } from './serve-lock.ts';
 import { startServer } from './server.ts';
 import { storageUsage } from './storage.ts';
@@ -37,8 +39,9 @@ Data lives in ${dataDir()} (override with DRISHYA_HOME).`;
 export async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'embed-worker') {
-    if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== '--detached')) throw new Error('embed worker takes only its inherited control channel');
-    return (await import('./embed-runtime.ts')).embedWorker(rest[0] === '--detached');
+    const exitWith = rest[0] === '--exit-with' && /^\d{1,10}$/.test(rest[1] ?? '') ? Number(rest[1]) : undefined;
+    if (rest.length > 2 || (rest.length > 0 && exitWith === undefined)) throw new Error('embed worker takes only --exit-with <pid>');
+    return (await import('./embed-runtime.ts')).embedWorker({ exitWith });
   }
   if (cmd === 'embed-mcp') {
     if (rest.length) throw new Error('embed-mcp takes no arguments');
@@ -88,12 +91,12 @@ export async function main() {
   switch (cmd) {
     case 'serve': {
       const lockDir = dataDir();
-      const other = readServeLock(lockDir);
-      if (other?.alive && other.info.pid !== process.pid) {
-        const port = other.info.port !== undefined ? ` on port ${other.info.port}` : '';
-        console.warn(`drishya: another Drishya (PID ${other.info.pid}${port}) is already using ${lockDir}. Two processes on one data folder contend for its database; stop the other one first.`);
-      }
+      // One Drishya per data folder: a running one (an embed worker, or another serve) is reused, never duplicated.
+      if (await reuseRunning(lockDir, values)) return;
       const lock = acquireServeLock(lockDir);
+      // A starter that raced this one and won owns the record: reuse it, or say so, never run a second writer.
+      if (!lock.owned && (await reuseRunning(lockDir, values, 15_000))) return;
+      if (!lock.owned) throw new Error(`another Drishya holds ${lockDir}; stop it first.`);
       // Opening the store runs its migrations synchronously. A signal listener cannot run until that work returns, so
       // installing one first would make Ctrl+C wait for the whole migration. Before the listeners, Ctrl+C keeps Node's
       // default and ends the process at once; SQLite rolls back the open transaction, and the stale serve.pid is
@@ -113,6 +116,7 @@ export async function main() {
           port: values.port ? Number(values.port) : undefined,
           // For scripted runs (tests, previews). Normal launches get a fresh random token.
           token: launchToken(process.env.DRISHYA_TOKEN),
+          embedCodes: new EmbedCodes(),
           devOrigins: values.dev ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : [],
         });
       } catch (error) {
@@ -130,7 +134,7 @@ export async function main() {
         return;
       }
       const listeningPort = Number(new URL(running.url).port);
-      lock.update({ port: Number.isFinite(listeningPort) ? listeningPort : undefined, phase: 'listening' });
+      lock.update({ port: Number.isFinite(listeningPort) ? listeningPort : undefined, phase: 'listening', kind: 'serve', instanceId: randomBytes(16).toString('hex') });
       // CONTENT-21: looks across the project's journals, so only the real daemon does it, not every test server.
       void running.app.ingest.refreshClaudeLineages().catch(() => undefined);
       console.log(`\n  Drishya ${VERSION} — local agent workspace.\n`);
@@ -236,32 +240,45 @@ export async function main() {
 }
 
 /**
- * EMBED: prints exactly one JSON line. By default the view runs in a detached worker that stops by itself once no pane
- * has looked at it for ten minutes, so an agent's shell call returns at once. `--attach` keeps the worker tied to this
- * process (a host that owns its child), and `--open` hands the one-use link to the system browser instead of stdout.
+ * `drishya serve` while another Drishya already holds this data folder: ask it for a one-use link instead of opening a
+ * second writer on the same database. Returns false when none runs. An embed worker that is reused stops by itself once no
+ * pane has looked at it for ten minutes; a `serve` stays until stopped.
  */
+async function reuseRunning(home: string, values: { port?: string; dev?: boolean; 'no-open'?: boolean }, waitMs = 0): Promise<boolean> {
+  const { findInstance, askInstance } = await import('./embed-instance.ts');
+  const instance = await findInstance(home, waitMs).catch((error: unknown) => {
+    throw new Error(`another Drishya holds ${home} but does not answer (${error instanceof Error ? error.message : 'unknown'}). Stop it, then retry.`);
+  });
+  if (!instance) return false;
+  if (values.dev || (values.port && Number(values.port) !== instance.port))
+    throw new Error(`Drishya is already running for ${home} (pid ${instance.pid}, port ${instance.port}). Stop it first, or run \`drishya serve --port ${instance.port}\` to reuse it.`);
+  const url = String(await askInstance(instance, home, { app: true }));
+  console.log(`\n  Drishya ${VERSION} — already running (pid ${instance.pid}, port ${instance.port}); reusing it.\n`);
+  console.log(`  Open:  ${url}   (single-use, expires in 2 minutes)`);
+  if (instance.kind === 'embed-worker') console.log('  This one was started by an open view and stops by itself ten minutes after the last pane closes.');
+  console.log(`  Data:  ${home}\n`);
+  if (!values['no-open']) openBrowser(url);
+  return true;
+}
+
 /**
  * `drishya open`: the one short command a person types, `!drishya open` inside a harness included. It resolves this folder's
- * newest session across harnesses, starts a worker that outlives the command and idle-exits, and opens the view. It makes no
- * model call: nothing here talks to an agent, only to the session files already on disk.
+ * newest session (or the exact `--session` ID), asks the one running Drishya for a one-use link (starting a detached one
+ * only when none runs) and opens it in the system browser. It makes no model call: nothing here talks to an agent, only to
+ * the session files already on disk.
  */
 async function openCommand(rest: string[]) {
-  const {EmbedError, embedFailure, selection} = await import('./embed-launch.ts');
-  let supervisor: import('./embed-runtime.ts').EmbedSupervisor | undefined;
+  const { EmbedError, embedFailure, selection } = await import('./embed-launch.ts');
   let json = false;
   try {
     let parsed;
-    try {parsed = parseArgs({args: rest, allowPositionals: false, options: {session: {type: 'string'}, harness: {type: 'string'}, print: {type: 'boolean'}, json: {type: 'boolean'}}});}
-    catch {throw new EmbedError('INVALID_SELECTION');}
-    const {values} = parsed; json = !!values.json;
+    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' } } }); }
+    catch { throw new EmbedError('INVALID_SELECTION'); }
+    const { values } = parsed; json = !!values.json;
     const input = selection(values.session !== undefined
-      ? {nativeSessionId: values.session, ...(values.harness ? {harness: values.harness} : {})}
-      : {latest: true, cwd: process.cwd(), ...(values.harness ? {harness: values.harness} : {})});
-    const runtime = await import('./embed-runtime.ts');
-    supervisor = runtime.embedSupervisor(undefined, process.env, {detached: true});
-    const launched = await supervisor.open(input);
-    supervisor.release();
-    void runtime.liveEmbedWorkers(dataDir());
+      ? { nativeSessionId: values.session, ...(values.harness ? { harness: values.harness } : {}) }
+      : { latest: true, cwd: process.cwd(), ...(values.harness ? { harness: values.harness } : {}) });
+    const launched = await (await import('./embed-instance.ts')).embedClient(dataDir()).open(input);
     const id = launched.recordingId.slice(0, 10);
     if (values.print) {
       // The link is single-use and expires in 60 seconds: for opening it by clicking, in an app that shows links in a pane.
@@ -269,49 +286,53 @@ async function openCommand(rest: string[]) {
       return;
     }
     openBrowser(launched.url);
-    process.stdout.write(json ? JSON.stringify({opened: 'system-browser', recordingId: launched.recordingId, port: launched.port}) + '\n' : `Drishya ${id}: opened in your browser.\n`);
+    process.stdout.write(json ? JSON.stringify({ opened: 'system-browser', recordingId: launched.recordingId, port: launched.port }) + '\n' : `Drishya ${id}: opened in your browser.\n`);
   } catch (error) {
-    await supervisor?.close();
-    await (await import('./embed-runtime.ts')).liveEmbedWorkers(dataDir()).catch(() => undefined);
     const failure = embedFailure(error);
-    process.stdout.write(json ? JSON.stringify({error: failure}) + '\n' : `Drishya: ${failure.message}${failure.detail ? ` (${failure.detail})` : ''}\n`);
+    process.stdout.write(json ? JSON.stringify({ error: failure }) + '\n' : `Drishya: ${failure.message}${failure.detail ? ` (${failure.detail})` : ''}\n`);
     process.exitCode = 1;
   }
 }
 
+/**
+ * EMBED: prints exactly one JSON line. The view lives in the one Drishya for this data folder (a detached worker, started
+ * only when none runs, that stops by itself once no pane has looked at it for ten minutes), so an agent's shell call returns
+ * at once. `--attach` ties a worker this call had to start to this process, and `--open` hands the one-use link to the
+ * system browser instead of stdout.
+ */
 async function embedCommand(rest: string[]) {
-  const {EmbedError, embedFailure, selection} = await import('./embed-launch.ts');
-  let supervisor: import('./embed-runtime.ts').EmbedSupervisor | undefined;
+  const { EmbedError, embedFailure, selection } = await import('./embed-launch.ts');
+  let client: import('./embed-instance.ts').EmbedClient | undefined;
   try {
     // Refuse framing before touching storage or starting a worker, including malformed values.
     if (rest.some(arg => arg === '--frame-ancestor' || arg.startsWith('--frame-ancestor='))) throw new EmbedError('IFRAME_UNSUPPORTED');
     let parsed;
     try {
-      parsed = parseArgs({args: rest, allowPositionals: true, options: {latest: {type: 'boolean'}, cwd: {type: 'string'}, session: {type: 'string'}, open: {type: 'boolean'}, attach: {type: 'boolean'}, json: {type: 'boolean'}, harness: {type: 'string'}}});
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: { latest: { type: 'boolean' }, cwd: { type: 'string' }, session: { type: 'string' }, open: { type: 'boolean' }, attach: { type: 'boolean' }, json: { type: 'boolean' }, harness: { type: 'string' } } });
     } catch { throw new EmbedError('INVALID_SELECTION'); }
-    const {values, positionals} = parsed;
+    const { values, positionals } = parsed;
     if (positionals.length > 1 || (values.open && values.attach)) throw new EmbedError('INVALID_SELECTION');
-    const input = selection({...(positionals[0] ? {sessionId: positionals[0]} : {}), ...(values.session !== undefined ? {nativeSessionId: values.session} : {}),
-      ...(values.latest ? {latest: true} : {}), ...(values.cwd !== undefined ? {cwd: values.cwd} : {}), ...(values.harness !== undefined ? {harness: values.harness} : {})});
-    const runtime = await import('./embed-runtime.ts');
-    supervisor = runtime.embedSupervisor(undefined, process.env, {detached: !values.attach});
-    const launched = await supervisor.open(input);
-    void runtime.liveEmbedWorkers(dataDir());
+    const input = selection({ ...(positionals[0] ? { sessionId: positionals[0] } : {}), ...(values.session !== undefined ? { nativeSessionId: values.session } : {}),
+      ...(values.latest ? { latest: true } : {}), ...(values.cwd !== undefined ? { cwd: values.cwd } : {}), ...(values.harness !== undefined ? { harness: values.harness } : {}) });
+    const { embedClient } = await import('./embed-instance.ts');
+    client = embedClient(dataDir(), process.argv[1]!, process.env, { attach: !!values.attach });
+    const launched = await client.open(input);
     const cleaned = new URL(launched.url);
     cleaned.searchParams.delete('recording');
     cleaned.hash = '/r/' + encodeURIComponent(launched.recordingId);
     if (values.open) {
       openBrowser(launched.url);
-      process.stdout.write(JSON.stringify({opened: 'system-browser', url: cleaned.href, port: launched.port, recordingId: launched.recordingId, mode: launched.mode}) + '\n');
+      process.stdout.write(JSON.stringify({ opened: 'system-browser', url: cleaned.href, port: launched.port, recordingId: launched.recordingId, mode: launched.mode }) + '\n');
     } else process.stdout.write(JSON.stringify(launched) + '\n');
-    if (!values.attach) {supervisor.release(); return;}
-    const stop = async () => {await supervisor?.close();};
-    process.once('SIGINT', () => {void stop();}); process.once('SIGTERM', () => {void stop();});
-    process.stdout.once('error', () => {void stop();});
+    if (!values.attach) return;
+    // The worker this call started exits with this process; stay until interrupted so it keeps serving the pane.
+    const hold = setInterval(() => undefined, 60_000);
+    const stop = async () => { clearInterval(hold); await client?.close(); };
+    process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });
+    process.stdout.once('error', () => { void stop(); });
   } catch (error) {
-    await supervisor?.close();
-    await (await import('./embed-runtime.ts')).liveEmbedWorkers(dataDir()).catch(() => undefined); // a worker killed on failure leaves its entry
-    process.stdout.write(JSON.stringify({error: embedFailure(error)}) + '\n');
+    await client?.close();
+    process.stdout.write(JSON.stringify({ error: embedFailure(error) }) + '\n');
     process.exitCode = 1;
   }
 }
