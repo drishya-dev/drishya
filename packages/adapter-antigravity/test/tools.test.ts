@@ -16,6 +16,14 @@ describe('Antigravity tool mapping', () => {
     // No numbered rows: nothing to strip and no claim about line numbers.
     expect(outcomeFor('view_file', { Path: 'a.ts' }, 'plain text')).toEqual({ kind: 'read', path: 'a.ts', content: 'plain text' });
   });
+  it('accepts lowercase query and url arguments as well as the capitalised ones', () => {
+    // Real Antigravity search_web calls record `query`; read_url_content records `Url`.
+    expect(intentFor('search_web', { query: 'lower' })).toEqual({ kind: 'web', query: 'lower' });
+    expect(intentFor('search_web', { Query: 'upper', query: 'lower' })).toMatchObject({ query: 'upper' });
+    expect(intentFor('read_url_content', { url: 'https://a.example/x' })).toEqual({ kind: 'web', url: 'https://a.example/x' });
+    expect(intentFor('read_url_content', { Url: 'https://a.example/y', url: 'https://a.example/x' })).toMatchObject({ url: 'https://a.example/y' });
+    expect(outcomeFor('read_url_content', { url: 'https://a.example/x' }, 'text')).toMatchObject({ kind: 'web', url: 'https://a.example/x' });
+  });
   it('never fabricates exits or file creation', () => {
     expect(recordedExitCode('Command output\nhello')).toBeUndefined();
     expect(recordedExitCode('Exit code: 2')).toBe(2);
