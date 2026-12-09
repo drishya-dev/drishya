@@ -68,7 +68,9 @@ it.each([
   ['Quoted <USER_REQUEST>text</USER_REQUEST>', 'Quoted <USER_REQUEST>text</USER_REQUEST>'],
   ['<USER_REQUEST id="literal">Text</USER_REQUEST>', '<USER_REQUEST id="literal">Text</USER_REQUEST>'],
   ['<user_request>Lowercase tag</user_request>', '<user_request>Lowercase tag</user_request>'],
-  ['<div>Ordinary tag</div>', '<div>Ordinary tag</div>'],
+  // The shape real sessions record: the request, then Antigravity's own blocks.
+  ['<USER_REQUEST>\nReal shaped prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nOpen documents: none\n</ADDITIONAL_METADATA>', 'Real shaped prompt'],
+  ['<USER_REQUEST>\nWith a setting\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nm\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nchanged\n</USER_SETTINGS_CHANGE>', 'With a setting'],
 ])('presents the expected inner or literal Antigravity text for %s', async (input, expected) => {
   writeFileSync(journal, line(row(0, 'USER_INPUT', input, { source: 'USER_EXPLICIT' })));
   const [source] = await ingest.discover('antigravity');
