@@ -26,6 +26,8 @@ export interface SetupAction {
   status: 'installed' | 'unchanged' | 'removed' | 'would-install' | 'would-remove' | 'absent';
   command?: string;
   note?: string;
+  /** What a printed line calls this action when it is not one harness's (the shared git exclude). */
+  label?: string;
   /** Every file this action writes (or would write, or removes). */
   files: string[];
 }
@@ -360,7 +362,7 @@ export function runSetup(
   }
   if (root) {
     const ignored = excludeLocally(root, ['/.claude/settings.local.json', '/.claude/skills/drishya/', '/.codex/hooks.json', '/.agents/skills/drishya/', '/.agent/skills/drishya/'], { remove, dryRun });
-    if (ignored) results.push({ harness: harnesses[0]!, target: ignored, status: remove ? (dryRun ? 'would-remove' : 'removed') : (dryRun ? 'would-install' : 'installed'), files: [ignored], note: 'Keeps these machine-specific files out of commits (local to this clone).' });
+    if (ignored) results.push({ harness: harnesses[0]!, label: 'git exclude', target: ignored, status: remove ? (dryRun ? 'would-remove' : 'removed') : (dryRun ? 'would-install' : 'installed'), files: [ignored], note: 'Keeps these machine-specific files out of commits (local to this clone).' });
   }
   return results;
 }
@@ -395,7 +397,7 @@ export async function setupCommand(rest: string[]): Promise<void> {
   // Every file written, one per line, so nothing is changed silently.
   const verb = values.remove ? (values.print ? 'would remove' : 'removed') : (values.print ? 'would write' : 'wrote');
   for (const a of actions) {
-    console.log(`  ${a.harness.padEnd(12)} ${a.status}`);
+    console.log(`  ${(a.label ?? a.harness).padEnd(12)} ${a.status}`);
     if (a.status !== 'unchanged' && a.status !== 'absent') for (const file of a.files) console.log(`  ${''.padEnd(12)} ${verb}  ${file}`);
     if (a.note && (a.status === 'installed' || a.status === 'would-install')) console.log(`  ${''.padEnd(12)} note: ${a.note}`);
   }

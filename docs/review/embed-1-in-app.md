@@ -18,6 +18,8 @@ Yash reports both builders agree to the direction below, including the 360 px em
 
 ## 2. Start, discovery and safe reuse
 
+> **Superseded, 9 December 2026.** Per-launcher workers and per-worker discovery files are gone. There is one Drishya per data folder, recorded in `serve.pid`; every launcher asks it for a one-use link, proving itself with a single-use claim file in the owner-only `embed-discovery/` folder (no credential, no recording named). A standalone CLI invocation now reuses the running instance. The rules below about no token in discovery, discovery being a hint, loopback-only and never touching 7878/5180 still hold. Current contract: [embed-launcher.md](../guides/embed-launcher.md#processes).
+
 - Start on loopback with an ephemeral port (`port: 0`), never probe, reuse or kill 7878 or 5180 in acceptance. The host owns its child and closes only that child when appropriate; capture remains independent of visible panes.
 - Metadata lives at `<Drishya home>/embed-discovery/<instance-id>.json`: `{ "version": 1, "pid": <pid>, "port": <port>, "instanceId": "<random non-secret id>" }`. Atomic write, user-only directory/file access (POSIX 0700/0600; Windows current-user ACL), remove own entry on orderly shutdown. No token, code, credential, journal body or secret socket name in discovery.
 - Discovery is a hint, never authority. A port/PID match or `/v1/health` response does not authenticate an existing daemon; PIDs/ports can be reused. Never send a token to a discovered listener or terminate it because metadata is stale.

@@ -1,44 +1,55 @@
 # Drishya in your agent workspace
 
-Open the session you are in, live, beside your work.
-
-## Default: Zero-token quick open (No model calls, no rate limits)
-
-These routes open the view locally without a model call or model quota. Startup and importing a large session can take time.
-
-### 1. In-harness shell escape
-`!drishya open` explicitly opens the newest recording in the current checkout. Pass `--session <native-id> --harness <harness>` to open an exact session:
-- **Claude Code** (terminal or desktop app): type `!drishya open`. The `!` runs the command locally and returns when the local launcher finishes.
-- **Codex**: type `!drishya open` where your version has shell escape; otherwise run `drishya open` in an adjacent terminal.
-- **Antigravity** and anything else: run `drishya open` in its terminal.
-
-### 2. Zero-token `/drishya` across harnesses (Type `/drishya` or `$drishya` without calling the model)
-
-One explicit setup command configures hooks and slash/skill entries for **Claude Code** (`~/.claude/settings.json` `UserPromptSubmit` + `skills/drishya`), **Codex** (`~/.codex/hooks.json` `UserPromptSubmit` + `skills/drishya`), and **Antigravity** (`~/.gemini/config/plugins/drishya/` `skills/drishya`), embedding the exact resolved `node` + `cli.mjs` path so fallback execution works even when npm's global bin directory is not on `PATH`:
+Open the session you are in, live, beside your work. Three steps, and no model is involved in opening it.
 
 ```sh
-drishya setup                  # install for all three harnesses
-drishya setup --harness codex  # or target one: claude-code | codex | antigravity
-drishya setup --print          # preview target paths and commands without writing
-drishya setup --remove         # remove only the hooks/skills Drishya added
+npm i -g drishya      # 1. install
+drishya setup         # 2. once: registers /drishya in your harnesses, prints every file it writes
+/drishya              # 3. in Claude Code or Codex. In any terminal: drishya  (or: drishya open)
 ```
 
-- **Claude Code:** `/drishya` appears in `/` autocomplete, runs `drishya hook claude-code`, validates the exact `session_id` and `cwd`, opens the system browser, and blocks the prompt with zero LLM tokens.
-- **Codex:** `$drishya` (Codex uses `$` for skills) or `/drishya` in Codex CLI runs `drishya hook codex` pre-model cleanly after confirming `/hooks` trust once in CLI. In the Codex Desktop app, if a skill pill bypasses `UserPromptSubmit`, the installed `SKILL.md` falls back to the exact `node` + `cli.mjs` open invocation. (On Windows, Codex runs hook commands in PowerShell, so `drishya setup` writes `& '<node>' '<cli.mjs>' hook codex`.)
-- **Antigravity:** installs the `/drishya` skill using the resolved `node` + `cli.mjs` command. Use `drishya open` in Antigravity's terminal for zero-LLM launch (Antigravity's current `PreInvocation` hook runtime panics upstream inside `ScrubInternalFields`, so `drishya setup` omits Antigravity's `hooks.json` entry until upstream supports it cleanly).
-- Drishya never modifies harness configs automatically at install time (`npm install`) or during `serve`, `embed`, `open`, or `embed-mcp`; only an explicit `drishya setup` run edits those registrations.
+- `drishya setup` is the only command that edits a harness's files. It prints each file it writes. `drishya setup --print` shows them without writing, `drishya setup --remove` takes out only what it added, and `drishya setup --project` writes into the current repository's harness folders instead of your home folder (and lists them in `.git/info/exclude`, because they hold this machine's paths).
+- `drishya setup --link` makes the hook put a one-use link in its message instead of starting the system browser, for a host app that opens a clicked link in its own pane. The link is valid for 60 seconds and lands in that app's transcript, so it is opt-in.
+- Opening does not send a prompt, approve a request or grant workspace access. The pane hides the composer and "Enable workspace reading".
 
-For manual Claude Code setups, you can still copy [`drishya-hook.mjs`](drishya-hook.mjs) into `~/.claude/` and point `UserPromptSubmit` at `node /absolute/path/to/drishya-hook.mjs` (timeout `65`). Both `drishya-hook.mjs` and `drishya hook` wait up to 60 seconds for the launcher, fail closed if exact session identity or checkout is unavailable, and invoke the installed global npm Node entry directly on Windows without a checkout-local shim.
+## What opens where
+
+| Harness | Zero model calls | Uses a model turn | Opens in |
+|---|---|---|---|
+| **Claude Code** (CLI and desktop Code tab) | `/drishya` (the `UserPromptSubmit` hook blocks the prompt before the model sees it), `!drishya open`, or `drishya` in a terminal | `/drishya` when the hook is not installed (the skill runs `drishya open`) | The system browser. With `setup --link`, a link in the hook's message. |
+| **Codex** (CLI and app) | `/drishya` or `$drishya` once you trust the hook in `/hooks`, or `drishya` in a terminal | The `drishya` skill, where the app's skill pill bypasses the hook | The system browser. With `setup --link`, a link in the message. |
+| **Antigravity** | `drishya` in its terminal | The `/drishya` skill (Antigravity's `PreInvocation` hook panics upstream, so there is no hook) | The system browser |
+
+### What was run, and what was not
+
+Checked on a Windows PC with real sessions, a scratch Drishya home, and a temporary home for `setup`:
+
+- **Claude Code, `claude -p '/drishya'`:** with the hook, the prompt was blocked with 0 model turns and the session opened in about 3.6 to 4.1 s from the command line, Claude's own start-up included. With only the skill, it took 2 model turns and about 8.8 s.
+- **Codex 0.165, `codex exec '/drishya'`:** the model found and read the project skill and ran `drishya open`; it failed in that test only because `drishya` was not on `PATH` in the scratch. **The Codex hook itself was not run** (a `-c hooks` override would not parse, and a real hook needs the `/hooks` trust step in the CLI).
+- **Claude desktop app:** the view loads in its in-app browser pane, with the composer and "Enable workspace reading" hidden. **Not run:** clicking a link from the hook's message to land in that pane.
+- **Antigravity:** the Antigravity GUI route and the workspace `.agent/skills` location were **not run**.
+- **Speed:** a session that is already imported opens in under a second (0.31 s for a 1.09 GB Codex session). The first open imports it: 43.8 s for that 1.09 GB session, and progress is streamed so a big first import does not time out. Sessions of 64, 223 and 319 MB also opened.
+- A brand-new session has no journal until its first reply is written, so `/drishya` on the very first prompt says so and asks you to try again.
+
+## One Drishya per home
+
+There is one Drishya process per data folder (`<home>/serve.pid`). `drishya`, `open`, `embed`, the hooks and `embed-mcp` all look for it and ask it for a one-use link; they start a detached one only when none runs, and it stops by itself ten minutes after the last view closes. A `drishya serve` you already run is the same process. Discovery holds no credential: the launcher leaves a one-use claim file in a folder only you can read, the running Drishya consumes it, and the link's code is exchanged for the ordinary HttpOnly session cookie. No token is placed in a URL or in a file a page can read.
 
 ---
 
-`drishya open` picks this folder's newest session across Claude Code, Codex, and Antigravity, starts a small background process if needed, opens the view and prints one line. Options: `--session <id>` for one exact session, `--harness claude-code|codex|antigravity` to prefer one agent, `--print` to print a one-time 60-second clickable link.
+`drishya open` picks this folder's newest session across Claude Code, Codex, and Antigravity, opens the view and prints one line. Options: `--session <id>` for one exact session (it goes straight to that session's journal), `--harness claude-code|codex|antigravity` to look in one harness only, `--print` to print the one-time 60-second link.
 
-Requires a Drishya build with embed support and Node 24 or newer. The restoration is still under review.
+Requires Node 24 or newer.
 
-## Which window it opens in
+## In-harness shell escape
 
-`drishya open` requests the **system browser**. A split pane requires a desktop host that implements a private launch handoff.
+`!drishya open` runs locally in Claude Code (terminal or desktop) and returns when the launcher finishes. In Codex, use it where your version has shell escape; otherwise run `drishya open` in an adjacent terminal.
+
+## What `setup` registers
+
+Claude Code (`~/.claude/settings.json` `UserPromptSubmit` and `skills/drishya`), Codex (`~/.codex/hooks.json` and `skills/drishya`) and Antigravity (`~/.gemini/config/plugins/drishya/` skill). The hook command embeds the resolved `node` and `cli.mjs` paths, so it works when npm's global bin folder is not on `PATH`; on Windows Codex runs it in PowerShell, so it is written as `& '<node>' '<cli.mjs>' hook codex`. A `--project` skill names `drishya` on `PATH` instead of absolute paths. Drishya never edits harness files at install time or from `serve`, `embed`, `open` or `embed-mcp`.
+
+For a manual Claude Code setup, copy [`drishya-hook.mjs`](drishya-hook.mjs) into `~/.claude/` and point `UserPromptSubmit` at it (timeout `65`). Both it and `drishya hook` fail closed when the exact session or checkout is unavailable.
 
 ---
 
