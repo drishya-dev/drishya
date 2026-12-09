@@ -1,7 +1,7 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {randomBytes} from 'node:crypto';
-import {mkdir, lstat, readFile, rm, chmod, writeFile, stat} from 'node:fs/promises';
+import {mkdir, lstat, readFile, readdir, rm, chmod, writeFile, stat} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {EmbedError} from './embed-launch.ts';
 
@@ -139,6 +139,7 @@ const CLAIM_MS = 30_000;
  */
 export async function createClaim(home: string): Promise<{nonce: string; release(): Promise<void>}> {
   const directory = await privateDirectory(home);
+  await sweep(directory);
   const nonce = randomBytes(16).toString('hex');
   const path = join(directory, `claim-${nonce}`);
   await writeFile(path, '', {flag: 'wx', mode: 0o600});
@@ -154,4 +155,18 @@ export async function consumeClaim(home: string, nonce: unknown): Promise<boolea
     await rm(path); // a second concurrent consumer's removal fails: only one gets true
     return true;
   } catch {return false;}
+}
+
+/**
+ * Leftovers: a claim whose launcher died before it could remove it, and the per-worker discovery files an earlier version
+ * wrote here (the one instance record, serve.pid, replaced them). Only names this module and that version made are touched.
+ */
+async function sweep(directory: string): Promise<void> {
+  for (const name of await readdir(directory).catch(() => [] as string[])) {
+    const legacy = /^[a-f0-9]{32}\.json(?:\.tmp)?$/.test(name), claim = /^claim-[a-f0-9]{32}$/.test(name);
+    if (!legacy && !claim) continue;
+    const path = join(directory, name);
+    const old = await lstat(path).then(i => Date.now() - i.mtimeMs > (claim ? 2 * CLAIM_MS : 60_000), () => false);
+    if (old) await rm(path, {force: true});
+  }
 }

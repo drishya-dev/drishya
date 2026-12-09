@@ -1,5 +1,5 @@
 import {mkdtemp, readdir, rm} from 'node:fs/promises';
-import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, utimesSync, writeFileSync} from 'node:fs';
 import {createServer, type Server} from 'node:http';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -97,4 +97,18 @@ it('a claim works once, only inside its minute, and only by exact name', async (
   await second.release();
   expect(await consumeClaim(home, second.nonce)).toBe(false);
   expect((await readdir(join(home, 'embed-discovery'))).filter(name => name.startsWith('claim-'))).toEqual([]);
+}, 30_000);
+
+it('a new claim sweeps what earlier launchers and the earlier per-worker discovery files left, and nothing else', async () => {
+  const home = await scratch();
+  const directory = join(home, 'embed-discovery');
+  mkdirSync(directory, {recursive: true});
+  const old = new Date(Date.now() - 10 * 60_000);
+  const make = (name: string, aged: boolean) => {writeFileSync(join(directory, name), '{}'); if (aged) utimesSync(join(directory, name), old, old);};
+  const legacy = 'a'.repeat(32) + '.json', staleClaim = 'claim-' + 'b'.repeat(32), freshClaim = 'claim-' + 'c'.repeat(32), freshLegacy = 'd'.repeat(32) + '.json.tmp';
+  make(legacy, true); make(staleClaim, true); make(freshClaim, false); make(freshLegacy, false); make('notes.txt', true);
+  const claim = await createClaim(home);
+  const left = (await readdir(directory)).filter(name => name !== '.private-v1' && name !== `claim-${claim.nonce}`).sort();
+  expect(left).toEqual([freshClaim, freshLegacy, 'notes.txt'].sort()); // old ones go; a fresh one may be mid-write; other files are never touched
+  await claim.release();
 }, 30_000);
