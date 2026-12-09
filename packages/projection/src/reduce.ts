@@ -39,7 +39,7 @@ import type { ToolIntent, ToolOutcome } from '@drishya/capture-core';
 import { literalPatch, literalPlan, literalPlanConfirmed, parseMcpName, touchesProtectedFile } from '@drishya/capture-core';
 import { applyEdits, applyHunks, diffTexts, hunksFromStrings, parseApplyPatch, parseUnifiedHunks, resolveHunkLines } from './patch.ts';
 import { inWorkspace, relativize, toPosix, trimTrailingSlashes } from './paths.ts';
-import { classifyShell, parseHitLines, plausibleHitPath, SHELL_RULE } from './shell.ts';
+import { classifyShell, parseHitLines, plausibleHitPath, SHELL_RULE, stripPrintedLineNumbers } from './shell.ts';
 import { parseTestOutput } from './tests.ts';
 import { TurnAccumulator } from './turns.ts';
 import { UsageAccumulator } from './usage.ts';
@@ -1357,6 +1357,16 @@ function completeOp(st: OpState, o: Observation, p: Rec, c: Ctx) {
       } else if (op.classification.kind === 'derived') {
         content = resultText; // output of cat/sed: the file bytes, as the command printed them
         blobRef = p.text;
+        // `nl -ba` / `cat -n` print their own number column; keep the file's text, draw one gutter. The raw
+        // output stays in the result observation this artifact is derived from.
+        const cmd = st.intent.kind === 'shell' ? classifyShell(st.intent.command) : undefined;
+        const numbered = cmd?.kind === 'read' && cmd.numbered && content !== undefined && !p.isError && !omitted(content) ? stripPrintedLineNumbers(content) : undefined;
+        if (numbered) {
+          content = numbered.content;
+          blobRef = undefined;
+          d.startLine = numbered.start;
+          harnessLineNumbers = true;
+        }
       }
       if (content !== undefined && !p.isError) {
         const lines = content.replace(/\n$/, '').split('\n');

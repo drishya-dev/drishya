@@ -10,6 +10,12 @@ describe('Antigravity tool mapping', () => {
     expect(intentFor('read_file', a)).toEqual({ kind: 'read', path: 'a.ts', offset: 2, limit: 2 });
     expect(outcomeFor('read_file', a, 'Showing lines 2-3 of 8\n2: hello\n3: world')).toMatchObject({ kind: 'read', startLine: 2, numLines: 2, totalLines: 8, harnessLineNumbers: true });
   });
+  it("strips the harness number prefix once and keeps the file's own text", () => {
+    const out = outcomeFor('view_file', { Path: 'a.ts' }, 'Showing lines 2-4 of 8\n2: hello\n3:   indented\n4: 7: looks numbered');
+    expect(out).toMatchObject({ kind: 'read', content: 'hello\n  indented\n7: looks numbered', startLine: 2, numLines: 3, totalLines: 8, harnessLineNumbers: true });
+    // No numbered rows: nothing to strip and no claim about line numbers.
+    expect(outcomeFor('view_file', { Path: 'a.ts' }, 'plain text')).toEqual({ kind: 'read', path: 'a.ts', content: 'plain text' });
+  });
   it('never fabricates exits or file creation', () => {
     expect(recordedExitCode('Command output\nhello')).toBeUndefined();
     expect(recordedExitCode('Exit code: 2')).toBe(2);
