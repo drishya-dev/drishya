@@ -237,3 +237,35 @@ test('Settings lists the remembered panes and revokes one', async ({ page }) => 
   await expect(list).toHaveCount(0); // nothing left to manage: the section is gone
   expect(grants.count()).toBe(0);
 });
+
+test('a pane opened at the bare address shows the newest session, or a calm line when there is none, never an error', async ({ page, browser }) => {
+  // A signed-in pane (it redeemed a link once), then the same tab at /?embed=1 with no session in the address.
+  await openPane(page, claude, 600);
+  const newest = app.store.listRecordings().reduce((a, b) => (Date.parse(b.lastSourceTime ?? b.updatedAt) > Date.parse(a.lastSourceTime ?? a.updatedAt) ? b : a));
+  await page.goto(`${server.url}/?embed=1&motion=0`);
+  await expect(page).toHaveURL(`${server.url}/?embed=1#/r/${newest.id}`);
+  await expect(page.getByRole('region', { name: 'Session work' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'This session is not here' })).toHaveCount(0);
+  // A session that is named and not here is still said to be missing.
+  await page.goto(`${server.url}/?embed=1&motion=0#/r/rec_00000000deadbeef`);
+  await expect(page.getByRole('heading', { name: 'This session is not here' })).toBeVisible();
+
+  // A Drishya with no sessions at all: one calm line, with the way to get one.
+  const emptyDir = mkdtempSync(join(tmpdir(), 'drishya-embed-empty-'));
+  const emptyApp = new App(join(emptyDir, 'store'));
+  const emptyCodes = new EmbedCodes();
+  const empty = await startServer({ app: emptyApp, port: 0, embedCodes: emptyCodes });
+  const context = await browser.newContext({ viewport: { width: 600, height: 800 } });
+  try {
+    const p = await context.newPage();
+    // Sign in the way a remembered pane would: a session cookie from a real exchange needs a recording, so use the server token.
+    await p.goto(`${empty.url}/?embed=1&motion=0#token=${empty.token}`);
+    await expect(p.getByRole('heading', { name: 'No sessions yet' })).toBeVisible();
+    await expect(p.getByText('/drishya').first()).toBeVisible();
+    await expect(p.getByRole('heading', { name: 'This session is not here' })).toHaveCount(0);
+  } finally {
+    await context.close(); await empty.close(); await emptyApp.close();
+    if (!resolve(emptyDir).startsWith(resolve(tmpdir()) + sep)) throw new Error('Unsafe temporary path');
+    rmSync(emptyDir, { recursive: true, force: true });
+  }
+});

@@ -13,7 +13,7 @@ import { WorkspaceNavigation } from './components/WorkspaceNavigation.tsx';
 import { restoreWorkingLocations, useWorkingRecovery } from './lib/working-recovery.ts';
 import { workspaceMemory } from './lib/workspace-memory.ts';
 import { installFocusModality } from './lib/focus-modality.ts';
-import { embeddedRecording, isEmbedded } from './lib/embed.ts';
+import { embeddedRecording, isEmbedded, newestRecording } from './lib/embed.ts';
 
 const DEMO_URL = `${import.meta.env.BASE_URL}demo/bundle.json`;
 
@@ -59,9 +59,13 @@ export function App() {
         if (auth === 'ok' && isEmbedded()) {
           // EMBED: one session, no Home or session library. A missing session says so instead of falling back.
           // A session a launcher asked to show while no pane was connected (a saved tab coming back) wins over the address.
-          const id = (await daemon.embedFocus?.().catch(() => null)) ?? embeddedRecording();
+          const asked = (await daemon.embedFocus?.().catch(() => null)) ?? embeddedRecording();
           const recordings = await daemon.recordings();
-          if (!id || !recordings.some(r => r.id === id)) return useApp.setState({ screen: 'embed-missing' });
+          // Nothing asked for (a saved tab at the bare address): the newest session, or a calm line when there is none. Only a
+          // session that was named and is not here is reported as missing.
+          const id = asked ?? newestRecording(recordings)?.id;
+          if (!id) return useApp.setState({ screen: 'embed-empty' });
+          if (!recordings.some(r => r.id === id)) return useApp.setState({ screen: 'embed-missing' });
           useApp.setState({ source: daemon, config: await daemon.config(), screen: 'loading', recordings });
           history.replaceState(null, '', `${location.pathname}?embed=1#/r/${encodeURIComponent(id)}`);
           await useApp.getState().openRecording(id, p.at === undefined ? undefined : { at: p.at });
@@ -124,6 +128,14 @@ export function App() {
           <h2>This link has been used</h2>
             <p className="muted">A Drishya pane link opens once and expires after a minute. Type <code>/drishya</code> in your agent for a fresh one, or run <code>drishya setup --pane-link</code>.</p>
           <button className="btn" onClick={() => location.reload()}>Retry</button>
+        </div>
+      );
+    if (screen === 'embed-empty')
+      return (
+        <div className="center notice">
+          <h2>No sessions yet</h2>
+          <p className="muted">Drishya shows the session your agent is working on. Type <code>/drishya</code> in your agent once it has replied, and this pane will show it.</p>
+          <button className="btn" onClick={() => location.reload()}>Check again</button>
         </div>
       );
     if (screen === 'embed-missing')

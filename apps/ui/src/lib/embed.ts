@@ -42,3 +42,12 @@ export function embeddedRecording(): string | undefined {
   const id = /^#\/r\/([^/?]+)/.exec(location.hash)?.[1];
   return id && RECORDING.test(decodeURIComponent(id)) ? decodeURIComponent(id) : undefined;
 }
+
+/**
+ * What an embed pane opened with no session in its address shows: the newest session (by when the agent last wrote to it),
+ * which is the newest session of the most recent checkout. Undefined when there are none.
+ */
+export function newestRecording<T extends { id: string; lastSourceTime?: string; updatedAt: string }>(recordings: readonly T[]): T | undefined {
+  const when = (r: T) => Date.parse(r.lastSourceTime ?? r.updatedAt) || 0;
+  return recordings.reduce<T | undefined>((best, r) => !best || when(r) > when(best) ? r : best, undefined);
+}
