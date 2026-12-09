@@ -1,7 +1,7 @@
 // Explicit opt-in CLI setup (`drishya setup`): installs or removes zero-LLM prompt hooks for Claude Code, Codex, and Antigravity.
 // Never invoked by serve, embed, open, embed-mcp, observers, controllers, or npm lifecycle scripts; never touches session journals or credentials.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -402,25 +402,51 @@ export function inNpxCache(path: string): boolean {
 }
 
 export interface InstallResult { cliPath?: string; error?: string }
-export type RunNpm = (args: string[]) => { status: number | null; stdout?: string; error?: string };
+export type RunNpm = (args: string[]) => Promise<{ status: number | null; stdout?: string; error?: string }>;
 
-const runNpm: RunNpm = (args) => {
-  const r = spawnSync('npm', args, { encoding: 'utf8', timeout: 5 * 60_000, windowsHide: true, shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-  return { status: r.status, stdout: r.stdout, ...(r.error ? { error: r.error.message } : {}) };
-};
+/**
+ * npm's own script, run by this node: no shell, and no `npm.cmd` shim (which Node refuses to start without one). Found from
+ * the variable npm and npx set for what they run, else beside this node.
+ */
+function npmEntry(): string | undefined {
+  const fromNpm = process.env.npm_execpath;
+  const beside = [
+    join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    join(dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ];
+  const candidates = [
+    ...(fromNpm ? [/npm-cli\.c?js$/.test(fromNpm) ? fromNpm : join(dirname(fromNpm), 'npm-cli.js')] : []),
+    ...beside,
+  ];
+  return candidates.find((path) => existsSync(path));
+}
+
+const runNpm: RunNpm = (args) => new Promise((resolveRun) => {
+  const entry = npmEntry();
+  if (!entry) return resolveRun({ status: null, error: 'npm was not found next to this node' });
+  let stdout = '';
+  let settled = false;
+  const child = spawn(process.execPath, [entry, ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const done = (result: { status: number | null; error?: string }) => { if (settled) return; settled = true; clearTimeout(timer); resolveRun({ ...result, stdout }); };
+  const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } done({ status: null, error: 'timed out' }); }, 5 * 60_000);
+  child.stdout!.setEncoding('utf8');
+  child.stdout!.on('data', (chunk: string) => { if (stdout.length < 16_384) stdout += chunk; });
+  child.on('error', (error) => done({ status: null, error: error.message }));
+  child.on('close', (code) => done({ status: code }));
+});
 
 /** `npm install -g drishya@<this version>`, then the installed copy's CLI path. Nothing is written to any harness here. */
-export function installGlobally(version: string, run: RunNpm = runNpm): InstallResult {
-  const install = run(['install', '-g', `drishya@${version}`]);
+export async function installGlobally(version: string, run: RunNpm = runNpm): Promise<InstallResult> {
+  const install = await run(['install', '-g', `drishya@${version}`]);
   if (install.error || install.status !== 0) return { error: `npm install -g drishya@${version} failed${install.error ? ` (${install.error})` : ''}. Install it yourself, then run drishya setup.` };
-  const root = run(['root', '-g']);
+  const root = await run(['root', '-g']);
   const base = root.status === 0 ? (root.stdout ?? '').trim().split(/\r?\n/).pop() : '';
   if (!base) return { error: 'npm did not say where it installed Drishya. Run drishya setup from the installed copy.' };
   const cliPath = join(base, 'drishya', 'apps', 'daemon', 'src', 'cli.mjs');
   return existsSync(cliPath) ? { cliPath } : { error: `Drishya was installed but ${cliPath} is missing. Run drishya setup from the installed copy.` };
 }
 
-export async function setupCommand(rest: string[], install: (version: string) => InstallResult = installGlobally): Promise<void> {
+export async function setupCommand(rest: string[], install: (version: string) => Promise<InstallResult> | InstallResult = installGlobally): Promise<void> {
   const { values } = parseArgs({
     args: rest,
     allowPositionals: false,
@@ -449,7 +475,7 @@ export async function setupCommand(rest: string[], install: (version: string) =>
   const fromCache = inNpxCache(envDefaults().cliPath);
   if (!values.remove && !values.print && (values.install || fromCache)) {
     console.log(`  installing  npm install -g drishya@${VERSION}`);
-    const result = install(VERSION);
+    const result = await install(VERSION);
     if (result.error || !result.cliPath) {
       console.log(`  ${result.error ?? 'Drishya could not be installed.'}`);
       process.exitCode = 1;

@@ -1,35 +1,72 @@
 # Drishya in your agent workspace
 
-Open the session you are in, live, beside your work. Three steps, and no model is involved in opening it.
+Open the session you are in, live, in your app's own pane. Three steps, and no model is needed to open it from a terminal.
 
 ```sh
-npm i -g drishya      # 1. install
-drishya setup         # 2. once: registers /drishya in your harnesses, prints every file it writes
+npx drishya setup     # 1+2. installs Drishya globally if needed, then registers /drishya (prints every file it writes)
 /drishya              # 3. in Claude Code or Codex. In any terminal: drishya  (or: drishya open)
 ```
 
-- `drishya setup` is the only command that edits a harness's files. It prints each file it writes. `drishya setup --print` shows them without writing, `drishya setup --remove` takes out only what it added, and `drishya setup --project` writes into the current repository's harness folders instead of your home folder (and lists them in `.git/info/exclude`, because they hold this machine's paths).
-- `drishya setup --link` makes the hook put a one-use link in its message instead of starting the system browser, for a host app that opens a clicked link in its own pane. The link is valid for 60 seconds and lands in that app's transcript, so it is opt-in.
+Already installed? `drishya setup` alone is the second step. `drishya setup --install` installs first.
+
+- `drishya setup` is the only command that edits a harness's files. It prints each file it writes. `--print` shows them without writing, `--remove` takes out only what it added, and `--project` writes into the current repository's harness folders instead of your home folder (and lists them in `.git/info/exclude`, because they hold this machine's paths).
+- Inside an app that has its own pane, **nothing starts a separate browser window**. The link goes to the app's pane. A terminal has no pane, so `drishya` there opens your normal browser.
+- `drishya setup --link` makes the hook put a one-use link in its message instead of stepping aside, for an app where you would rather click it. The link is valid for 60 seconds and lands in that app's transcript, so it is opt-in.
 - Opening does not send a prompt, approve a request or grant workspace access. The pane hides the composer and "Enable workspace reading".
 
 ## What opens where
 
-| Harness | Zero model calls | Uses a model turn | Opens in |
+| Host | `/drishya` does | Model turn | Opens in |
 |---|---|---|---|
-| **Claude Code** (CLI and desktop Code tab) | `/drishya` (the `UserPromptSubmit` hook blocks the prompt before the model sees it), `!drishya open`, or `drishya` in a terminal | `/drishya` when the hook is not installed (the skill runs `drishya open`) | The system browser. With `setup --link`, a link in the hook's message. |
-| **Codex** (CLI and app) | `/drishya` or `$drishya` once you trust the hook in `/hooks`, or `drishya` in a terminal | The `drishya` skill, where the app's skill pill bypasses the hook | The system browser. With `setup --link`, a link in the message. |
-| **Antigravity** | `drishya` in its terminal | The `/drishya` skill (Antigravity's `PreInvocation` hook panics upstream, so there is no hook) | The system browser |
+| **Claude desktop app** (Code tab) | The hook steps aside; the `drishya` skill runs `drishya open --json`, which prints the link, and the agent opens it with the app's built-in Browser tool | Yes: one skill turn, two tool calls | The app's Browser pane |
+| **Claude Code CLI** | The hook blocks the prompt and opens the system browser | None | The system browser (a terminal has no pane) |
+| **Codex app** | Treated as a pane host (see below): the hook steps aside and the skill hands the link to the app's Browser | Yes, as above | The app's Browser (not run) |
+| **Codex CLI** | The hook opens the system browser | None | The system browser |
+| **Antigravity** | The `/drishya` skill runs `drishya open`; there is no hook | Yes | The system browser: the IDE has no embedded browser |
+| Any terminal | `drishya` or `drishya open` | None | The system browser |
+
+When the session cannot be named (a brand-new session has no journal until its first reply), the skill uses `--home-if-missing`: the link opens Drishya's home page in the same pane and you pick the session there. `drishya open --home` does the same on demand, and `--system-browser` forces a window.
+
+### How Drishya knows which host it is in
+
+`drishya open` and the hook read the environment the host gives them (`apps/daemon/src/embed-host.ts`):
+
+- **Claude desktop app:** `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, together with `CLAUDE_CODE_DESKTOP_APP_VERSION`. Observed in a desktop Code-tab session. `claude -p` sets `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and no desktop version, observed in a hook.
+- **Codex:** every run sets `CODEX_THREAD_ID`; the npm-installed CLI also sets `CODEX_MANAGED_BY_NPM`. Observed with `codex exec`. **No variable was observed that marks the Codex app**, so a Codex run without the npm marker is treated as the app. That is the safe side: it prints a link and starts nothing. A non-npm Codex CLI would get a link to click instead of a window.
+- `DRISHYA_HOST=pane` or `terminal` overrides the guess, for a host not listed here.
+
+## How each host can show a URL in its own pane (research, 9 December 2026)
+
+What the vendors' own pages say, and what was run. Where a page does not say, that is stated, not assumed.
+
+**Claude desktop app, Code tab** ([Desktop docs](https://code.claude.com/docs/en/desktop), "Preview your app" and "Browse external sites")
+- It has a Browser pane. Clicking an HTML, PDF or video path in the chat opens it there, and clicking an external link in the chat shows a first-time choice between the Browser pane and the default browser; Ctrl-click opens the default browser.
+- The agent drives the pane with the app's browser tools. The page names no tool; this session's tool list shows `preview_start` and `navigate` among them. **Verified here:** a link printed by `drishya open --home --json` and handed to `navigate` loads in the pane, the one-use token is spent and the address bar is clean.
+- The Browser tools are absent in SSH sessions (same page). Not stated: whether a link in a hook's message opens in the pane or the default browser. **Not run**, which is why the hook steps aside by default and `--link` is opt-in.
+- Hooks run the same way in the desktop app ([Hooks](https://code.claude.com/docs/en/hooks)). That page does not give an environment variable that separates the app from the CLI; `CLAUDE_CODE_ENTRYPOINT` was observed (above).
+- Plugins: a plugin is a folder with `.claude-plugin/plugin.json` and `skills/`, `hooks/hooks.json`, `.mcp.json`; a marketplace is `.claude-plugin/marketplace.json`; users run `claude plugin marketplace add <owner>/<repo>` then `claude plugin install <plugin>@<marketplace>` ([Plugins](https://code.claude.com/docs/en/plugins), [Marketplaces](https://code.claude.com/docs/en/plugin-marketplaces)). Not stated: a supported way for a plugin to install a global CLI. **Not built**: a plugin would bundle the skill but still need the `drishya` package, so `npx drishya setup` stays the install step.
+
+**Codex app** ([Browser](https://learn.chatgpt.com/docs/browser?surface=app), [Hooks](https://learn.chatgpt.com/codex/hooks.md), [Plugins](https://learn.chatgpt.com/codex/plugins.md), [Skills](https://learn.chatgpt.com/codex/build-skills.md))
+- The desktop app has an in-app Browser: a user opens a URL from its toolbar or from the chat, and can ask Codex to use it or write `@Browser`. The Browser is not available in the Codex CLI, and the IDE extension page mentions no browser. Not stated: whether a link in a thread or in shell output is clickable into it, and the name of the tool the agent calls. **Not run.**
+- Hooks: `UserPromptSubmit` exists; `hooks.json` locations include `$CODEX_HOME/hooks.json` and a trusted project's `.codex/hooks.json`; hooks must be trusted (`/hooks` in the CLI), and the app has a "Review hooks" entry. Not stated: that a `UserPromptSubmit` hook can block a prompt with its own message (only `continue: false` and `systemMessage` are documented).
+- Skills load from `.agents/skills` (repo) and `$HOME/.agents/skills`; `$skill` in the CLI and IDE, `@` in the app. `setup` still writes `~/.codex/skills/drishya`; the docs' user folder is `$HOME/.agents/skills` and **that location was not tried**.
+- Plugins bundle skills, MCP servers and hooks and install from the app's Plugins tab or `/plugins` in the CLI. "The IDE extension doesn't support plugins." Not stated: install scripts, `codex://` links. **Not built.**
+
+**Antigravity** ([Browser](https://antigravity.google/docs/ide/browser), [Hooks](https://antigravity.google/docs/hooks), [Plugins](https://antigravity.google/docs/plugins), [Skills](https://antigravity.google/docs/skills))
+- "Antigravity IDE doesn't include a built-in browser": `/browser` drives the user's local Chrome through the DevTools MCP server. A built-in side-panel browser exists only in the separate Antigravity App (v2.30+). Not stated: that a chat link opens in an IDE pane; no URL-opening tool is named. So Drishya treats Antigravity as a terminal host and opens the system browser. **Not run in the GUI.**
+- `PreInvocation` can block a prompt before the model, but it panics upstream (already recorded), so there is no hook. Skills load from `.agents/skills` (workspace, legacy `.agent/skills` still works) and `~/.gemini/config/skills`; plugins from `.agents/plugins/` and `~/.gemini/config/plugins/`, installed with `agy plugin install <git url or path>`. **Not built.**
 
 ### What was run, and what was not
 
 Checked on a Windows PC with real sessions, a scratch Drishya home, and a temporary home for `setup`:
 
-- **Claude Code, `claude -p '/drishya'`:** with the hook, the prompt was blocked with 0 model turns and the session opened in about 3.6 to 4.1 s from the command line, Claude's own start-up included. With only the skill, it took 2 model turns and about 8.8 s.
-- **Codex 0.165, `codex exec '/drishya'`:** the model found and read the project skill and ran `drishya open`; it failed in that test only because `drishya` was not on `PATH` in the scratch. **The Codex hook itself was not run** (a `-c hooks` override would not parse, and a real hook needs the `/hooks` trust step in the CLI).
-- **Claude desktop app:** the view loads in its in-app browser pane, with the composer and "Enable workspace reading" hidden. **Not run:** clicking a link from the hook's message to land in that pane.
-- **Antigravity:** the Antigravity GUI route and the workspace `.agent/skills` location were **not run**.
-- **Speed:** a session that is already imported opens in under a second (0.31 s for a 1.09 GB Codex session). The first open imports it: 43.8 s for that 1.09 GB session, and progress is streamed so a big first import does not time out. Sessions of 64, 223 and 319 MB also opened.
-- A brand-new session has no journal until its first reply is written, so `/drishya` on the very first prompt says so and asks you to try again.
+- **Claude desktop app:** the pane flow was walked by hand in a desktop Code-tab session, the skill's own steps: `drishya open --home --json` (prints `pane:true` and the link, starts no window), then `navigate` in the Browser pane. The home page rendered. The skill as a Claude-run slash command inside the desktop app was **not run end to end**.
+- **Claude Code, `claude -p '/drishya'`:** with the hook, the prompt was blocked with 0 model turns and the session opened in about 3.6 to 4.1 s, Claude's start-up included. With only the skill, 2 model turns and about 8.8 s (before the pane-aware skill, so the new skill's wording is untested in a model run).
+- **Codex 0.165, `codex exec`:** the model found and read the project skill and ran `drishya open`; it failed only because `drishya` was not on `PATH` in the scratch. **The Codex hook and the Codex app were not run.**
+- **Antigravity:** nothing was run in the GUI.
+- **Install:** `npm install -g drishya@<version>` is run through an injectable runner in the unit tests; **it was not run against the npm registry** (the package may not be published yet).
+- **Speed:** a session that is already imported opens in under a second (0.31 s for a 1.09 GB Codex session). The first open imports it: 43.8 s for that session, with streamed progress so it does not time out. 64, 223 and 319 MB sessions also opened.
+- A brand-new session has no journal until its first reply, so `/drishya` on the very first prompt opens the home page (skill) or says so (hook).
 
 ## One Drishya per home
 
@@ -135,9 +172,13 @@ The pane opens on Conversation, the narrowest complete way to read a session, an
 ## Commands
 
 ```sh
-drishya setup [--harness all|claude-code|codex|antigravity] [--remove] [--print]
-drishya open [--session <id>] [--harness H] [--print] [--json]   # no agent, no model call
-drishya hook <claude-code|codex|antigravity>                      # zero-LLM prompt hook handler (stdin/stdout)
+drishya setup [--harness all|claude-code|codex|antigravity] [--install] [--project] [--link] [--remove] [--print]
+drishya open [--session <id>] [--harness H] [--print] [--json]   # no agent, no model call; in an app with a pane it prints the link instead of opening a window
+  --home              the home page, to pick a session there
+  --home-if-missing   the home page when the session cannot be found
+  --system-browser    open a window even inside an app with a pane
+drishya                                                            # the same as: drishya open
+drishya hook <claude-code|codex|antigravity> [--link]                    # zero-LLM prompt hook handler (stdin/stdout)
 drishya embed --session <harness-session-id> [--cwd DIR]          # this exact session
 drishya embed --latest --cwd DIR                                   # newest session in this checkout
 drishya embed <rec_…>                                              # an imported Drishya recording

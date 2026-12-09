@@ -22,6 +22,7 @@ describe('every place a program is started', () => {
       'apps/daemon/src/controller.ts', //          the native harness the person chose to continue, behind consent
       'apps/daemon/src/embed-instance.ts', //      EMBED: this same CLI as a detached worker, only when no Drishya runs for the data folder
       'apps/daemon/src/embed-private.ts', //       EMBED: System32 whoami/icacls plus fixed encoded PowerShell calling .NET for the private claim folder's ACL
+      'apps/daemon/src/embed-setup.ts', //         `npm install -g drishya@<this version>` (npm's own script run by this node, no shell), only on `drishya setup` from npx or `--install`
       'apps/daemon/src/git-history.ts', //         `git patch-id` on a diff Git itself produced (stdin)
       'apps/daemon/src/git-review.ts', //          the read-only Git reader
       'apps/daemon/src/github-links.ts', //        the person's own `gh`, only after opt-in

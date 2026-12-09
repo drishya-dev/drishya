@@ -21,7 +21,7 @@ const HELP = `drishya ${VERSION} — see what your coding agents did.
 
   drishya serve [--port 7878] [--no-open] [--dev]   start the local app
   drishya setup [--harness H] [--install] [--project] [--link] [--remove] [--print]   install/remove zero-LLM /drishya hooks (claude-code, codex, antigravity)
-  drishya [open] [--session ID] [--harness H] [--print]   open this folder's newest session in your browser: no agent, no model call
+  drishya [open] [--session ID] [--harness H] [--print] [--home]   open this folder's newest session (your browser, or the app's own pane when run inside one): no agent, no model call
   drishya embed [--json] --latest --cwd DIR [--open]          open this checkout's newest session in a side pane (prints a one-use link)
   drishya embed --session ID | <recording>           the same for one harness session ID or Drishya recording
   drishya embed-mcp                                  stdio MCP server with the drishya.open_view tool, for agents

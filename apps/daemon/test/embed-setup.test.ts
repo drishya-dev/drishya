@@ -174,13 +174,13 @@ it('one step from nothing: a copy running from npx is installed globally first, 
     mkdirSync(join(root, 'global', 'drishya', 'apps', 'daemon', 'src'), { recursive: true });
     writeFileSync(cli, '// cli');
     const calls: string[][] = [];
-    const ok = (args: string[]) => { calls.push(args); return args[0] === 'root' ? { status: 0, stdout: `${join(root, 'global')}\n` } : { status: 0 }; };
-    expect(installGlobally('1.2.3', ok)).toEqual({ cliPath: cli });
+    const ok = async (args: string[]) => { calls.push(args); return args[0] === 'root' ? { status: 0, stdout: `${join(root, 'global')}\n` } : { status: 0 }; };
+    expect(await installGlobally('1.2.3', ok)).toEqual({ cliPath: cli });
     expect(calls).toEqual([['install', '-g', 'drishya@1.2.3'], ['root', '-g']]);
     // A failed install writes nothing and says so; nothing is registered for a copy that is not there.
-    expect(installGlobally('1.2.3', () => ({ status: 1 })).error).toMatch(/npm install -g drishya@1\.2\.3 failed/);
-    expect(installGlobally('1.2.3', (args) => args[0] === 'root' ? { status: 0, stdout: `${join(root, 'nowhere')}\n` } : { status: 0 }).error).toMatch(/missing/);
-    expect(installGlobally('1.2.3', () => ({ status: null, error: 'ENOENT' })).error).toMatch(/ENOENT/);
+    expect((await installGlobally('1.2.3', async () => ({ status: 1 }))).error).toMatch(/npm install -g drishya@1\.2\.3 failed/);
+    expect((await installGlobally('1.2.3', async (args) => args[0] === 'root' ? { status: 0, stdout: `${join(root, 'nowhere')}\n` } : { status: 0 })).error).toMatch(/missing/);
+    expect((await installGlobally('1.2.3', async () => ({ status: null, error: 'ENOENT' }))).error).toMatch(/ENOENT/);
 
     // `setup --install` installs, then registers for the installed copy, into a temporary home.
     const home = join(root, 'home');
