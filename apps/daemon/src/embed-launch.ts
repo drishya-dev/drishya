@@ -1,7 +1,9 @@
-import {realpath} from 'node:fs/promises';
-import {basename, isAbsolute} from 'node:path';
+import {readdir, realpath, stat} from 'node:fs/promises';
+import {basename, isAbsolute, join} from 'node:path';
 import {recordingIdFor} from '@drishya/capture-core';
 import type {DiscoveredSource} from '@drishya/contracts';
+import {claudeHome} from '../../../packages/adapter-claude/src/index.ts';
+import {codexHome} from '../../../packages/adapter-codex/src/index.ts';
 import type {App} from './app.ts';
 import type {EmbedCodes} from './embed-auth.ts';
 
@@ -67,17 +69,56 @@ export function pickNative<T extends Pick<DiscoveredSource, 'sessionId' | 'path'
   if (pool.length > 1 && pool[0]!.modifiedAt === pool[1]!.modifiedAt && pool[0]!.bytes !== pool[1]!.bytes) throw new EmbedError('SESSION_AMBIGUOUS');
   return pool[0];
 }
+type Journal = Pick<DiscoveredSource, 'adapterId' | 'harness' | 'path' | 'modifiedAt'> & {bytes: number; cwd?: string; sessionId?: string; /** Found by file name: its checkout is checked after the import, from the recording. */ direct?: true};
+const entries = (path: string) => readdir(path, {withFileTypes: true}).catch(() => []);
+/**
+ * The journal a harness session ID names, found from file names alone, with no journal opened: Claude keeps
+ * `projects/<folder>/<id>.jsonl`, Codex `sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`. It reads directory listings and stats
+ * the matches, which is milliseconds where full discovery parses the head and tail of every journal on the machine.
+ */
+export async function locateNativeJournals(harness: 'claude-code' | 'codex' | undefined, id: string): Promise<Journal[]> {
+  const found: Journal[] = [];
+  const add = async (adapterId: 'claude-code' | 'codex', path: string) => {
+    const info = await stat(path).catch(() => undefined);
+    if (info?.isFile() && info.size > 0) found.push({adapterId, harness: adapterId, path, bytes: info.size, modifiedAt: info.mtime.toISOString(), direct: true});
+  };
+  if (!harness || harness === 'claude-code') {
+    const root = join(claudeHome(), 'projects');
+    for (const folder of await entries(root)) if (folder.isDirectory()) await add('claude-code', join(root, folder.name, `${id}.jsonl`));
+  }
+  if (!harness || harness === 'codex') {
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      for (const entry of await entries(dir)) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory() && depth < 4) await walk(path, depth + 1);
+        else if (entry.isFile() && entry.name.startsWith('rollout-') && entry.name.endsWith(`-${id}.jsonl`)) await add('codex', path);
+      }
+    };
+    await walk(join(codexHome(), 'sessions'), 0);
+  }
+  return found;
+}
+/** Sources to choose from, reading as little as the selector allows: never every harness when one is named or an exact ID is given. */
+async function candidates(app: App, v: EmbedSelection): Promise<Journal[]> {
+  const nonAntigravity = v.harness === 'claude-code' || v.harness === 'codex' ? v.harness : undefined;
+  if (v.nativeSessionId && v.harness !== 'antigravity') {
+    const direct = await locateNativeJournals(nonAntigravity, v.nativeSessionId);
+    if (direct.length) return direct;
+  }
+  // No file carries that name (or the harness keeps its own IDs): one harness's discovery, or all only when none was named.
+  return (await app.ingest.discover(v.harness)).filter(s => !s.parentSessionId);
+}
 export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, input: unknown): Promise<EmbedLaunch> {
   const v = selection(input);
   const cwd = v.cwd ? await canonical(v.cwd) : undefined;
   let recordingId = v.sessionId;
   if (v.latest || v.nativeSessionId) {
-    const sources = (await app.ingest.discover()).filter(s => !s.parentSessionId);
+    const sources = await candidates(app, v);
     const eligible = [];
     for (const source of sources) {
       if (v.nativeSessionId && nativeIdMatch(source, v.nativeSessionId) === undefined) continue;
       if (v.harness && source.harness !== v.harness) continue;
-      if (cwd && (!source.cwd || await canonical(source.cwd).catch(() => undefined) !== cwd)) continue;
+      if (cwd && !source.direct && (!source.cwd || await canonical(source.cwd).catch(() => undefined) !== cwd)) continue;
       eligible.push(source);
     }
     if (v.latest) eligible.sort((a,b) => b.modifiedAt.localeCompare(a.modifiedAt) || recordingIdFor(a.adapterId,a.path).localeCompare(recordingIdFor(b.adapterId,b.path)));

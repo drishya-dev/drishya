@@ -1,12 +1,12 @@
 import {mkdtemp, readdir, readFile, rm, lstat, mkdir, symlink} from 'node:fs/promises';
-import {join} from 'node:path';
+import {basename,join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {PassThrough} from 'node:stream';
 import {expect,it} from 'vitest';
 import {App} from '../src/app.ts';
-import {selection,openEmbed,nativeIdMatches,pickNative,embedFailure,EmbedError} from '../src/embed-launch.ts';
+import {selection,openEmbed,nativeIdMatches,pickNative,locateNativeJournals,embedFailure,EmbedError} from '../src/embed-launch.ts';
 import {EmbedCodes} from '../src/embed-auth.ts';
 import {embedSupervisor,jsonLines,discoveryEntry,privateDacl,otherSids} from '../src/embed-runtime.ts';
 import {execFileSync} from 'node:child_process';
@@ -186,4 +186,40 @@ it('a failed step travels as a printable detail, never as arbitrary text',()=>{
  expect(failure).toMatchObject({code:'DISCOVERY_UNSAFE',detail:'icacls grant: exit 5'});
  expect(embedFailure(new EmbedError('DISCOVERY_UNSAFE','C:\\Users\\someone\\secret path')).detail).toBeUndefined();
  expect(embedFailure(new Error('SQLITE_BUSY: database is locked'))).toMatchObject({code:'DATABASE_BUSY'});
+});
+
+it('an exact ID goes to its journal by file name and discovers no other harness',async()=>{
+ const home=await mkdtemp(join(tmpdir(),'drishya-embed-locate-'));
+ const previous={claude:process.env.DRISHYA_CLAUDE_HOME,codex:process.env.DRISHYA_CODEX_HOME};
+ try{
+  const {writeFile}=await import('node:fs/promises');
+  const claudeId='0123abcd-1111-4222-8333-444455556666',resumedId='fedc9876-1111-4222-8333-444455556666',codexId='01999999-aaaa-7bbb-8ccc-dddd00000000';
+  process.env.DRISHYA_CLAUDE_HOME=join(home,'claude');process.env.DRISHYA_CODEX_HOME=join(home,'codex');
+  for(const folder of ['proj-a','proj-b']) await mkdir(join(home,'claude','projects',folder),{recursive:true});
+  // The resumed journal repeats the original ID inside its records; both are found by name alone.
+  await writeFile(join(home,'claude','projects','proj-a',claudeId+'.jsonl'),JSON.stringify({sessionId:claudeId})+'\n');
+  await writeFile(join(home,'claude','projects','proj-b',resumedId+'.jsonl'),JSON.stringify({sessionId:claudeId})+'\n');
+  await mkdir(join(home,'codex','sessions','2026','11','18'),{recursive:true});
+  await writeFile(join(home,'codex','sessions','2026','11','18','rollout-2026-11-18T10-00-00-'+codexId+'.jsonl'),'{}\n');
+  expect((await locateNativeJournals('claude-code',resumedId)).map(j=>basename(j.path))).toEqual([resumedId+'.jsonl']);
+  expect((await locateNativeJournals('claude-code',claudeId)).map(j=>basename(j.path))).toEqual([claudeId+'.jsonl']);
+  expect((await locateNativeJournals('codex',codexId)).map(j=>j.adapterId)).toEqual(['codex']);
+  expect(await locateNativeJournals('codex',claudeId)).toEqual([]);
+  expect((await locateNativeJournals(undefined,codexId)).length).toBe(1);
+  // With a direct hit, full discovery (the slow, parsing path) is never called.
+  const id='rec_00000000000000cc';let discovered=0,imported='';
+  const app={store:{getRecording:(key:string)=>key===id?{id,workspaceRoot:tmpdir()}:undefined},ingest:{
+   discover:async()=>{discovered++;return[];},importSource:async(_a:string,path:string)=>{imported=path;return{recordingId:id};},startLive:()=>{},
+  }} as unknown as App;
+  await openEmbed(app,'http://127.0.0.1:42000',new EmbedCodes(),{nativeSessionId:resumedId,harness:'claude-code',cwd:tmpdir()});
+  expect(basename(imported)).toBe(resumedId+'.jsonl');expect(discovered).toBe(0);
+  // No such file: only the named harness is discovered, never all of them.
+  const scopes:unknown[]=[];
+  const none={...app,ingest:{...app.ingest,discover:async(scope?:string)=>{scopes.push(scope);return[];}}} as unknown as App;
+  await expect(openEmbed(none,'http://127.0.0.1:42000',new EmbedCodes(),{nativeSessionId:'99999999-1111-4222-8333-444455556666',harness:'codex'})).rejects.toMatchObject({code:'SESSION_NOT_FOUND'});
+  expect(scopes).toEqual(['codex']);
+ }finally{
+  for(const [key,value] of [['DRISHYA_CLAUDE_HOME',previous.claude],['DRISHYA_CODEX_HOME',previous.codex]] as const) if(value===undefined) delete process.env[key]; else process.env[key]=value;
+  await rm(home,{recursive:true,force:true});
+ }
 });
