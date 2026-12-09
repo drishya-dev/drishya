@@ -142,3 +142,23 @@ it('--link writes the hook command with --link, and only then', () => {
   expect(hookCommandFor('codex', node, cli, 'win32', true)).toBe(`& '${node}' '${cli}' hook codex --link`);
   expect(hookCommandFor('claude-code', '/usr/bin/node', '/opt/d/cli.mjs', 'linux')).not.toMatch(/--link/);
 });
+
+it('the installed skill hands the link to the host\'s own pane, never to a system browser it starts itself', () => {
+  const root = mkdtempSync(join(tmpdir(), 'drishya-setup-skill-'));
+  try {
+    const cliPath = join(root, 'pkg', 'cli.mjs');
+    const env = { home: root, claudeHome: join(root, '.claude'), codexHome: join(root, '.codex'), antigravityConfig: join(root, '.gemini', 'config'), nodePath: '/usr/bin/node', cliPath, platform: 'linux' as const };
+    runSetup(['claude-code', 'codex'], {}, env);
+    const claude = readFileSync(join(root, '.claude', 'skills', 'drishya', 'SKILL.md'), 'utf8');
+    const codex = readFileSync(join(root, '.codex', 'skills', 'drishya', 'SKILL.md'), 'utf8');
+    for (const skill of [claude, codex]) {
+      expect(skill).toContain('--json --home-if-missing');
+      expect(skill).toContain('"pane":true');
+      expect(skill).toMatch(/Do not open a system browser/);
+      expect(skill).toContain("/usr/bin/node'"); // the exact node and cli, not a bare drishya on PATH
+    }
+    expect(claude).toContain('preview_start');
+    expect(claude).toContain('--session "${CLAUDE_SESSION_ID}" --harness claude-code');
+    expect(codex).toContain('--session "$CODEX_THREAD_ID" --harness codex');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

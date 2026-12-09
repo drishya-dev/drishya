@@ -44,20 +44,44 @@ function openCommandHint(harness: HookHarness, nodePath: string, cliPath: string
 
 function skillContentFor(harness: HookHarness, nodePath: string, cliPath: string, platform: NodeJS.Platform): string {
   const trigger = harness === 'codex' ? '`/drishya` or `$drishya`' : '`/drishya`';
-  const note = harness === 'antigravity'
-    ? `Run this exact command (with the current conversation ID from the transcript path or environment if known, or without \`--session\` to open the newest session in the workspace) and report the opened URL in one short line:\n\n- Terminal / PowerShell:\n  \`\`\`sh\n  ${openCommandHint(harness, nodePath, cliPath, platform, '--harness antigravity')}\n  \`\`\`\n- With an exact session ID:\n  \`\`\`sh\n  ${openCommandHint(harness, nodePath, cliPath, platform, '--session <conversation-id> --harness antigravity')}\n  \`\`\``
+  const sessionArgs = harness === 'antigravity'
+    ? '--harness antigravity'
     : harness === 'codex'
-      ? `If the \`UserPromptSubmit\` hook did not intercept this turn, run:\n\`\`\`sh\n${openCommandHint(harness, nodePath, cliPath, platform, platform === 'win32' ? '--session "$env:CODEX_THREAD_ID" --harness codex' : '--session "$CODEX_THREAD_ID" --harness codex')}\n\`\`\``
-      : `If the \`UserPromptSubmit\` hook did not intercept this turn, run:\n\`\`\`sh\n${openCommandHint(harness, nodePath, cliPath, platform, '--session "${CLAUDE_SESSION_ID}" --harness claude-code')}\n\`\`\``;
+      ? `--session "${platform === 'win32' ? '$env:CODEX_THREAD_ID' : '$CODEX_THREAD_ID'}" --harness codex`
+      : '--session "${CLAUDE_SESSION_ID}" --harness claude-code';
+  const run = openCommandHint(harness, nodePath, cliPath, platform, `${sessionArgs} --json --home-if-missing`);
+  const paneTool = harness === 'codex'
+    ? "the Codex app's built-in Browser"
+    : harness === 'claude-code'
+      ? "the Claude desktop app's Browser pane (its `preview_start` or `navigate` browser tool)"
+      : "your own in-app browser tool";
+  const exact = harness === 'antigravity'
+    ? 'Antigravity has no id variable here: this opens the newest session of the workspace you are in.'
+    : harness === 'codex'
+      ? 'If the thread id variable is empty, drop the `--session` option.'
+      : 'If `${CLAUDE_SESSION_ID}` was not replaced by an id, drop the `--session` option.';
   return `---
 name: drishya
-description: Open the current agent session live in Drishya. Use when the user types ${trigger}.
+description: Open the current agent session live in Drishya, in this app's own pane. Use when the user types ${trigger}.
 ---
 ${SKILL_MARKER}
 
 # Open this session in Drishya
 
-${note}
+Run this once. The command itself calls no model and prints one JSON line:
+
+\`\`\`sh
+${run}
+\`\`\`
+
+${exact}
+
+- \`"opened":"system-browser"\`: this app has no pane, so Drishya opened your system browser. Say "Opened in Drishya." and stop.
+- \`"url"\` with \`"pane":true\`: this app has its own pane. Open that exact \`url\` in ${paneTool}. Do not open a system browser, and do not fetch the page with curl or a web tool. The link is single-use and good for 60 seconds, so do not retry it; run the command again for a new one. Then say "Opened in Drishya." and stop.
+- \`"what":"home"\`: no session of this checkout could be found yet (a brand-new session has no journal until its first reply), so the link is Drishya's home page; say so in the same line and that the person can pick the session there.
+- \`"error"\`: say its \`message\` in one line and stop.
+
+Never edit harness settings or open a window of your own to make this work.
 `;
 }
 
