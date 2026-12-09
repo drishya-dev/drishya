@@ -39,7 +39,8 @@ async function readArtifact(command: string, stdout: string) {
     const projection = ingest.projection(recordingId);
     const op = projection.operations.find(operation => operation.detail.kind === 'read');
     if (!op || op.detail.kind !== 'read') throw new Error('Fixture read was not projected');
-    const artifact = projection.artifacts.find(a => a.id === op.detail.excerptArtifactId);
+    const excerptId = op.detail.excerptArtifactId;
+    const artifact = projection.artifacts.find(a => a.id === excerptId);
     if (!artifact) throw new Error('Fixture read has no excerpt');
     const text = artifact.blob ? store.blobs.get(artifact.blob) : undefined;
     return { detail: op.detail, artifact, text, provenance: op.classification.kind };
