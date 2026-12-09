@@ -1,3 +1,4 @@
+import { splitRunnerHeader } from './runner-header.ts';
 /** Native question tools from Claude Code, Codex and Antigravity; display only. */
 export const isQuestionTool = (tool: unknown) => tool === 'AskUserQuestion' || tool === 'request_user_input_async' || tool === 'request_user_input' || tool === 'ask_question';
 
@@ -115,10 +116,11 @@ export function askQuestions(input: unknown, result?: string, tool?: string): As
   if (native) {
     if (result.length >= 4000 && result.endsWith('…')) return questions;
     // The native tool returns timestamps and one-based A<n> receipts, not arbitrary prose.
-    const lines = result.trimEnd().split(/\r?\n/);
-    const created = /^Created At:\s*(.+)$/.exec(lines[0] ?? ''), completed = /^Completed At:\s*(.+)$/.exec(lines[1] ?? '');
-    if (!created || !completed || !Number.isFinite(Date.parse(created[1]!)) || !Number.isFinite(Date.parse(completed[1]!))) return questions;
-    const receipts = lines.slice(2).map(line => /^A([1-9]\d*): (.*)$/.exec(line));
+    const header = splitRunnerHeader(result.trimEnd());
+    // Exactly one created line, then one completed line, both real times.
+    const created = header?.lines[0] && /^Created At:\s*(.+)$/.exec(header.lines[0]), completed = header?.lines[1] && /^Completed At:\s*(.+)$/.exec(header.lines[1]);
+    if (!header || header.lines.length !== 2 || !created || !completed || !Number.isFinite(Date.parse(created[1]!)) || !Number.isFinite(Date.parse(completed[1]!))) return questions;
+    const receipts = header.body.split(/\r?\n/).map(line => /^A([1-9]\d*): (.*)$/.exec(line));
     if (!receipts.length || receipts.some(receipt => !receipt)) return questions;
     for (const receipt of receipts) {
       const ordinal = Number(receipt![1]), question = ordinals.get(ordinal);
