@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { paneGrantsApi, type PaneGrantInfo } from '../api.ts';
 import { useApp } from '../state.ts';
-import './checkout-access-settings.css';
+import './pane-grants-settings.css';
 
 const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -29,8 +29,8 @@ export function PaneGrantsSettings() {
     } catch (e) { setError(`Could not be revoked: ${(e as Error).message}`); }
     finally { setBusy(undefined); }
   };
-  return <div className="checkout-access-settings">
-    <div className="checkout-access-heading"><h4>Remembered panes</h4></div>
+  return <div className="pane-grants-settings">
+    <div className="pane-grants-heading"><h4>Remembered panes</h4></div>
     <p className="muted small">Browser-pane tabs that open Drishya again after a restart without a new link. They can only read captured sessions.</p>
     {error && <p className="bad small" role="alert">{error}</p>}
     <ul>{items.map((g, index) => <li key={g.id}>

@@ -217,3 +217,23 @@ test('a remembered pane tab signs in silently after a restart and takes the sess
     await context.close();
   }
 });
+
+test('Settings lists the remembered panes and revokes one', async ({ page }) => {
+  const { PaneGrants } = await import('../../apps/daemon/src/pane-grants.ts');
+  const grants = new PaneGrants(app.store.dataDir);
+  grants.revokeAll();
+  const res = await fetch(`${server.url}/v1/embed/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: codes.mint(claude), recordingId: claude }) });
+  expect(res.status).toBe(200);
+  expect(grants.count()).toBe(1);
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.route('**/v1/sources', (route) => route.fulfill({ json: { sources: [], errors: [] } }));
+  await page.goto(`${server.url}/?experience=modern#token=${server.token}`);
+  await page.getByRole('button', { name: 'Workspace settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Privacy', exact: true }).click();
+  const list = page.locator('.pane-grants-settings');
+  await expect(list.getByRole('heading', { name: 'Remembered panes' })).toBeVisible();
+  await expect(list.getByText(/Last used/)).toBeVisible();
+  await list.getByRole('button', { name: 'Revoke remembered pane 1' }).click();
+  await expect(list).toHaveCount(0); // nothing left to manage: the section is gone
+  expect(grants.count()).toBe(0);
+});
