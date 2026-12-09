@@ -97,6 +97,7 @@ it('installs, keeps idempotent, preserves existing settings/hooks, and cleanly r
 
 it('--project writes into the repository\'s own harness folders, lists every file, keeps them out of commits, and removes cleanly', () => {
   const root = mkdtempSync(join(tmpdir(), 'drishya-setup-project-'));
+  const pathBefore = process.env.PATH;
   try {
     const repo = join(root, 'repo'), home = join(root, 'home'), cliPath = join(root, 'pkg', 'cli.mjs');
     mkdirSync(join(repo, '.git', 'info'), { recursive: true });
@@ -116,6 +117,10 @@ it('--project writes into the repository\'s own harness folders, lists every fil
     ].sort());
     expect(existsSync(join(repo, '.claude'))).toBe(false); // a dry run writes nothing
 
+    // With `drishya` on PATH a project skill names it; without, it carries this machine's paths (checked below).
+    const bin = join(root, 'bin'); mkdirSync(bin);
+    writeFileSync(join(bin, 'drishya'), ''); writeFileSync(join(bin, 'drishya.cmd'), '');
+    process.env.PATH = bin; // restored in the finally below
     const done = runSetup([...all], {}, env);
     expect(done.map(a => a.status)).toEqual(['installed', 'installed', 'installed', 'installed']);
     // Nothing user-level was touched, and the hook paths are absolute while the project skill names no machine path.
@@ -131,6 +136,7 @@ it('--project writes into the repository\'s own harness folders, lists every fil
     expect(existsSync(join(repo, '.agent', 'skills', 'drishya'))).toBe(false);
     expect(readFileSync(join(repo, '.git', 'info', 'exclude'), 'utf8')).toBe('# keep\n*.log\n');
   } finally {
+    process.env.PATH = pathBefore;
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -231,4 +237,21 @@ it('ends with what /drishya does per harness (Antigravity is a skill, so a model
   expect(drishyaOnPath('/a:/b', 'linux', has())).toBe(false);
   expect(drishyaOnPath(undefined, 'linux', has())).toBe(false);
   expect(drishyaOnPath('C:\\x;C:\\npm', 'win32', has('C:\\npm\\drishya.cmd'))).toBe(true);
+});
+
+it('a project skill carries the absolute node and cli paths when drishya is not on PATH', () => {
+  const root = mkdtempSync(join(tmpdir(), 'drishya-setup-path-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(join(repo, '.git', 'info'), { recursive: true });
+    const cliPath = join(root, 'pkg', 'cli.mjs');
+    const env = { home: join(root, 'home'), nodePath: '/usr/bin/node', cliPath, platform: 'linux' as const, projectRoot: repo };
+    const savedPath = process.env.PATH; process.env.PATH = join(root, 'empty-bin');
+    try { runSetup(['claude-code', 'codex'], {}, env); } finally { process.env.PATH = savedPath; }
+    for (const file of [join(repo, '.claude', 'skills', 'drishya', 'SKILL.md'), join(repo, '.agents', 'skills', 'drishya', 'SKILL.md')]) {
+      const skill = readFileSync(file, 'utf8');
+      expect(skill).toContain("'/usr/bin/node' '" + cliPath + "' open");
+      expect(skill).not.toMatch(/^drishya open/m);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

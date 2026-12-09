@@ -53,6 +53,11 @@ function linkFrom(res: HookRunResult): string | undefined {
   } catch { return undefined; }
 }
 
+/** True only when `drishya open --json` says it really started a system-browser window. */
+function openedSystemBrowser(res: HookRunResult): boolean {
+  try { return (JSON.parse(res.stdout ?? '') as { opened?: unknown }).opened === 'system-browser'; } catch { return false; }
+}
+
 /**
  * With `link`, the hook does not start the system browser: its message carries the one-use link (valid 60 seconds), for a host
  * app that opens links in its own pane. The link lands in the host's transcript, so this is opt-in (`drishya setup --link`).
@@ -82,7 +87,9 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
     if (res.failed || res.status !== 0) return antigravityReply(whyFailed(res, 'Drishya could not open this Antigravity session. Check the installation and retry in a terminal.'));
     const pane = link ? linkFrom(res) : undefined;
     if (link) return antigravityReply(pane ? `Drishya: open this link within 60 seconds: ${pane}` : whyFailed(res, 'Drishya could not make a link for this session.'));
-    return antigravityReply('Opened this Antigravity session in your system browser.');
+    if (openedSystemBrowser(res)) return antigravityReply('Opened this Antigravity session in your system browser.');
+    const shown = linkFrom(res);
+    return antigravityReply(shown ? `Drishya: open this link within 60 seconds: ${shown}` : whyFailed(res, 'Drishya could not open this Antigravity session.'));
   }
 
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
@@ -106,7 +113,10 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
     const pane = linkFrom(res);
     return blockReply(pane ? `Drishya: open this link within 60 seconds: ${pane}` : whyFailed(res, 'Drishya could not make a link for this session.'));
   }
-  return blockReply(`Opened this ${label} session in your system browser.`);
+  if (openedSystemBrowser(res)) return blockReply(`Opened this ${label} session in your system browser.`);
+  // `drishya open` printed a link instead of opening a window (it judged this host to have a pane): say so, never claim a browser.
+  const shown = linkFrom(res);
+  return blockReply(shown ? `Drishya: open this link within 60 seconds: ${shown}` : whyFailed(res, 'Drishya could not open this session. Check the installation and retry in a terminal.'));
 }
 
 export function isHookHarness(value: unknown): value is HookHarness {

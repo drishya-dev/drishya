@@ -348,8 +348,9 @@ export function runSetup(
   const root = env.projectRoot;
   for (const harness of harnesses) {
     const command = remove ? '' : hookCommandFor(harness, env.nodePath, env.cliPath, env.platform, !!envOverrides.link);
-    // A project skill is committed-looking text: it names `drishya` on PATH, never this machine's absolute paths.
-    const skillCli = root ? '' : env.cliPath;
+    // A project skill is committed-looking text, so it names `drishya` when that resolves on PATH; where it does not (npm's global
+    // bin is often missing from PATH) it carries this machine's node and cli paths, or an agent would hit "command not found".
+    const skillCli = root && drishyaOnPath(process.env.PATH) ? '' : env.cliPath;
     const skill = remove ? '' : skillContentFor(harness, env.nodePath, skillCli, env.platform);
     if (harness === 'claude-code') {
       const target = root ? join(root, '.claude', 'settings.local.json') : join(env.claudeHome, 'settings.json');

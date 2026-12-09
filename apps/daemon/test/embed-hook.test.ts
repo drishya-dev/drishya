@@ -30,7 +30,7 @@ it.runIf(process.platform==='win32')('runs the installed npm CLI directly, ignor
   const cwd=join(root,'checkout'),bin=join(root,'global bin'),capture=join(root,'args.json'),attack=join(root,'shadowed');
   mkdirSync(cwd);mkdirSync(join(bin,'node_modules/drishya/apps/daemon/src'),{recursive:true});
   writeFileSync(join(cwd,'drishya.cmd'),`@echo shadowed > "${attack}"`);
-  writeFileSync(join(bin,'node_modules/drishya/apps/daemon/src/cli.mjs'),"import {writeFileSync} from 'node:fs';writeFileSync(process.env.DRISHYA_TEST_ARGS,JSON.stringify(process.argv.slice(2)));");
+  writeFileSync(join(bin,'node_modules/drishya/apps/daemon/src/cli.mjs'),"import {writeFileSync} from 'node:fs';writeFileSync(process.env.DRISHYA_TEST_ARGS,JSON.stringify(process.argv.slice(2)));console.log(JSON.stringify({opened:'system-browser'}));");
   const result=spawnSync(process.execPath,[hook],{input:JSON.stringify({prompt:'/drishya',session_id:'session-12345678',cwd}),encoding:'utf8',env:{...process.env,PATH:bin,DRISHYA_TEST_ARGS:capture}});
   expect(JSON.parse(result.stdout).reason).toMatch(/Opened/);
   expect(existsSync(attack)).toBe(false);
@@ -41,7 +41,7 @@ it.runIf(process.platform==='win32')('runs the installed npm CLI directly, ignor
 it('built-in `drishya hook` handles claude-code, codex and antigravity (including !drishya and USER_REQUEST wrapper)', async () => {
   const { processHook } = await import('../src/embed-hook.ts');
   const calls: { args: string[]; cwd: string }[] = [];
-  const runOk = async (args: string[], cwd: string) => { calls.push({ args, cwd }); return { status: 0 }; };
+  const runOk = async (args: string[], cwd: string) => { calls.push({ args, cwd }); return { status: 0, stdout: JSON.stringify({ opened: 'system-browser' }) }; };
   const root = mkdtempSync(join(tmpdir(), 'drishya-builtin-hook-'));
   try {
     // Non-command prompts pass through immediately without invoking open.
@@ -113,7 +113,7 @@ it('with --link the hook does not start the browser: it carries the one-use loop
     expect(await ask(run(`https://example.com/#launch=${code}`))).toMatch(/could not make a link/);
     expect(await ask(run('http://127.0.0.1:7878/#launch=short'))).toMatch(/could not make a link/);
     // Without --link the hook still opens the system browser.
-    const plain = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), async (args) => { calls.push(args); return { status: 0 }; })).reason as string;
+    const plain = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), async (args) => { calls.push(args); return { status: 0, stdout: JSON.stringify({ opened: 'system-browser' }) }; })).reason as string;
     expect(plain).toMatch(/system browser/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -134,7 +134,23 @@ it('in an app with its own pane the hook starts no browser and steps aside, so t
     expect(linked).toContain('open this link within 60 seconds');
     expect(calls[0]).toContain('--print');
     // A terminal host still opens the system browser, zero model.
-    const term = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), run, false, { kind: 'claude-cli', pane: false })).reason as string;
+    const term = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), async () => ({ status: 0, stdout: JSON.stringify({ opened: 'system-browser' }) }), false, { kind: 'claude-cli', pane: false })).reason as string;
     expect(term).toMatch(/system browser/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it('the hook says it opened a system browser only when drishya open really did', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-wording-'));
+  try {
+    const ask = async (stdout: string) => JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), async () => ({ status: 0, stdout }), false, { kind: 'claude-cli', pane: false })).reason as string;
+    expect(await ask(JSON.stringify({ opened: 'system-browser' }))).toMatch(/system browser/);
+    // open printed a link (it judged the host to have a pane): the message carries the link and never claims a browser.
+    const code = 'A'.repeat(43);
+    const printed = await ask(JSON.stringify({ url: `http://127.0.0.1:7878/#launch=${code}`, pane: true }));
+    expect(printed).toContain('open this link within 60 seconds');
+    expect(printed).not.toMatch(/system browser/);
+    // Neither: no claim at all.
+    expect(await ask('{}')).not.toMatch(/system browser/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
