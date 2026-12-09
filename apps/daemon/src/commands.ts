@@ -76,8 +76,9 @@ export async function main() {
   }
   if (cmd === 'setup') return (await import('./embed-setup.ts')).setupCommand(rest);
   if (cmd === 'embed') return embedCommand(rest);
-  // The short form: a bare `drishya` opens this folder's newest session; `drishya --help` prints the help.
-  if (cmd === 'open' || cmd === undefined) return openCommand(rest);
+  // The short form: `drishya`, `drishya --print` and `drishya --session ID` open like `drishya open`. `--help` and `--version` print the help.
+  if (cmd === 'open') return openCommand(rest);
+  if (cmd === undefined || (cmd.startsWith('--') && cmd !== '--help' && cmd !== '--version')) return openCommand(cmd === undefined ? rest : [cmd, ...rest]);
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
