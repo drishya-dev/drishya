@@ -1,6 +1,6 @@
 // Explicit opt-in CLI setup (`drishya setup`): installs or removes zero-LLM prompt hooks for Claude Code, Codex, and Antigravity.
 // Never invoked by serve, embed, open, embed-mcp, observers, controllers, or npm lifecycle scripts; never touches session journals or credentials.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -14,6 +14,8 @@ export interface SetupEnv {
   nodePath?: string;
   cliPath?: string;
   platform?: NodeJS.Platform;
+  /** Write into this repository's harness folders instead of the user-level ones. */
+  projectRoot?: string;
 }
 
 export interface SetupAction {
@@ -22,6 +24,8 @@ export interface SetupAction {
   status: 'installed' | 'unchanged' | 'removed' | 'would-install' | 'would-remove' | 'absent';
   command?: string;
   note?: string;
+  /** Every file this action writes (or would write, or removes). */
+  files: string[];
 }
 
 const ALL_HARNESSES: HookHarness[] = ['claude-code', 'codex', 'antigravity'];
@@ -80,7 +84,7 @@ function updateManagedSkillFile(
   return 'installed';
 }
 
-function envDefaults(overrides: SetupEnv = {}): Required<SetupEnv> {
+function envDefaults(overrides: SetupEnv = {}): Required<Omit<SetupEnv, 'projectRoot'>> & { projectRoot?: string } {
   const home = overrides.home ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir();
   const claudeHome = overrides.claudeHome ?? process.env.DRISHYA_CLAUDE_HOME ?? join(home, '.claude');
   const codexHome = overrides.codexHome ?? process.env.DRISHYA_CODEX_HOME ?? process.env.CODEX_HOME ?? join(home, '.codex');
@@ -96,7 +100,46 @@ function envDefaults(overrides: SetupEnv = {}): Required<SetupEnv> {
     nodePath: overrides.nodePath ?? process.execPath,
     cliPath: cliPath ? resolve(cliPath) : '',
     platform: overrides.platform ?? process.platform,
+    ...(overrides.projectRoot ? { projectRoot: resolve(overrides.projectRoot) } : {}),
   };
+}
+
+/** The repository root: the nearest folder at or above `from` that holds `.git` (a folder, or a file for a worktree). */
+export function findProjectRoot(from: string): string {
+  let dir = resolve(from);
+  for (;;) {
+    if (existsSync(join(dir, '.git'))) return dir;
+    const up = dirname(dir);
+    if (up === dir) throw new Error(`--project needs a git repository: no .git at or above ${resolve(from)}.`);
+    dir = up;
+  }
+}
+
+const EXCLUDE_MARK = '# drishya setup --project';
+/**
+ * Project files hold absolute paths of this machine, so they stay out of commits: appended to `.git/info/exclude`, which
+ * is local to this clone and never committed. Returns that file's path when it was changed.
+ */
+function excludeLocally(root: string, entries: string[], opts: { remove: boolean; dryRun: boolean }): string | undefined {
+  const gitDir = join(root, '.git');
+  const path = join(gitDir, 'info', 'exclude');
+  try { if (!statSync(gitDir).isDirectory()) return undefined; } catch { return undefined; }
+  const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  const lines = current.split('\n');
+  const block = [EXCLUDE_MARK, ...entries];
+  const has = entries.every(e => lines.includes(e));
+  if (opts.remove) {
+    if (!lines.includes(EXCLUDE_MARK)) return undefined;
+    if (opts.dryRun) return path;
+    const kept = lines.filter(l => l !== EXCLUDE_MARK && !entries.includes(l));
+    writeFileSync(path, kept.join('\n').replace(/\n+$/, '\n'));
+    return path;
+  }
+  if (has) return undefined;
+  if (opts.dryRun) return path;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, current.replace(/\n*$/, current ? '\n' : '') + block.join('\n') + '\n');
+  return path;
 }
 
 function checkPathChars(s: string): void {
@@ -271,33 +314,50 @@ export function runSetup(
   const dryRun = !!opts.dryRun;
   const results: SetupAction[] = [];
 
+  const root = env.projectRoot;
   for (const harness of harnesses) {
     const command = remove ? '' : hookCommandFor(harness, env.nodePath, env.cliPath, env.platform);
-    const skill = remove ? '' : skillContentFor(harness, env.nodePath, env.cliPath, env.platform);
+    // A project skill is committed-looking text: it names `drishya` on PATH, never this machine's absolute paths.
+    const skillCli = root ? '' : env.cliPath;
+    const skill = remove ? '' : skillContentFor(harness, env.nodePath, skillCli, env.platform);
     if (harness === 'claude-code') {
-      const target = join(env.claudeHome, 'settings.json');
+      const target = root ? join(root, '.claude', 'settings.local.json') : join(env.claudeHome, 'settings.json');
+      const skillDir = root ? join(root, '.claude', 'skills', 'drishya') : join(env.claudeHome, 'skills', 'drishya');
       const hookStatus = updateUserPromptHookFile(target, 'claude-code', command, { remove, dryRun });
-      const skillStatus = updateManagedSkillFile(join(env.claudeHome, 'skills', 'drishya'), skill, { remove, dryRun });
-      results.push({ harness, target, status: combineStatus(hookStatus, skillStatus), ...(remove ? {} : { command }) });
+      const skillStatus = updateManagedSkillFile(skillDir, skill, { remove, dryRun });
+      results.push({ harness, target, status: combineStatus(hookStatus, skillStatus), files: [target, join(skillDir, 'SKILL.md')], ...(remove ? {} : { command }) });
     } else if (harness === 'codex') {
-      const target = join(env.codexHome, 'hooks.json');
+      const target = root ? join(root, '.codex', 'hooks.json') : join(env.codexHome, 'hooks.json');
+      const skillDir = root ? join(root, '.agents', 'skills', 'drishya') : join(env.codexHome, 'skills', 'drishya');
       const hookStatus = updateUserPromptHookFile(target, 'codex', command, { remove, dryRun });
-      const skillStatus = updateManagedSkillFile(join(env.codexHome, 'skills', 'drishya'), skill, { remove, dryRun });
+      const skillStatus = updateManagedSkillFile(skillDir, skill, { remove, dryRun });
       results.push({
         harness,
         target,
         status: combineStatus(hookStatus, skillStatus),
-        ...(remove ? {} : { command, note: 'Use /drishya or $drishya (confirm /hooks trust once in Codex CLI).' }),
+        files: [target, join(skillDir, 'SKILL.md')],
+        ...(remove ? {} : { command, note: root ? 'Use /drishya or $drishya (trust this project and confirm /hooks once in Codex).' : 'Use /drishya or $drishya (confirm /hooks trust once in Codex CLI).' }),
       });
+    } else if (root) {
+      // Antigravity has no working hook (its PreInvocation hook panics upstream): a workspace skill is the only entry.
+      const skillDir = join(root, '.agent', 'skills', 'drishya');
+      const status = updateManagedSkillFile(skillDir, skill, { remove, dryRun });
+      results.push({ harness, target: skillDir, status: status === 'skipped-custom' ? 'unchanged' : status, files: [join(skillDir, 'SKILL.md')],
+        ...(remove ? {} : { note: 'Registers a /drishya workspace skill (a model turn); run `drishya open` in the terminal for the zero-model launch.' }) });
     } else {
       const { target, status } = updateAntigravityPlugin(env.antigravityConfig, skill, { remove, dryRun });
       results.push({
         harness,
         target,
         status,
+        files: [join(target, 'plugin.json'), join(target, 'skills', 'drishya', 'SKILL.md')],
         ...(remove ? {} : { note: 'Registers /drishya skill; run `drishya open` in terminal for zero-LLM launch.' }),
       });
     }
+  }
+  if (root) {
+    const ignored = excludeLocally(root, ['/.claude/settings.local.json', '/.claude/skills/drishya/', '/.codex/hooks.json', '/.agents/skills/drishya/', '/.agent/skills/drishya/'], { remove, dryRun });
+    if (ignored) results.push({ harness: harnesses[0]!, target: ignored, status: remove ? (dryRun ? 'would-remove' : 'removed') : (dryRun ? 'would-install' : 'installed'), files: [ignored], note: 'Keeps these machine-specific files out of commits (local to this clone).' });
   }
   return results;
 }
@@ -311,6 +371,7 @@ export async function setupCommand(rest: string[]): Promise<void> {
       remove: { type: 'boolean' },
       print: { type: 'boolean' },
       json: { type: 'boolean' },
+      project: { type: 'boolean' },
     },
   });
   let targets: HookHarness[];
@@ -321,13 +382,17 @@ export async function setupCommand(rest: string[]): Promise<void> {
   } else {
     throw new Error(`Unknown harness "${values.harness}" (expected all, claude-code, codex, or antigravity)`);
   }
-  const actions = runSetup(targets, { remove: !!values.remove, dryRun: !!values.print });
+  const projectRoot = values.project ? findProjectRoot(process.cwd()) : undefined;
+  const actions = runSetup(targets, { remove: !!values.remove, dryRun: !!values.print }, projectRoot ? { projectRoot } : {});
   if (values.json) {
     process.stdout.write(JSON.stringify({ ok: true, actions }) + '\n');
     return;
   }
+  // Every file written, one per line, so nothing is changed silently.
+  const verb = values.remove ? (values.print ? 'would remove' : 'removed') : (values.print ? 'would write' : 'wrote');
   for (const a of actions) {
-    console.log(`  ${a.harness.padEnd(12)} ${a.status.padEnd(13)} ${a.target}`);
+    console.log(`  ${a.harness.padEnd(12)} ${a.status}`);
+    if (a.status !== 'unchanged' && a.status !== 'absent') for (const file of a.files) console.log(`  ${''.padEnd(12)} ${verb}  ${file}`);
     if (a.note && (a.status === 'installed' || a.status === 'would-install')) console.log(`  ${''.padEnd(12)} note: ${a.note}`);
   }
   if (!values.remove && !values.print) {

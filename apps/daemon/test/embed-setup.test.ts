@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
-import { hookCommandFor, runSetup } from '../src/embed-setup.ts';
+import { findProjectRoot, hookCommandFor, runSetup } from '../src/embed-setup.ts';
 
 it('formats per-harness commands correctly on Windows and POSIX (including Codex PowerShell `&` quoting)', () => {
   const winNode = 'C:\\Program Files\\nodejs\\node.exe';
@@ -90,6 +90,46 @@ it('installs, keeps idempotent, preserves existing settings/hooks, and cleanly r
     // Removing when already absent reports absent.
     const removedAgain = runSetup(['claude-code', 'codex', 'antigravity'], { remove: true }, env);
     expect(removedAgain.map(a => a.status)).toEqual(['absent', 'absent', 'absent']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('--project writes into the repository\'s own harness folders, lists every file, keeps them out of commits, and removes cleanly', () => {
+  const root = mkdtempSync(join(tmpdir(), 'drishya-setup-project-'));
+  try {
+    const repo = join(root, 'repo'), home = join(root, 'home'), cliPath = join(root, 'pkg', 'cli.mjs');
+    mkdirSync(join(repo, '.git', 'info'), { recursive: true });
+    mkdirSync(join(repo, 'src', 'deep'), { recursive: true });
+    mkdirSync(join(root, 'pkg'), { recursive: true });
+    writeFileSync(cliPath, '// cli');
+    writeFileSync(join(repo, '.git', 'info', 'exclude'), '# keep\n*.log\n');
+    expect(findProjectRoot(join(repo, 'src', 'deep'))).toBe(repo);
+    expect(() => findProjectRoot(root)).toThrow(/git repository/);
+    const env = { home, claudeHome: join(home, '.claude'), codexHome: join(home, '.codex'), antigravityConfig: join(home, '.gemini', 'config'), nodePath: '/usr/bin/node', cliPath, platform: 'linux' as const, projectRoot: repo };
+    const all = ['claude-code', 'codex', 'antigravity'] as const;
+
+    const dry = runSetup([...all], { dryRun: true }, env);
+    expect(dry.flatMap(a => a.files).sort()).toEqual([
+      join(repo, '.agent', 'skills', 'drishya', 'SKILL.md'), join(repo, '.agents', 'skills', 'drishya', 'SKILL.md'), join(repo, '.claude', 'settings.local.json'),
+      join(repo, '.claude', 'skills', 'drishya', 'SKILL.md'), join(repo, '.codex', 'hooks.json'), join(repo, '.git', 'info', 'exclude'),
+    ].sort());
+    expect(existsSync(join(repo, '.claude'))).toBe(false); // a dry run writes nothing
+
+    const done = runSetup([...all], {}, env);
+    expect(done.map(a => a.status)).toEqual(['installed', 'installed', 'installed', 'installed']);
+    // Nothing user-level was touched, and the hook paths are absolute while the project skill names no machine path.
+    expect(existsSync(home)).toBe(false);
+    expect(JSON.parse(readFileSync(join(repo, '.claude', 'settings.local.json'), 'utf8')).hooks.UserPromptSubmit[0].hooks[0].command).toContain(cliPath);
+    expect(readFileSync(join(repo, '.claude', 'skills', 'drishya', 'SKILL.md'), 'utf8')).not.toContain(cliPath);
+    expect(readFileSync(join(repo, '.git', 'info', 'exclude'), 'utf8')).toContain('/.claude/settings.local.json');
+    expect(runSetup([...all], {}, env).map(a => a.status)).toEqual(['unchanged', 'unchanged', 'unchanged']);
+
+    runSetup([...all], { remove: true }, env);
+    expect(existsSync(join(repo, '.claude', 'skills', 'drishya'))).toBe(false);
+    expect(existsSync(join(repo, '.codex', 'hooks.json'))).toBe(false);
+    expect(existsSync(join(repo, '.agent', 'skills', 'drishya'))).toBe(false);
+    expect(readFileSync(join(repo, '.git', 'info', 'exclude'), 'utf8')).toBe('# keep\n*.log\n');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
