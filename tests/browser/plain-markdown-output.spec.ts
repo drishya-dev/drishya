@@ -61,11 +61,14 @@ for (const width of [600, 1440]) {
       await expect(card).not.toContainText('Created At');
       await expect(card).not.toContainText('Completed At');
       expect(await markdownBody.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-      // Original is one switch away and shows the text exactly as recorded, runner lines included.
-      await card.locator('.web-response .original-toggle').first().click();
-      await expect(card.locator('.web-response pre').first()).toContainText('Created At: 2026-11-13T10:00:00Z');
-      await expect(card.locator('.web-response pre').first()).toContainText('## Findings');
-      await card.locator('.web-response .original-toggle').first().click();
+      // One Original switch on the card, the existing one in the result header, and it drives this reading.
+      await expect(card.getByRole('button', { name: 'Original', exact: true })).toHaveCount(1);
+      await card.locator('.web-reading-meta .original-toggle').click();
+      await expect(card.locator('.web-original-text')).toContainText('Created At: 2026-11-13T10:00:00Z');
+      await expect(card.locator('.web-original-text')).toContainText('## Findings');
+      await expect(card.locator('.tool-markdown')).toHaveCount(0);
+      await card.locator('.web-reading-meta .original-toggle').click();
+      await expect(card.locator('.tool-markdown h2')).toHaveText('Findings');
       await page.keyboard.press('Escape');
     }
   });
@@ -79,6 +82,8 @@ for (const width of [600, 1440]) {
     const mcp = page.locator(`[data-op-id="${ops.find(o => o.detail.kind === 'mcp')!.id}"]`);
     await mcp.focus(); await page.keyboard.press('Enter');
     await expect(mcp.locator('.tool-markdown h2')).toHaveText('Findings');
+    // The result has one Original switch (the input panel above it has its own).
+    await expect(mcp.locator('.stored-tool-result').getByRole('button', { name: 'Original', exact: true })).toHaveCount(1);
     const shell = page.locator(`[data-op-id="${ops.find(o => o.detail.kind === 'shell')!.id}"]`);
     await shell.focus(); await page.keyboard.press('Enter');
     await expect(shell).toContainText('## Findings');

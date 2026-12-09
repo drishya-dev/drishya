@@ -77,7 +77,7 @@ function WebReading({op,detail:d,full}:{op:Operation;detail:Extract<Operation['d
     {full&&displayed&&(displayed.total>100||query)&&<nav className="web-result-pages" aria-label="Result list"><span>{displayed.matched?`${displayed.start+1}–${displayed.start+displayed.results.length} of ${displayed.matched}${query?' matches':''}`:'No matching results'}</span><button type="button" disabled={!page||!displayed.start} onClick={()=>setStart(Math.max(0,start-100))}>Previous results</button><button type="button" disabled={!page||!displayed.hasMore} onClick={()=>setStart(start+100)}>Next results</button></nav>}
     {full&&!results.length&&!query&&<p className="muted">{op.endSequence===undefined?'Waiting for result':page?.availability==='removed'?'Result is no longer stored.':d.url?'No result list recorded for this page fetch.':'No structured result list available.'}</p>}
     {full && <CapturedOutcomes output={d.resultPreview}/>}
-    {(full||!results.length)&&material.text&&<section className="web-response"><h4>{displayed?.availability==='captured'?(d.url?'Page text':'Response text'):'Available web preview'}</h4><div className={`browser-excerpt${full?' full':''}`} tabIndex={0} aria-label="Web result excerpt"><ToolOutput text={material.text} markdown/></div></section>}
+    {(full||!results.length)&&material.text&&<section className="web-response"><h4>{displayed?.availability==='captured'?(d.url?'Page text':'Response text'):'Available web preview'}</h4><div className={`browser-excerpt${full?' full':''}`} tabIndex={0} aria-label="Web result excerpt"><ToolOutput text={material.text} markdown ownedOriginal={full}/></div></section>}
     </>}
   </div>;
 }
