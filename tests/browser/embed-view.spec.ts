@@ -92,3 +92,29 @@ test('live work reaches an open pane at 360 px', async ({ page }) => {
   appendFileSync(journal, JSON.stringify({ cwd: dir, sessionId: 'embed-live', timestamp: '2026-11-18T09:00:00Z', type: 'assistant', uuid: 'embed-live-1', message: { id: 'm-embed-live-1', role: 'assistant', content: [{ type: 'text', text: marker }] } }) + '\n');
   await expect(page.getByText(marker)).toBeVisible({ timeout: 20_000 });
 });
+
+// A launcher on this computer (the hook of `/drishya`) asks the running Drishya to show another session in the pane that is
+// already open: no model, no new link. The event names one recording of this data folder and carries no credential.
+test('an open pane switches to another session when a launcher asks, and never to one outside this data folder', async ({ page }) => {
+  const { createClaim } = await import('../../apps/daemon/src/embed-private.ts');
+  const ask = async (sessionId: string) => {
+    const claim = await createClaim(app.store.dataDir);
+    try {
+      const res = await fetch(`${server.url}/v1/embed/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ claim: claim.nonce, switch: true, sessionId }) });
+      return (await res.text()).trim().split('\n').map((l) => JSON.parse(l) as Record<string, any>).find((r) => r.result || r.error);
+    } finally { await claim.release(); }
+  };
+  await openPane(page, claude, 600);
+  expect((await ask(codex))?.result).toMatchObject({ switched: 1, recordingId: codex });
+  await expect(page).toHaveURL(`${server.url}/?embed=1#/r/${codex}`);
+  await expect(page.getByRole('region', { name: 'Session work' })).toBeVisible();
+  await codeGone(page);
+  // Back to the first one, then a session this data folder does not have: the pane stays where it is.
+  expect((await ask(claude))?.result).toMatchObject({ switched: 1, recordingId: claude });
+  await expect(page).toHaveURL(`${server.url}/?embed=1#/r/${claude}`);
+  expect((await ask('rec_00000000deadbeef'))?.error).toMatchObject({ code: 'SESSION_NOT_FOUND' });
+  await expect(page).toHaveURL(`${server.url}/?embed=1#/r/${claude}`);
+  await page.close();
+  // With no pane connected, nobody is told.
+  await expect.poll(async () => (await ask(claude))?.result?.switched).toBe(0);
+});
