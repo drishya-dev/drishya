@@ -60,6 +60,12 @@ function linkFrom(res: HookRunResult): string | undefined {
   } catch { return undefined; }
 }
 
+/** How many open panes `drishya open --switch --json` told to show the session (0 when it could not or none is open). */
+function switchedCount(res: HookRunResult): number {
+  if (res.failed || res.timedOut || res.status !== 0) return 0;
+  try { const n = (JSON.parse(res.stdout ?? '') as { switched?: unknown }).switched; return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0; } catch { return 0; }
+}
+
 /** True only when `drishya open --json` says it really started a system-browser window. */
 function openedSystemBrowser(res: HookRunResult): boolean {
   try { return (JSON.parse(res.stdout ?? '') as { opened?: unknown }).opened === 'system-browser'; } catch { return false; }
@@ -104,7 +110,14 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
   if (!triggered) return '';
   // In an app with its own pane the hook starts no browser and steps aside: the `drishya` skill, which is what `/drishya` names
   // when nothing intercepts it, hands the link to the app's own browser pane. `--link` instead puts the link in this message.
-  if (host.pane && !link) return '';
+  if (host.pane && !link) {
+    // Model-free when a Drishya pane is already open: ask the running Drishya to switch its open panes to this session. The reply
+    // carries nothing secret. With no pane open (or any trouble) the hook steps aside and the skill opens one, a model turn.
+    const sid = input.session_id;
+    if (typeof sid !== 'string' || !NATIVE_ID.test(sid) || !validCwd(input.cwd)) return '';
+    const res = await runOpen(['open', '--switch', '--session', sid, '--harness', harness], input.cwd, 60_000);
+    return switchedCount(res) > 0 ? blockReply('Drishya: showing this session in the pane.') : '';
+  }
   const sessionId = input.session_id;
   const label = harness === 'codex' ? 'Codex' : 'Claude Code';
   if (typeof sessionId !== 'string' || !NATIVE_ID.test(sessionId)) {

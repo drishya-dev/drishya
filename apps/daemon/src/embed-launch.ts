@@ -108,7 +108,8 @@ async function candidates(app: App, v: EmbedSelection): Promise<Journal[]> {
   // No file carries that name (or the harness keeps its own IDs): one harness's discovery, or all only when none was named.
   return (await app.ingest.discover(v.harness)).filter(s => !s.parentSessionId);
 }
-export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, input: unknown): Promise<EmbedLaunch> {
+/** Finds (importing if needed) the one session a selector names, in this data folder. Shared by opening a pane and by switching one. */
+export async function resolveEmbedRecording(app: App, input: unknown): Promise<{id: string}> {
   const v = selection(input);
   const cwd = v.cwd ? await canonical(v.cwd) : undefined;
   let recordingId = v.sessionId;
@@ -131,6 +132,10 @@ export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, in
   if (cwd && (!recording.workspaceRoot || await canonical(recording.workspaceRoot).catch(() => undefined) !== cwd))
     throw new EmbedError('CHECKOUT_MISMATCH');
   app.ingest.startLive(recording.id);
+  return {id: recording.id};
+}
+export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, input: unknown): Promise<EmbedLaunch> {
+  const recording = await resolveEmbedRecording(app, input);
   const url = new URL(baseUrl);
   url.searchParams.set('embed', '1');
   url.searchParams.set('recording', recording.id);

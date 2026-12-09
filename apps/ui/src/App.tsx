@@ -305,6 +305,19 @@ function useLiveUpdates() {
       onStatus: (connection) => { if (current()) useApp.setState({ connection: connection === 'connected' && !navigator.onLine ? 'reconnecting' : connection, ...(connection === 'signed-out' ? { playing: false } : {}) }); },
       // After a reconnect, notices sent while the stream was down are lost: compare revisions and
       // reload the open view if it fell behind, even if nothing new arrives later (audit A07).
+      // EMBED: a launcher on this computer asked this pane to show another session (`/drishya` with a pane already open).
+      onEmbedSwitch: (id) => {
+        if (!current() || !isEmbedded()) return;
+        void (async () => {
+          const recordings = await source.recordings();
+          if (!current() || !recordings.some((r) => r.id === id)) return;
+          useApp.setState({ recordings });
+          if (useApp.getState().recordingId !== id) {
+            history.replaceState(null, '', `${location.pathname}?embed=1#/r/${encodeURIComponent(id)}`);
+            await useApp.getState().openRecording(id);
+          }
+        })().catch((error) => { if (current()) useApp.setState({ error: (error as Error).message }); });
+      },
       onSync: (revisions) => {
         if (!current()) return;
         const s = useApp.getState();

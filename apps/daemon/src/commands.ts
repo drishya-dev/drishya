@@ -281,7 +281,7 @@ async function openCommand(rest: string[]) {
   let json = false;
   try {
     let parsed;
-    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' }, home: { type: 'boolean' }, 'home-if-missing': { type: 'boolean' }, 'system-browser': { type: 'boolean' } } }); }
+    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' }, home: { type: 'boolean' }, 'home-if-missing': { type: 'boolean' }, 'system-browser': { type: 'boolean' }, switch: { type: 'boolean' } } }); }
     catch { throw new EmbedError('INVALID_SELECTION'); }
     const { values } = parsed; json = !!values.json;
     // Inside an app that has its own pane the system browser is never started: the link is printed for the host's pane (the
@@ -303,6 +303,15 @@ async function openCommand(rest: string[]) {
     const input = selection(values.session !== undefined
       ? { nativeSessionId: values.session, ...(values.harness ? { harness: values.harness } : {}) }
       : { latest: true, cwd: process.cwd(), ...(values.harness ? { harness: values.harness } : {}) });
+    if (values.switch) {
+      // Model-free: tell a pane that is already open to show this session. Starts nothing: with no Drishya running, or no pane
+      // connected to it, the answer is "switched: 0" and the caller opens one another way.
+      const { findInstance, askInstance } = await import('./embed-instance.ts');
+      const instance = await findInstance(dataDir()).catch(() => undefined);
+      const answer = instance ? await askInstance(instance, dataDir(), input, { switch: true }) : { switched: 0 };
+      process.stdout.write(JSON.stringify(answer) + '\n');
+      return;
+    }
     let launched;
     try { launched = await client.open(input); }
     catch (error) {

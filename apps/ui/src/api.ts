@@ -1,4 +1,4 @@
-import { consumeEmbedLaunch } from './lib/embed.ts';
+import { consumeEmbedLaunch, isEmbedded } from './lib/embed.ts';
 import { probeNotice } from './lib/live-probe.ts';
 import { resolveHunkLines } from '../../../packages/projection/src/patch.ts';
 import {queuePage} from '../../../packages/scene/src/queued-inputs.ts';
@@ -143,6 +143,8 @@ export interface DataSource {
       onStatus?: (status: 'connected' | 'reconnecting' | 'signed-out') => void;
       /** A harness started (or is still starting) a session journal: list local sessions now (LIVE-7). */
       onSources?: () => void;
+      /** An embed pane only: the daemon was asked (by a launcher on this computer) to show this session of this data folder. */
+      onEmbedSwitch?: (recordingId: string) => void;
     },
   ): () => void;
 }
@@ -371,7 +373,8 @@ export const daemon: DataSource = {
   },
   setBoundary: async (id, sequence) => (await req<{ boundary: ReadingBoundary }>(`/v1/recordings/${encodeURIComponent(id)}/boundary`, { method: 'POST', json: { sequence } })).boundary,
   subscribe(onChange, hooks) {
-    const es = new EventSource('/v1/changes');
+    // An embed pane says so, so the daemon knows a pane is open and can switch it to another session without a new link.
+    const es = new EventSource(isEmbedded() ? '/v1/changes?embed=1' : '/v1/changes');
     let closed = false;
     let checking = false;
     // EventSource reconnects by itself; each new connection opens with a `sync` of revisions.
@@ -401,6 +404,13 @@ export const daemon: DataSource = {
     });
     es.addEventListener('sources', () => hooks?.onSources?.());
     es.addEventListener('sources', () => hooks?.onSources?.());
+    es.addEventListener('embed-switch', (e) => {
+      // A typed event carrying one recording id of this data folder, nothing else: anything else is ignored.
+      try {
+        const id = (JSON.parse((e as MessageEvent).data) as { recordingId?: unknown }).recordingId;
+        if (typeof id === 'string' && /^rec_[a-f0-9]{8,64}$/.test(id)) hooks?.onEmbedSwitch?.(id);
+      } catch { /* not ours */ }
+    });
     es.addEventListener('health', (e) => {
       const ev = JSON.parse((e as MessageEvent).data) as { recordingId: string; health: RecordingHealth };
       onChange({ recordingId: ev.recordingId, added: 0, live: ev.health.live, health: ev.health });

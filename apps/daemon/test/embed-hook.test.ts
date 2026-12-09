@@ -121,14 +121,18 @@ it('with --link the hook does not start the browser: it carries the one-use loop
 it('in an app with its own pane the hook starts no browser and steps aside, so the skill opens the pane', async () => {
   const { processHook } = await import('../src/embed-hook.ts');
   const calls: string[][] = [];
-  const run = async (args: string[]) => { calls.push(args); return { status: 0, stdout: JSON.stringify({ url: `http://127.0.0.1:7878/#launch=${'A'.repeat(43)}` }) }; };
+  // No pane is open: the switch reaches nobody (switched 0), and any other call answers with a link.
+  const run = async (args: string[]) => { calls.push(args); return { status: 0, stdout: args.includes('--switch') ? JSON.stringify({ switched: 0 }) : JSON.stringify({ url: `http://127.0.0.1:7878/#launch=${'A'.repeat(43)}` }) }; };
   const pane = { kind: 'claude-desktop', pane: true } as const;
   const root = mkdtempSync(join(tmpdir(), 'drishya-hook-pane-'));
   try {
     expect(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), run, false, pane)).toBe('');
     expect(await processHook('codex', JSON.stringify({ prompt: '$drishya', session_id: 'codex-sess-1234', cwd: root }), run, false, { kind: 'codex-app', pane: true })).toBe('');
     expect(JSON.parse(await processHook('antigravity', JSON.stringify({ lastUserInput: '/drishya', conversationId: 'fc41972f-39dc-470b-ada3-f4af77c7a955' }), run, false, pane))).toEqual({});
-    expect(calls).toEqual([]); // nothing was launched
+    // The hook only asked the running Drishya to switch an open pane (none was), and launched nothing.
+    expect(calls.map((a) => a.slice(0, 2))).toEqual([['open', '--switch'], ['open', '--switch']]);
+    expect(calls.some((a) => a.includes('--print') || !a.includes('--switch'))).toBe(false);
+    calls.length = 0;
     // With --link the same host gets the link in the message instead.
     const linked = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), run, true, pane)).reason as string;
     expect(linked).toContain('open this link within 60 seconds');
@@ -166,5 +170,23 @@ it('Codex triggers on /drishya, $drishya, @drishya and a link around one of them
     for (const no of ['drishya', 'please /drishya now', '$drishya open the session', '@drishya-other', '[drishya](https://example.com) and more', '']) expect(await ask(no), no).toBe('');
     // Claude Code keeps to the one exact slash command.
     expect(await processHook('claude-code', JSON.stringify({ prompt: '@drishya', session_id: 'claude-sess-1234', cwd: root }), run, false, { kind: 'claude-cli', pane: false })).toBe('');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it('with a Drishya pane already open the hook switches it with no model and no link; otherwise it steps aside', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-switch-'));
+  try {
+    const pane = { kind: 'claude-desktop', pane: true } as const;
+    const ask = (stdout: string, extra: Partial<{ status: number | null; failed: boolean; timedOut: boolean }> = {}, session = 'claude-sess-1234') => processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: session, cwd: root }), async () => ({ status: 0, stdout, ...extra }), false, pane);
+    const reason = JSON.parse(await ask(JSON.stringify({ switched: 1, recordingId: 'rec_0123456789abcdef' }))).reason as string;
+    expect(reason).toBe('Drishya: showing this session in the pane.');
+    expect(reason).not.toMatch(/launch|http|token/); // nothing secret, no link
+    expect(await ask(JSON.stringify({ switched: 0 }))).toBe(''); // no pane open: the skill opens one
+    expect(await ask('not json')).toBe('');
+    expect(await ask(JSON.stringify({ switched: 2 }), { status: 1 })).toBe('');
+    expect(await ask(JSON.stringify({ switched: 2 }), { timedOut: true })).toBe('');
+    expect(await ask(JSON.stringify({ switched: -1 }))).toBe('');
+    expect(await ask(JSON.stringify({ switched: 1 }), {}, '../bad')).toBe(''); // no exact session identity: no call at all
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -91,7 +91,7 @@ const validLaunch = (value: unknown, port: number): value is EmbedLaunch => {
   try {const u = new URL(v.url); return u.origin === `http://127.0.0.1:${port}` && u.searchParams.get('recording') === v.recordingId && /^#launch=[A-Za-z0-9_-]{43}$/.test(u.hash);} catch {return false;}
 };
 
-export interface AskOptions {idleMs?: number; maxMs?: number}
+export interface AskOptions {idleMs?: number; maxMs?: number; /** Tell the open panes to show this session, instead of making a link. */ switch?: boolean}
 /**
  * Asks the running instance to open one session, and returns its one-use pane link. The request carries a claim (see
  * embed-private.ts), never a token. The reply is a stream: the instance says it is still working every few seconds, so a
@@ -103,7 +103,7 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
   if (!('app' in wanted)) selection(wanted);
   const claim = await createClaim(home);
   try {
-    const payload = JSON.stringify({claim: claim.nonce, ...wanted});
+    const payload = JSON.stringify({claim: claim.nonce, ...wanted, ...(options.switch ? {switch: true} : {})});
     return await new Promise<unknown>((resolve, reject) => {
       let settled = false, idle: ReturnType<typeof setTimeout> | undefined;
       const finish = (error: Error | undefined, value?: unknown) => {
@@ -127,6 +127,11 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
             try {r = JSON.parse(line);} catch {return finish(new EmbedError('EMBED_UNAVAILABLE'));}
             if (r.progress === true) continue;
             if (r.error) return finish(new EmbedError(typeof r.error.code === 'string' && /^[A-Z_]{1,64}$/.test(r.error.code) ? r.error.code : 'EMBED_UNAVAILABLE', safeDetail(r.error.detail)));
+            if (options.switch) {
+              const result = r.result as {switched?: unknown; recordingId?: unknown} | undefined;
+              const ok = !!result && Number.isSafeInteger(result.switched) && (result.switched as number) >= 0 && typeof result.recordingId === 'string' && /^rec_[a-f0-9]{8,64}$/.test(result.recordingId);
+              return finish(ok ? undefined : new EmbedError('EMBED_UNAVAILABLE'), result);
+            }
             if ('app' in wanted) {
               const url = (r.result as {url?: unknown} | undefined)?.url;
               try {return finish(typeof url === 'string' && new URL(url).origin === `http://127.0.0.1:${instance.port}` ? undefined : new EmbedError('EMBED_UNAVAILABLE'), url);}

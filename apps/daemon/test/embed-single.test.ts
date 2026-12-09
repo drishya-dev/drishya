@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {spawn, spawnSync, type ChildProcess} from 'node:child_process';
 import {afterEach, expect, it} from 'vitest';
 import {App} from '../src/app.ts';
-import {embedClient, findInstance} from '../src/embed-instance.ts';
+import {askInstance, embedClient, findInstance} from '../src/embed-instance.ts';
 import {createClaim} from '../src/embed-private.ts';
 import {serveLockPath} from '../src/serve-lock.ts';
 
@@ -154,3 +154,41 @@ it('`open` in an app with its own pane prints a link and starts no window; --hom
   expect(fallback.status).toBe(0);
   expect(fallback.json).toMatchObject({pane: true, what: 'home'});
 }, 180_000);
+
+it('a launcher can switch the open embed panes to a session, with a typed event that carries no link, and only embed panes hear it', async () => {
+  const {home, env, sessionId} = await scratch('60000');
+  const a = await embedClient(home, entry, env).open({sessionId});
+  const u = new URL(a.url);
+  const code = new URLSearchParams(u.hash.slice(1)).get('launch')!;
+  const exchange = await fetch(u.origin + '/v1/embed/session', {method: 'POST', headers: {'content-type': 'application/json', origin: u.origin}, body: JSON.stringify({code, recordingId: a.recordingId})});
+  const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!;
+  const instance = (await findInstance(home))!;
+  const ask = () => askInstance(instance, home, {sessionId}, {switch: true}) as Promise<{switched: number; recordingId: string}>;
+
+  // No pane is connected yet: nobody is told, and nothing is made.
+  expect(await ask()).toEqual({switched: 0, recordingId: sessionId});
+
+  // An ordinary viewer (no ?embed=1) is connected: still nobody to switch.
+  const plain = await fetch(u.origin + '/v1/changes', {headers: {cookie}});
+  expect(await ask()).toEqual({switched: 0, recordingId: sessionId});
+
+  // An embed pane connects: it is told, and the event is exactly one recording id.
+  const pane = await fetch(u.origin + '/v1/changes?embed=1', {headers: {cookie}});
+  const reader = pane.body!.getReader();
+  let heard = '';
+  const read = (async () => { const decoder = new TextDecoder(); while (!/event: embed-switch\ndata: .*\n\n/.test(heard)) { const {value, done} = await reader.read(); if (done) return; heard += decoder.decode(value); } })();
+  expect(await ask()).toEqual({switched: 1, recordingId: sessionId});
+  await Promise.race([read, wait(5000)]);
+  const event = /event: embed-switch\ndata: (.*)\n/.exec(heard);
+  expect(event).not.toBeNull();
+  expect(JSON.parse(event![1]!)).toEqual({recordingId: sessionId});
+  expect(heard.slice(heard.indexOf('event: embed-switch'))).not.toMatch(/launch|token|http|code/i);
+  await reader.cancel(); await plain.body!.cancel();
+
+  // The switch route is the launcher route: a missing claim is refused, and a page's Origin is refused outright.
+  const post = (body: unknown, headers: Record<string, string> = {}) => fetch(u.origin + '/v1/embed/open', {method: 'POST', headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(body)});
+  expect((await post({sessionId, switch: true})).status).toBe(401);
+  expect((await post({sessionId, switch: true, claim: 'a'.repeat(32)}, {origin: u.origin})).status).toBe(400);
+  // A session that is not in this data folder cannot be switched to.
+  await expect(askInstance(instance, home, {sessionId: 'rec_00000000deadbeef'}, {switch: true})).rejects.toMatchObject({code: 'SESSION_NOT_FOUND'});
+}, 120_000);

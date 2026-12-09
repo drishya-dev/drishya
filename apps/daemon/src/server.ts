@@ -1,6 +1,6 @@
 import type { EmbedCodes } from './embed-auth.ts';
 import { consumeClaim } from './embed-private.ts';
-import { embedFailure, openEmbed } from './embed-launch.ts';
+import { embedFailure, openEmbed, resolveEmbedRecording } from './embed-launch.ts';
 import {queuedInputChunk} from './queued-inputs.ts';
 import {recordedFileRoots,withFileRootDiskState} from './file-roots.ts';
 import { HistoryLoading } from './history.ts';
@@ -190,7 +190,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const uiDir = opts.uiDir ?? defaultUiDir();
   // A bearer stream uses the server lifetime. Cookie streams belong to the exact session
   // that authenticated the request, with the same expiry and revocation as ordinary reads.
-  const clients = new Map<ServerResponse, { auth: string | true; beat: NodeJS.Timeout }>();
+  const clients = new Map<ServerResponse, { auth: string | true; beat: NodeJS.Timeout; embed: boolean }>();
   let port = opts.port ?? 7878;
 
   const removeClient = (res: ServerResponse) => {
@@ -309,13 +309,26 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'a JSON launch body is required');
         const body = await readJson(req, 4096) as Record<string, unknown> | null;
         if (!body || Array.isArray(body) || typeof body.claim !== 'string' || !(await consumeClaim(app.store.dataDir, body.claim))) throw new HttpError(401, 'invalid or expired claim');
-        const { claim: _claim, app: wantsApp, ...selector } = body;
+        const { claim: _claim, app: wantsApp, switch: wantsSwitch, ...selector } = body;
         openBusy++;
         res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
         // A first import of a large journal takes minutes: say so every few seconds, so the launcher knows it is not a hang.
         const beat = setInterval(() => { if (!res.destroyed) res.write('{"progress":true}\n'); }, 5000);
         try {
-          const done = wantsApp === true ? { url: running!.openUrl() } : await openEmbed(app, url_(), opts.embedCodes, selector);
+          let done: unknown;
+          if (wantsApp === true) done = { url: running!.openUrl() };
+          else if (wantsSwitch === true) {
+            // Model-free switch: tell every open embed pane (and only those) to show this session. The event names a recording
+            // of this data folder and nothing else: no link, code or credential. No pane open: none is told, and none is made.
+            const recording = await resolveEmbedRecording(app, selector);
+            const data = `event: embed-switch\ndata: ${JSON.stringify({ recordingId: recording.id })}\n\n`;
+            let switched = 0;
+            for (const [client, info] of clients) {
+              if (!info.embed || (info.auth !== true && !sessionValid(info.auth))) continue;
+              if (writeEvent(client, data)) switched++; else removeClient(client);
+            }
+            done = { switched, recordingId: recording.id };
+          } else done = await openEmbed(app, url_(), opts.embedCodes, selector);
           if (!res.destroyed) res.write(JSON.stringify({ result: done }) + '\n');
         } catch (e) {
           if (!res.destroyed) res.write(JSON.stringify({ error: embedFailure(e) }) + '\n');
@@ -395,7 +408,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       // converges even if nothing new is ever written (audit A07).
       res.write(`event: sync\ndata: ${JSON.stringify({ revisions: app.store.revisions() })}\n\n`);
       const beat = setInterval(() => sendToClient(res, auth, ': beat\n\n'), 25_000);
-      clients.set(res, { auth, beat });
+      // An embed pane says so (`?embed=1`): only those streams can be told to switch session (see /v1/embed/open `switch`).
+      clients.set(res, { auth, beat, embed: url.searchParams.get('embed') === '1' });
       app.ingest.setViewerPresent(true);
       sourceWatch.start();
       res.once('close', () => removeClient(res));
