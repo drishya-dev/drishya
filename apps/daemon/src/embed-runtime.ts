@@ -27,6 +27,17 @@ export function jsonLines(input: Readable, limit: number, line: (value: unknown)
   input.on('end', () => {if (pending.length) reject();});
 }
 
+/**
+ * The port the one Drishya per data folder prefers: the `drishya serve` default, so a Browser-pane tab saved at that address
+ * is still right after a restart. `DRISHYA_EMBED_PORT` picks another, or 0 for a random one (what the test suites set).
+ */
+export function embedPreferredPort(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DRISHYA_EMBED_PORT;
+  if (raw === undefined || raw === '') return 7878;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 && n <= 65535 ? n : 7878;
+}
+
 /** How long an embed worker waits with no pane connected and no open in flight before it stops (default 10 minutes). */
 export function embedIdleMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.DRISHYA_EMBED_IDLE_MS);
@@ -48,7 +59,7 @@ export async function embedWorker(options: {exitWith?: number} = {}): Promise<vo
   let running: Awaited<ReturnType<typeof startServer>>;
   try {
     app = new App();
-    running = await startServer({app, port: 0, embedCodes: new EmbedCodes()});
+    running = await startServer({app, port: embedPreferredPort(), portFallback: true, embedCodes: new EmbedCodes()});
   } catch (error) {
     signals.dispose(); lock.release(); await app?.close().catch(() => undefined);
     throw error;

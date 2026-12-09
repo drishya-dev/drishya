@@ -166,18 +166,18 @@ it('a launcher can switch the open embed panes to a session, with a typed event 
   const ask = () => askInstance(instance, home, {sessionId}, {switch: true}) as Promise<{switched: number; recordingId: string}>;
 
   // No pane is connected yet: nobody is told, and nothing is made.
-  expect(await ask()).toEqual({switched: 0, recordingId: sessionId});
+  expect(await ask()).toEqual({switched: 0, grants: 1, recordingId: sessionId}); // the pane that redeemed its link was remembered
 
   // An ordinary viewer (no ?embed=1) is connected: still nobody to switch.
   const plain = await fetch(u.origin + '/v1/changes', {headers: {cookie}});
-  expect(await ask()).toEqual({switched: 0, recordingId: sessionId});
+  expect(await ask()).toEqual({switched: 0, grants: 1, recordingId: sessionId}); // the pane that redeemed its link was remembered
 
   // An embed pane connects: it is told, and the event is exactly one recording id.
   const pane = await fetch(u.origin + '/v1/changes?embed=1', {headers: {cookie}});
   const reader = pane.body!.getReader();
   let heard = '';
   const read = (async () => { const decoder = new TextDecoder(); while (!/event: embed-switch\ndata: .*\n\n/.test(heard)) { const {value, done} = await reader.read(); if (done) return; heard += decoder.decode(value); } })();
-  expect(await ask()).toEqual({switched: 1, recordingId: sessionId});
+  expect(await ask()).toEqual({switched: 1, grants: 1, recordingId: sessionId});
   await Promise.race([read, wait(5000)]);
   const event = /event: embed-switch\ndata: (.*)\n/.exec(heard);
   expect(event).not.toBeNull();

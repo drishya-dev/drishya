@@ -147,6 +147,8 @@ export interface DataSource {
       onEmbedSwitch?: (recordingId: string) => void;
     },
   ): () => void;
+  /** An embed pane only: the session a launcher asked to show while no pane was connected, handed over once (null when none). */
+  embedFocus?(): Promise<string | null>;
 }
 /** Presentation hints do not change the immutable captured event contract. */
 export interface ReaderRecording extends RecordingSummary { sourceBytes?: number }
@@ -285,7 +287,18 @@ export async function signIn(): Promise<'ok' | 'no-daemon' | 'signed-out'> {
   }
 }
 
+export interface PaneGrantInfo { id: string; createdAt: number; lastUsed: number }
+/** Remembered Browser-pane tabs (Settings). Needs a full session: a remembered pane itself cannot list or revoke them. */
+export const paneGrantsApi = {
+  list: () => req<{ items: PaneGrantInfo[] }>('/v1/pane-grants'),
+  revoke: (id: string) => req<{ revoked: boolean }>(`/v1/pane-grants/${encodeURIComponent(id)}`, { method: 'DELETE', json: {} }),
+};
+
 export const daemon: DataSource = {
+  embedFocus: async () => {
+    const id = (await req<{ recordingId: string | null }>('/v1/embed/focus')).recordingId;
+    return typeof id === 'string' && /^rec_[a-f0-9]{8,64}$/.test(id) ? id : null;
+  },
   queue: (id, query = {}) => req(`/v1/recordings/${encodeURIComponent(id)}/queue?${new URLSearchParams(Object.entries(query).filter(([,v])=>v!==undefined).map(([k,v])=>[k,String(v)]))}`),
   queueInput: (id, receiptId, through, start = 0) => req(`/v1/recordings/${encodeURIComponent(id)}/queue/${encodeURIComponent(receiptId)}?${new URLSearchParams({start:String(start),...(through?{through}:{})})}`),
   readingNotes:(id,start=0)=>req(`/v1/recordings/${encodeURIComponent(id)}/bookmarks?start=${start}&count=25`),

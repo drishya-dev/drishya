@@ -304,12 +304,10 @@ async function openCommand(rest: string[]) {
       ? { nativeSessionId: values.session, ...(values.harness ? { harness: values.harness } : {}) }
       : { latest: true, cwd: process.cwd(), ...(values.harness ? { harness: values.harness } : {}) });
     if (values.switch) {
-      // Model-free: tell a pane that is already open to show this session. Starts nothing: with no Drishya running, or no pane
-      // connected to it, the answer is "switched: 0" and the caller opens one another way.
-      const { findInstance, askInstance } = await import('./embed-instance.ts');
-      const instance = await findInstance(dataDir()).catch(() => undefined);
-      const answer = instance ? await askInstance(instance, dataDir(), input, { switch: true }) : { switched: 0 };
-      process.stdout.write(JSON.stringify(answer) + '\n');
+      // Model-free. A pane that is open is told to show this session; a remembered pane that is not open will find it as the
+      // pending focus when it comes back. With neither (no remembered pane, nothing running) nothing is started: `switched: 0,
+      // grants: 0`, and the caller opens a pane another way.
+      process.stdout.write(JSON.stringify(await client.switchView(input)) + '\n');
       return;
     }
     let launched;

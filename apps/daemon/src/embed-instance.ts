@@ -8,6 +8,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import type {EmbedLaunch, EmbedSelection} from './embed-launch.ts';
 import {EmbedError, safeDetail, selection} from './embed-launch.ts';
 import {createClaim} from './embed-private.ts';
+import {PaneGrants} from './pane-grants.ts';
 import {readServeLock, serveLockPath, type ServeLockInfo} from './serve-lock.ts';
 
 export interface Instance {pid: number; port: number; kind?: ServeLockInfo['kind']}
@@ -128,8 +129,8 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
             if (r.progress === true) continue;
             if (r.error) return finish(new EmbedError(typeof r.error.code === 'string' && /^[A-Z_]{1,64}$/.test(r.error.code) ? r.error.code : 'EMBED_UNAVAILABLE', safeDetail(r.error.detail)));
             if (options.switch) {
-              const result = r.result as {switched?: unknown; recordingId?: unknown} | undefined;
-              const ok = !!result && Number.isSafeInteger(result.switched) && (result.switched as number) >= 0 && typeof result.recordingId === 'string' && /^rec_[a-f0-9]{8,64}$/.test(result.recordingId);
+              const result = r.result as {switched?: unknown; recordingId?: unknown; grants?: unknown} | undefined;
+              const ok = !!result && Number.isSafeInteger(result.switched) && (result.switched as number) >= 0 && Number.isSafeInteger(result.grants) && (result.grants as number) >= 0 && typeof result.recordingId === 'string' && /^rec_[a-f0-9]{8,64}$/.test(result.recordingId);
               return finish(ok ? undefined : new EmbedError('EMBED_UNAVAILABLE'), result);
             }
             if ('app' in wanted) {
@@ -153,6 +154,11 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
 /** What the CLI, the hook and the MCP server use: find or start the one instance, then ask it. */
 export interface EmbedClient {
   open(value: EmbedSelection): Promise<EmbedLaunch>;
+  /**
+   * Model-free: show this session in a pane that is already open, or leave it as the pending focus for a remembered pane that
+   * comes back. With no remembered pane and no running Drishya it starts nothing and reports `{switched: 0, grants: 0}`.
+   */
+  switchView(value: EmbedSelection): Promise<{switched: number; grants: number; recordingId?: string}>;
   /** A one-use link to Drishya's own home page, for when no session can be named: the person picks one there. */
   home(): Promise<string>;
   /** With `attach`, a worker this client started stops with it; one that already ran is left alone. */
@@ -167,6 +173,14 @@ export function embedClient(home: string, entry = process.argv[1]!, env = proces
       selection(value);
       started = await ensureInstance(home, entry, env, {exitWith: options.attach ? process.pid : undefined, startMs: options.startMs});
       return await askInstance(started, home, value, options) as EmbedLaunch;
+    },
+    async switchView(value) {
+      selection(value);
+      const grants = new PaneGrants(home).count();
+      let instance: Instance | undefined = await findInstance(home).catch(() => undefined);
+      if (!instance && grants === 0) return {switched: 0, grants: 0};
+      if (!instance) {started = await ensureInstance(home, entry, env, {startMs: options.startMs}); instance = started;}
+      return await askInstance(instance, home, value, {...options, switch: true}) as {switched: number; grants: number; recordingId?: string};
     },
     async home() {
       started = await ensureInstance(home, entry, env, {exitWith: options.attach ? process.pid : undefined, startMs: options.startMs});

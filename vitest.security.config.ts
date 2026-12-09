@@ -11,5 +11,7 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 60_000,
     hookTimeout: 60_000,
+    // The embed worker prefers port 7878; tests must never bind it.
+    env: { DRISHYA_EMBED_PORT: '0' },
   },
 });

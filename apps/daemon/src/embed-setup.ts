@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { VERSION } from './app.ts';
+import { VERSION, dataDir } from './app.ts';
+import { PaneGrants } from './pane-grants.ts';
 import type { HookHarness } from './embed-hook.ts';
 
 export interface SetupEnv {
@@ -463,8 +464,8 @@ export function fileVerb(file: string, remove: boolean, dryRun: boolean): string
 /** What /drishya does in each harness, for the line setup ends with: Antigravity's is a skill, so a model turn. */
 export function usageLines(targets: HookHarness[]): string[] {
   const lines: string[] = [];
-  if (targets.includes('claude-code')) lines.push('Claude Code: /drishya (a terminal: no model call; the desktop app: one skill turn that opens its Browser pane)');
-  if (targets.includes('codex')) lines.push('Codex: /drishya or $drishya (the CLI: no model call; the app: one skill turn)');
+  if (targets.includes('claude-code')) lines.push('Claude Code: /drishya (a terminal: no model call; the desktop app: the first open is one skill turn, then it switches the open Browser pane with no model call)');
+  if (targets.includes('codex')) lines.push('Codex: /drishya or $drishya (the CLI: no model call; the app: the first open is one skill turn, then no model call)');
   if (targets.includes('antigravity')) lines.push('Antigravity: /drishya is a skill, so it takes one model turn; `drishya open` in its terminal takes none');
   return lines;
 }
@@ -476,7 +477,26 @@ export function drishyaOnPath(pathVar: string | undefined, platform: NodeJS.Plat
   return (pathVar ?? '').split(separator).filter(Boolean).some((dir) => names.some((name) => exists(join(dir, name))));
 }
 
-export async function setupCommand(rest: string[], install: (version: string) => Promise<InstallResult> | InstallResult = installGlobally): Promise<void> {
+/**
+ * A one-use link that opens the latest session of this checkout (else the latest anywhere) in a pane, so the first open needs no
+ * model. Opening it in the app's Browser pane also remembers that pane (read-only), which is what lets `/drishya` switch it with
+ * no model afterwards. It starts Drishya if none runs. Undefined when there is no session to show yet.
+ */
+export async function paneLink(): Promise<{ url: string; port: number; fixedPort: boolean } | undefined> {
+  const { embedClient } = await import('./embed-instance.ts');
+  const { embedPreferredPort } = await import('./embed-runtime.ts');
+  const client = embedClient(dataDir());
+  for (const wanted of [{ latest: true as const, cwd: process.cwd() }, { latest: true as const }]) {
+    try {
+      const launched = await client.open(wanted);
+      const wantedPort = embedPreferredPort();
+      return { url: launched.url, port: launched.port, fixedPort: wantedPort === 0 || launched.port === wantedPort };
+    } catch { /* try the next, or give up */ }
+  }
+  return undefined;
+}
+
+export async function setupCommand(rest: string[], install: (version: string) => Promise<InstallResult> | InstallResult = installGlobally, link: () => Promise<{ url: string; port: number; fixedPort: boolean } | undefined> = paneLink): Promise<void> {
   const { values } = parseArgs({
     args: rest,
     allowPositionals: false,
@@ -488,6 +508,7 @@ export async function setupCommand(rest: string[], install: (version: string) =>
       project: { type: 'boolean' },
       link: { type: 'boolean' },
       install: { type: 'boolean' },
+      'pane-link': { type: 'boolean' },
     },
   });
   let targets: HookHarness[];
@@ -516,8 +537,14 @@ export async function setupCommand(rest: string[], install: (version: string) =>
     console.log('  (running from npx: setup would first run npm install -g drishya@' + VERSION + ')');
   }
   const actions = runSetup(targets, { remove: !!values.remove, dryRun: !!values.print }, { ...(projectRoot ? { projectRoot } : {}), ...(values.link ? { link: true } : {}), ...(installedCli ? { cliPath: installedCli } : {}) });
+  // Removing Drishya's hooks also forgets every remembered pane (read-only tabs that sign in without a link).
+  let revokedPanes = 0;
+  if (values.remove) {
+    const grants = new PaneGrants(dataDir());
+    revokedPanes = values.print ? grants.count() : grants.revokeAll();
+  }
   if (values.json) {
-    process.stdout.write(JSON.stringify({ ok: true, actions }) + '\n');
+    process.stdout.write(JSON.stringify({ ok: true, actions, ...(values.remove ? { remembered_panes: values.print ? { would_revoke: revokedPanes } : { revoked: revokedPanes } } : {}) }) + '\n');
     return;
   }
   // Every file written, one per line, so nothing is changed silently.
@@ -526,9 +553,20 @@ export async function setupCommand(rest: string[], install: (version: string) =>
     if (a.status !== 'unchanged' && a.status !== 'absent') for (const file of a.files) console.log(`  ${''.padEnd(12)} ${fileVerb(file, !!values.remove, !!values.print)}  ${file}`);
     if (a.note && (a.status === 'installed' || a.status === 'would-install')) console.log(`  ${''.padEnd(12)} note: ${a.note}`);
   }
+  if (values.remove && revokedPanes > 0) console.log(`  remembered panes ${values.print ? 'would be revoked' : 'revoked'}: ${revokedPanes}`);
   if (!values.remove && !values.print) {
     console.log('');
     for (const line of usageLines(targets)) console.log(`  ${line}`);
+    // In an app with its own Browser pane, hand over the first link too, so the very first open needs no model either.
+    const { detectHost } = await import('./embed-host.ts');
+    if (values['pane-link'] || detectHost().pane) {
+      const opened = await link().catch(() => undefined);
+      if (opened) {
+        console.log(`\n  Open this once in your app's Browser pane (valid for 60 seconds, one use): ${opened.url}`);
+        console.log('  After that, /drishya switches that pane to the current session with no model call.');
+        if (!opened.fixedPort) console.log(`  Note: Drishya is listening on port ${opened.port} because its usual port is taken, so a saved pane tab cannot reconnect after a restart.`);
+      } else if (values['pane-link']) console.log('\n  There is no session to show yet. Run drishya setup --pane-link again after the agent has replied once.');
+    }
     if (!drishyaOnPath(process.env.PATH) && envDefaults(installedCli ? { cliPath: installedCli } : {}).cliPath) {
       const env = envDefaults(installedCli ? { cliPath: installedCli } : {});
       const open = env.platform === 'win32' ? `& ${psQuote(env.nodePath)} ${psQuote(env.cliPath)} open` : `${posixQuote(env.nodePath)} ${posixQuote(env.cliPath)} open`;

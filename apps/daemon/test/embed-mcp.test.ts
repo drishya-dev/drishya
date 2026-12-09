@@ -5,7 +5,7 @@ import type {EmbedClient} from '../src/embed-instance.ts';
 const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
 const code='x'.repeat(43);
 const launchUrl='http://127.0.0.1:42345/?embed=1&recording=rec_0000000000000000#launch='+code;
-const fake=(onClose=()=>{}):EmbedClient=>({pid:1,home:async()=>launchUrl,open:async()=>({url:launchUrl,port:42345,recordingId:'rec_0000000000000000',mode:'top-level'}),close:async()=>{onClose();}});
+const fake=(onClose=()=>{}):EmbedClient=>({pid:1,switchView:async()=>({switched:0,grants:0}),home:async()=>launchUrl,open:async()=>({url:launchUrl,port:42345,recordingId:'rec_0000000000000000',mode:'top-level'}),close:async()=>{onClose();}});
 async function client(privateLaunch:boolean,factory:()=>EmbedClient,opened:string[]=[]) {
  const input=new PassThrough(),output=new PassThrough();const replies:any[]=[];let pending='';
  output.on('data',b=>{pending+=String(b);for(;;){const at=pending.indexOf('\n');if(at<0)break;replies.push(JSON.parse(pending.slice(0,at)));pending=pending.slice(at+1);}});

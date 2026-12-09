@@ -58,10 +58,12 @@ export function App() {
         const auth = await signIn();
         if (auth === 'ok' && isEmbedded()) {
           // EMBED: one session, no Home or session library. A missing session says so instead of falling back.
-          const id = embeddedRecording();
+          // A session a launcher asked to show while no pane was connected (a saved tab coming back) wins over the address.
+          const id = (await daemon.embedFocus?.().catch(() => null)) ?? embeddedRecording();
           const recordings = await daemon.recordings();
           if (!id || !recordings.some(r => r.id === id)) return useApp.setState({ screen: 'embed-missing' });
           useApp.setState({ source: daemon, config: await daemon.config(), screen: 'loading', recordings });
+          history.replaceState(null, '', `${location.pathname}?embed=1#/r/${encodeURIComponent(id)}`);
           await useApp.getState().openRecording(id, p.at === undefined ? undefined : { at: p.at });
           return;
         }
@@ -120,7 +122,7 @@ export function App() {
       return (
         <div className="center notice">
           <h2>This link has been used</h2>
-            <p className="muted">A Drishya pane link opens once and expires after a minute. Open this session again from the host or run <code>/drishya</code> again for a fresh link.</p>
+            <p className="muted">A Drishya pane link opens once and expires after a minute. Type <code>/drishya</code> in your agent for a fresh one, or run <code>drishya setup --pane-link</code>.</p>
           <button className="btn" onClick={() => location.reload()}>Retry</button>
         </div>
       );
@@ -276,6 +278,18 @@ function useLiveUpdates() {
       refreshingId = useApp.getState().recordingId;
       if (current()) await useApp.getState().reloadProjection();
     }, error => { if (current() && useApp.getState().recordingId === refreshingId) useApp.setState({ error: (error as Error).message, playing: false }); });
+    const showEmbedSession = (id: string) => {
+      if (!current() || !isEmbedded()) return;
+      void (async () => {
+        const recordings = await source.recordings();
+        if (!current() || !recordings.some((r) => r.id === id)) return;
+        useApp.setState({ recordings });
+        if (useApp.getState().recordingId !== id) {
+          history.replaceState(null, '', `${location.pathname}?embed=1#/r/${encodeURIComponent(id)}`);
+          await useApp.getState().openRecording(id);
+        }
+      })().catch((error) => { if (current()) useApp.setState({ error: (error as Error).message }); });
+    };
     const checkFreshness=async()=>{
       if(!current()||source.kind!=='daemon'||document.visibilityState==='hidden')return;
       try {
@@ -306,20 +320,11 @@ function useLiveUpdates() {
       // After a reconnect, notices sent while the stream was down are lost: compare revisions and
       // reload the open view if it fell behind, even if nothing new arrives later (audit A07).
       // EMBED: a launcher on this computer asked this pane to show another session (`/drishya` with a pane already open).
-      onEmbedSwitch: (id) => {
-        if (!current() || !isEmbedded()) return;
-        void (async () => {
-          const recordings = await source.recordings();
-          if (!current() || !recordings.some((r) => r.id === id)) return;
-          useApp.setState({ recordings });
-          if (useApp.getState().recordingId !== id) {
-            history.replaceState(null, '', `${location.pathname}?embed=1#/r/${encodeURIComponent(id)}`);
-            await useApp.getState().openRecording(id);
-          }
-        })().catch((error) => { if (current()) useApp.setState({ error: (error as Error).message }); });
-      },
+      onEmbedSwitch: (id) => showEmbedSession(id),
       onSync: (revisions) => {
         if (!current()) return;
+        // EMBED: a pane that was away (a saved tab, a restarted Drishya) takes the session a launcher left for it.
+        if (isEmbedded()) void source.embedFocus?.().then((id) => { if (id) showEmbedSession(id); }).catch(() => undefined);
         const s = useApp.getState();
         void source.recordings().then(recordings => {
           if (!current()) return;

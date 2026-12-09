@@ -1,5 +1,6 @@
 import type { EmbedCodes } from './embed-auth.ts';
 import { consumeClaim } from './embed-private.ts';
+import { PaneGrants, clearPaneCookie, paneCookie, paneTokensOf } from './pane-grants.ts';
 import { embedFailure, openEmbed, resolveEmbedRecording } from './embed-launch.ts';
 import {queuedInputChunk} from './queued-inputs.ts';
 import {recordedFileRoots,withFileRootDiskState} from './file-roots.ts';
@@ -44,12 +45,37 @@ export interface RecordingsTiming {
   status: number;
 }
 
+/**
+ * What a remembered pane (`drishya_pane`) may call: reading captured sessions and their history, the change stream and the
+ * pending-focus read. An allow-list on purpose: a route added later is closed to it until someone decides otherwise. Nothing
+ * here sends a prompt, answers an approval, interrupts, grants workspace reading, changes a setting, exports or imports,
+ * lists the remembered panes, or reaches the working tree or Git (`workspace`, `git`, `graph`, `controller`, `export`).
+ */
+const PANE_GET_SUBS = new Set(['lineage', 'projection', 'web-result', 'queue', 'observations', 'artifacts', 'verification', 'delegation-thread', 'read-before',
+  'finding-members', 'review-insights', 'commands', 'tools', 'tool-trail', 'screen', 'context-report', 'turns', 'reading-target', 'file-evidence', 'now', 'summary', 'file-operations', 'search', 'segments', 'bookmarks']);
+export function paneMayCall(method: string, pathname: string): boolean {
+  let parts: string[];
+  try { parts = pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent); } catch { return false; }
+  const [a, id, sub] = parts;
+  if (method === 'GET') {
+    if (parts.length === 1) return a === 'config' || a === 'revisions' || a === 'changes' || a === 'recordings';
+    if (a === 'embed') return id === 'focus' && parts.length === 2;
+    if (a === 'recordings' && id && !id.includes('~')) return sub === undefined ? parts.length === 2 : PANE_GET_SUBS.has(sub);
+    return false;
+  }
+  return method === 'POST' && a === 'recordings' && !!id && !id.includes('~') && sub === 'history' && parts.length === 3;
+}
+/** How long the session a launcher asked for waits for a pane to come and show it. */
+const PENDING_FOCUS_MS = 120_000;
+
 export interface ServerOptions {
   /** Set by `drishya serve` and the embed worker, never by a test server that does not ask: it enables `/v1/embed/session` and `/v1/embed/open`. */
   embedCodes?: EmbedCodes;
   /** In-process benchmark observer only; no endpoint, headers or persistence are added. */
   recordingsTiming?: (sample: RecordingsTiming) => void;
   port?: number;
+  /** When `port` is taken, listen on a random free port instead of failing (the embed worker: it prefers the serve default). */
+  portFallback?: boolean;
   host?: string;
   dataDir?: string;
   /** Extra origins allowed to call the API, e.g. the Vite dev server. */
@@ -110,6 +136,8 @@ export interface RunningServer {
    * It carries a one-time code that signs in exactly once and expires in two minutes, never the token.
    */
   openUrl(): string;
+  /** True when `portFallback` was set and the wanted port was taken, so this one listens elsewhere. */
+  portFellBack: boolean;
   /** EMBED: open change streams and the last request time, so a detached embed worker can stop when nobody is looking. */
   activity(): { viewers: number; lastRequestAt: number; /** Open requests still importing: not idle. */ busy: number };
   app: App;
@@ -190,7 +218,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const uiDir = opts.uiDir ?? defaultUiDir();
   // A bearer stream uses the server lifetime. Cookie streams belong to the exact session
   // that authenticated the request, with the same expiry and revocation as ordinary reads.
+  const panes = opts.embedCodes ? new PaneGrants(app.store.dataDir) : undefined;
+  /** A session a launcher asked to show while no pane was connected: the next pane to look is taken to it, once. */
+  let pendingFocus: { recordingId: string; expires: number } | undefined;
   const clients = new Map<ServerResponse, { auth: string | true; beat: NodeJS.Timeout; embed: boolean }>();
+  /** A stream is live while whatever signed it in is: the server token, an unexpired session, or an unrevoked remembered pane (`pane:<id>`). */
+  const authLive = (auth: string | true): boolean => auth === true || (auth.startsWith('pane:') ? !!panes?.has(auth.slice(5)) : sessionValid(auth));
   let port = opts.port ?? 7878;
 
   const removeClient = (res: ServerResponse) => {
@@ -214,7 +247,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
   };
   const sendToClient = (res: ServerResponse, auth: string | true, data: string) => {
-    if (auth !== true && !sessionValid(auth)) return;
+    if (!authLive(auth)) return;
     if (!writeEvent(res, data)) removeClient(res);
   };
   const broadcast = (data: string) => {
@@ -298,6 +331,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           || !app.store.getRecording(body.recordingId) || !opts.embedCodes.consume(body.code, body.recordingId))
           throw new HttpError(401, 'invalid or expired launch');
         issueSession(res);
+        // The pane is remembered, read-only, so a saved tab at this address signs in again after a restart. A failure to store it
+        // must not fail the sign-in: the pane just has to be opened by a link again next time.
+        try { if (panes) res.appendHeader('set-cookie', paneCookie(await panes.issue())); } catch { /* not remembered */ }
         return json(res, { ok: true, recordingId: body.recordingId });
       }
       // EMBED: a launcher on this computer asks this running Drishya for a one-use pane link. It proves it may by quoting a
@@ -324,10 +360,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
             const data = `event: embed-switch\ndata: ${JSON.stringify({ recordingId: recording.id })}\n\n`;
             let switched = 0;
             for (const [client, info] of clients) {
-              if (!info.embed || (info.auth !== true && !sessionValid(info.auth))) continue;
+              if (!info.embed || !authLive(info.auth)) continue;
               if (writeEvent(client, data)) switched++; else removeClient(client);
             }
-            done = { switched, recordingId: recording.id };
+            // Nobody heard it: keep it for the next pane that looks (a saved tab coming back), for a short while.
+            if (switched === 0) pendingFocus = { recordingId: recording.id, expires: now() + PENDING_FOCUS_MS }; else pendingFocus = undefined;
+            done = { switched, recordingId: recording.id, grants: panes?.count() ?? 0 };
           } else done = await openEmbed(app, url_(), opts.embedCodes, selector);
           if (!res.destroyed) res.write(JSON.stringify({ result: done }) + '\n');
         } catch (e) {
@@ -335,12 +373,24 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         } finally { clearInterval(beat); openBusy--; res.end(); }
         return;
       }
-      const auth = authed(req);
+      let auth = authed(req);
+      if (!auth && panes) {
+        // A remembered pane signs in only the requests it may make. A bad or revoked cookie is the same as none.
+        for (const token of paneTokensOf(req.headers.cookie)) {
+          const grant = panes.check(token);
+          if (!grant) continue;
+          if (!paneMayCall(req.method ?? 'GET', url.pathname)) throw new HttpError(403, 'a remembered pane can only read captured sessions');
+          if (grant.renewed) res.setHeader('set-cookie', paneCookie(token));
+          auth = `pane:${grant.id}`;
+          break;
+        }
+      }
       if (!auth) throw new HttpError(401, 'not signed in to this Drishya launch — open the link printed by `drishya serve`');
       // Sign-out. A cross-site form cannot send DELETE, and Origin is already checked above.
       if (url.pathname === '/v1/session' && req.method === 'DELETE') {
         for (const sid of sessionsOf(req)) revokeSession(sid);
         res.setHeader('set-cookie', 'drishya_session=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/');
+        res.appendHeader('set-cookie', clearPaneCookie);
         return json(res, { ok: true });
       }
       // State-changing requests need an explicit JSON content type: a CSRF form cannot send one.
@@ -374,6 +424,20 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const m = req.method ?? 'GET';
     const parts = url.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent); // drop "v1"
     const [a, id, sub, subId] = parts;
+    // EMBED: the session a launcher asked to show while no pane was connected, handed to the first pane that looks.
+    if (a === 'embed' && id === 'focus' && !sub && m === 'GET') {
+      const pending = pendingFocus && pendingFocus.expires > now() ? pendingFocus : undefined;
+      pendingFocus = undefined;
+      return json(res, { recordingId: pending?.recordingId ?? null });
+    }
+    // Remembered panes: listed and revoked from Settings. The cookie value is never stored, so it can never be listed.
+    if (a === 'pane-grants' && !id && m === 'GET') return json(res, { items: panes?.list() ?? [] });
+    if (a === 'pane-grants' && id && m === 'DELETE') {
+      if (!/^[a-f0-9]{16}$/.test(id)) throw new HttpError(400, 'Invalid remembered pane identity.');
+      const removed = panes?.revoke(id) ?? false;
+      for (const [res2, client] of clients) if (client.auth === `pane:${id}`) { removeClient(res2); res2.end(); }
+      return json(res, { revoked: removed });
+    }
     if(a==='checkout-grants'&&!id&&m==='GET')return json(res,{items:await workspace.remembered.list()});
     if(a==='checkout-grants'&&id&&m==='DELETE') {
       if(!/^[a-f0-9]{64}$/.test(id))throw new HttpError(400,'Invalid checkout grant identity.');
@@ -847,13 +911,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     throw new HttpError(404, 'no such route');
   };
 
-  await new Promise<void>((ok, fail) => {
+  let portFellBack = false;
+  const listenOn = (wanted: number) => new Promise<void>((ok, fail) => {
     server.once('error', fail);
-    server.listen(port, host, () => {
+    server.listen(wanted, host, () => {
       server.off('error', fail);
       ok();
     });
   });
+  try { await listenOn(port); } catch (error) {
+    if (!opts.portFallback || port === 0 || (error as { code?: string }).code !== 'EADDRINUSE') throw error;
+    portFellBack = true;
+    await listenOn(0);
+  }
   const addr = server.address();
   if (addr && typeof addr === 'object') port = addr.port;
   const url = `http://127.0.0.1:${port}`;
@@ -866,6 +936,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     // The token travels in the fragment, which browsers never send to a server or a log.
     launchUrl: `${url}/#token=${token}`,
     openUrl: () => `${url}/#token=${issueLaunchCode()}`,
+    portFellBack,
     activity: () => ({ viewers: clients.size, lastRequestAt, busy: openBusy }),
     app,
     server,

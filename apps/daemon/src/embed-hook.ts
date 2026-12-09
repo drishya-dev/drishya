@@ -60,10 +60,15 @@ function linkFrom(res: HookRunResult): string | undefined {
   } catch { return undefined; }
 }
 
-/** How many open panes `drishya open --switch --json` told to show the session (0 when it could not or none is open). */
-function switchedCount(res: HookRunResult): number {
-  if (res.failed || res.timedOut || res.status !== 0) return 0;
-  try { const n = (JSON.parse(res.stdout ?? '') as { switched?: unknown }).switched; return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0; } catch { return 0; }
+/** What `drishya open --switch` reported: panes told to show the session, and remembered panes that can come back to it. */
+function switchResult(res: HookRunResult): {switched: number; grants: number} {
+  if (res.failed || res.timedOut || res.status !== 0) return {switched: 0, grants: 0};
+  try {
+    const v = JSON.parse(res.stdout ?? '') as {switched?: unknown; grants?: unknown; recordingId?: unknown};
+    const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0;
+    // The grants count only means something when the instance said which session it kept for the pane.
+    return {switched: count(v.switched), grants: typeof v.recordingId === 'string' && /^rec_[a-f0-9]{8,64}$/.test(v.recordingId) ? count(v.grants) : 0};
+  } catch { return {switched: 0, grants: 0}; }
 }
 
 /** True only when `drishya open --json` says it really started a system-browser window. */
@@ -116,7 +121,11 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
     const sid = input.session_id;
     if (typeof sid !== 'string' || !NATIVE_ID.test(sid) || !validCwd(input.cwd)) return '';
     const res = await runOpen(['open', '--switch', '--session', sid, '--harness', harness], input.cwd, 60_000);
-    return switchedCount(res) > 0 ? blockReply('Drishya: showing this session in the pane.') : '';
+    const {switched, grants} = switchResult(res);
+    if (switched > 0) return blockReply('Drishya: showing this session in the pane.');
+    // A remembered pane exists but none is open: the session waits for it, and the saved pane tab picks it up when it is shown.
+    if (grants > 0) return blockReply(host.kind === 'claude-desktop' ? 'Drishya: open the Browser pane (Ctrl+Shift+B, Cmd+Shift+B on Mac) to see this session.' : 'Drishya: open the Browser pane to see this session.');
+    return '';
   }
   const sessionId = input.session_id;
   const label = harness === 'codex' ? 'Codex' : 'Claude Code';

@@ -2,6 +2,8 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
+// This session may itself be an app with a pane: setup would then try to open a real one.
+process.env.DRISHYA_HOST = 'terminal';
 import { findProjectRoot, hookCommandFor, runSetup } from '../src/embed-setup.ts';
 
 it('formats per-harness commands correctly on Windows and POSIX (including Codex PowerShell `&` quoting)', () => {
