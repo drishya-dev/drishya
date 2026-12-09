@@ -133,3 +133,24 @@ it('`drishya serve --port N` for another port reuses the running worker and says
   expect(serve.stdout).toContain(`you asked for port ${asked}`);
   expect((await readRecord(home)).port).toBe(launched.port);
 }, 120_000);
+
+it('`open` in an app with its own pane prints a link and starts no window; --home and --home-if-missing give the home page', async () => {
+  const {home, env} = await scratch('60000');
+  const run = (args: string[], extra: Record<string, string> = {}) => {
+    const out = spawnSync(process.execPath, [entry, 'open', '--json', ...args], {env: {...env, ...extra}, encoding: 'utf8', timeout: 60_000, windowsHide: true, cwd: home});
+    return {status: out.status, json: JSON.parse(out.stdout.trim().split('\n').pop() ?? '{}') as Record<string, unknown>};
+  };
+  const pane = {DRISHYA_HOST: 'pane'};
+  const homePage = run(['--home'], pane);
+  expect(homePage.status).toBe(0);
+  expect(homePage.json).toMatchObject({pane: true, what: 'home'});
+  expect(homePage.json.opened).toBeUndefined(); // nothing was started
+  expect(String(homePage.json.url)).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//);
+  // A session that does not exist: an error, unless the home page was asked for as the fallback.
+  const missing = run(['--session', 'no-such-session-12345678', '--harness', 'claude-code'], pane);
+  expect(missing.status).toBe(1);
+  expect(missing.json.error).toMatchObject({code: 'SESSION_NOT_FOUND'});
+  const fallback = run(['--session', 'no-such-session-12345678', '--harness', 'claude-code', '--home-if-missing'], pane);
+  expect(fallback.status).toBe(0);
+  expect(fallback.json).toMatchObject({pane: true, what: 'home'});
+}, 180_000);

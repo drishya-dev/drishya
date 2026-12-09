@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute } from 'node:path';
+import { detectHost, type HostInfo } from './embed-host.ts';
 
 export type HookHarness = 'claude-code' | 'codex' | 'antigravity';
 export type HookRunResult = { status: number | null; timedOut?: boolean; failed?: boolean; /** `drishya open --json` output, for its fixed failure message. */ stdout?: string };
@@ -56,7 +57,7 @@ function linkFrom(res: HookRunResult): string | undefined {
  * With `link`, the hook does not start the system browser: its message carries the one-use link (valid 60 seconds), for a host
  * app that opens links in its own pane. The link lands in the host's transcript, so this is opt-in (`drishya setup --link`).
  */
-export async function processHook(harness: HookHarness, rawInput: string, runOpen: RunOpenFn, link = false): Promise<string> {
+export async function processHook(harness: HookHarness, rawInput: string, runOpen: RunOpenFn, link = false, host: HostInfo = detectHost()): Promise<string> {
   let input: Record<string, unknown>;
   try {
     const parsed = JSON.parse(rawInput);
@@ -69,6 +70,7 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
   if (harness === 'antigravity') {
     const cmd = parseAntigravityPrompt(input.lastUserInput);
     if (cmd !== '/drishya' && cmd !== '!drishya') return '{}\n';
+    if (host.pane && !link) return '{}\n'; // the host has its own pane: the skill opens it there, no system browser
     const sessionId = input.conversationId;
     if (typeof sessionId !== 'string' || !NATIVE_ID.test(sessionId)) {
       return antigravityReply('Drishya needs a valid Antigravity conversation ID; no view was opened.');
@@ -86,6 +88,9 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
   const triggered = prompt === '/drishya' || (harness === 'codex' && prompt === '$drishya');
   if (!triggered) return '';
+  // In an app with its own pane the hook starts no browser and steps aside: the `drishya` skill, which is what `/drishya` names
+  // when nothing intercepts it, hands the link to the app's own browser pane. `--link` instead puts the link in this message.
+  if (host.pane && !link) return '';
   const sessionId = input.session_id;
   const label = harness === 'codex' ? 'Codex' : 'Claude Code';
   if (typeof sessionId !== 'string' || !NATIVE_ID.test(sessionId)) {

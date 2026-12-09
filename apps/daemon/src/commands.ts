@@ -281,21 +281,36 @@ async function openCommand(rest: string[]) {
   let json = false;
   try {
     let parsed;
-    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' } } }); }
+    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' }, home: { type: 'boolean' }, 'home-if-missing': { type: 'boolean' }, 'system-browser': { type: 'boolean' } } }); }
     catch { throw new EmbedError('INVALID_SELECTION'); }
     const { values } = parsed; json = !!values.json;
+    // Inside an app that has its own pane the system browser is never started: the link is printed for the host's pane (the
+    // agent opens it with its browser tool, or the person clicks it). `--system-browser` forces a window, `--print` always prints.
+    const { detectHost } = await import('./embed-host.ts');
+    const host = detectHost();
+    const print = !!values.print || (host.pane && !values['system-browser']);
+    const client = (await import('./embed-instance.ts')).embedClient(dataDir());
+    const deliver = (url: string, recordingId: string | undefined, port: number | undefined, what: string) => {
+      if (print) {
+        // The link is single-use and expires in 60 seconds (the home link, 2 minutes): for a pane to open.
+        process.stdout.write(json ? JSON.stringify({ url, ...(recordingId ? { recordingId } : {}), ...(port ? { port } : {}), pane: host.pane, what }) + '\n' : `Drishya ${what}: open this link in the app's pane within 60 s  ${url}\n`);
+        return;
+      }
+      openBrowser(url);
+      process.stdout.write(json ? JSON.stringify({ opened: 'system-browser', ...(recordingId ? { recordingId } : {}), what }) + '\n' : `Drishya ${what}: opened in your browser.\n`);
+    };
+    if (values.home) { deliver(await client.home(), undefined, undefined, 'home'); return; }
     const input = selection(values.session !== undefined
       ? { nativeSessionId: values.session, ...(values.harness ? { harness: values.harness } : {}) }
       : { latest: true, cwd: process.cwd(), ...(values.harness ? { harness: values.harness } : {}) });
-    const launched = await (await import('./embed-instance.ts')).embedClient(dataDir()).open(input);
-    const id = launched.recordingId.slice(0, 10);
-    if (values.print) {
-      // The link is single-use and expires in 60 seconds: for opening it by clicking, in an app that shows links in a pane.
-      process.stdout.write(json ? JSON.stringify(launched) + '\n' : `Drishya ${id}: open within 60 s  ${launched.url}\n`);
-      return;
+    let launched;
+    try { launched = await client.open(input); }
+    catch (error) {
+      // No session to show (a brand-new one has no journal yet): with `--home-if-missing` the person lands on Drishya's home page.
+      if (values['home-if-missing'] && ['SESSION_NOT_FOUND', 'NO_SESSION'].includes(embedFailure(error).code)) { deliver(await client.home(), undefined, undefined, 'home'); return; }
+      throw error;
     }
-    openBrowser(launched.url);
-    process.stdout.write(json ? JSON.stringify({ opened: 'system-browser', recordingId: launched.recordingId, port: launched.port }) + '\n' : `Drishya ${id}: opened in your browser.\n`);
+    deliver(launched.url, launched.recordingId, launched.port, launched.recordingId.slice(0, 10));
   } catch (error) {
     const failure = embedFailure(error);
     process.stdout.write(json ? JSON.stringify({ error: failure }) + '\n' : `Drishya: ${failure.message}${failure.detail ? ` (${failure.detail})` : ''}\n`);

@@ -4,6 +4,8 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {expect,it} from 'vitest';
+// These tests are about a terminal host; the app that runs them (a desktop app sets its own variables) must not change them.
+process.env.DRISHYA_HOST='terminal';
 const hook=fileURLToPath(new URL('../../../docs/guides/drishya-hook.mjs',import.meta.url));
 it('blocks /drishya with an explicit error when exact Claude session identity is unavailable',()=>{
  for(const session_id of [undefined,'','../../other','-option','short']) {
@@ -113,5 +115,26 @@ it('with --link the hook does not start the browser: it carries the one-use loop
     // Without --link the hook still opens the system browser.
     const plain = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), async (args) => { calls.push(args); return { status: 0 }; })).reason as string;
     expect(plain).toMatch(/system browser/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it('in an app with its own pane the hook starts no browser and steps aside, so the skill opens the pane', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const calls: string[][] = [];
+  const run = async (args: string[]) => { calls.push(args); return { status: 0, stdout: JSON.stringify({ url: `http://127.0.0.1:7878/#launch=${'A'.repeat(43)}` }) }; };
+  const pane = { kind: 'claude-desktop', pane: true } as const;
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-pane-'));
+  try {
+    expect(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), run, false, pane)).toBe('');
+    expect(await processHook('codex', JSON.stringify({ prompt: '$drishya', session_id: 'codex-sess-1234', cwd: root }), run, false, { kind: 'codex-app', pane: true })).toBe('');
+    expect(JSON.parse(await processHook('antigravity', JSON.stringify({ lastUserInput: '/drishya', conversationId: 'fc41972f-39dc-470b-ada3-f4af77c7a955' }), run, false, pane))).toEqual({});
+    expect(calls).toEqual([]); // nothing was launched
+    // With --link the same host gets the link in the message instead.
+    const linked = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), run, true, pane)).reason as string;
+    expect(linked).toContain('open this link within 60 seconds');
+    expect(calls[0]).toContain('--print');
+    // A terminal host still opens the system browser, zero model.
+    const term = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), run, false, { kind: 'claude-cli', pane: false })).reason as string;
+    expect(term).toMatch(/system browser/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

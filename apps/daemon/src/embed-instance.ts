@@ -148,6 +148,8 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
 /** What the CLI, the hook and the MCP server use: find or start the one instance, then ask it. */
 export interface EmbedClient {
   open(value: EmbedSelection): Promise<EmbedLaunch>;
+  /** A one-use link to Drishya's own home page, for when no session can be named: the person picks one there. */
+  home(): Promise<string>;
   /** With `attach`, a worker this client started stops with it; one that already ran is left alone. */
   close(): Promise<void>;
   readonly pid: number | undefined;
@@ -160,6 +162,10 @@ export function embedClient(home: string, entry = process.argv[1]!, env = proces
       selection(value);
       started = await ensureInstance(home, entry, env, {exitWith: options.attach ? process.pid : undefined, startMs: options.startMs});
       return await askInstance(started, home, value, options) as EmbedLaunch;
+    },
+    async home() {
+      started = await ensureInstance(home, entry, env, {exitWith: options.attach ? process.pid : undefined, startMs: options.startMs});
+      return await askInstance(started, home, {app: true}, options) as string;
     },
     async close() {
       if (!started?.spawned || !options.attach) return;
