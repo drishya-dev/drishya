@@ -122,3 +122,14 @@ it('an instance that was killed without cleaning up is replaced by the next laun
   expect(second.recordingId).toBe(sessionId);
   expect((await readRecord(home)).pid).not.toBe(first);
 }, 120_000);
+
+it('`drishya serve --port N` for another port reuses the running worker and says which port it is on', async () => {
+  const {home, env, sessionId} = await scratch('60000');
+  const launched = await embedClient(home, entry, env).open({sessionId});
+  const asked = launched.port === 7878 ? '7879' : '7878'; // nothing is started on it: the running Drishya is reused
+  const serve = spawnSync(process.execPath, [entry, 'serve', '--no-open', '--port', asked], {env, encoding: 'utf8', timeout: 40_000, windowsHide: true});
+  expect(serve.status).toBe(0);
+  expect(serve.stdout).toContain('already running');
+  expect(serve.stdout).toContain(`you asked for port ${asked}`);
+  expect((await readRecord(home)).port).toBe(launched.port);
+}, 120_000);

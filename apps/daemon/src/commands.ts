@@ -256,11 +256,13 @@ async function reuseRunning(home: string, values: { port?: string; dev?: boolean
     throw new Error(`another Drishya holds ${home} but does not answer (${error instanceof Error ? error.message : 'unknown'}). Stop it, then retry.`);
   });
   if (!instance) return false;
-  if (values.dev || (values.port && Number(values.port) !== instance.port))
-    throw new Error(`Drishya is already running for ${home} (pid ${instance.pid}, port ${instance.port}). Stop it first, or run \`drishya serve --port ${instance.port}\` to reuse it.`);
+  // Only --dev conflicts: it needs its own UI server. A different --port is not a reason to refuse: a second writer on this
+  // data folder is never started, so the running one is reused and the port it answers on is printed.
+  if (values.dev) throw new Error(`Drishya is already running for ${home} (pid ${instance.pid}, port ${instance.port}). Stop it first to run the dev server.`);
   const url = String(await askInstance(instance, home, { app: true }));
   console.log(`\n  Drishya ${VERSION} — already running (pid ${instance.pid}, port ${instance.port}); reusing it.\n`);
   console.log(`  Open:  ${url}   (single-use, expires in 2 minutes)`);
+  if (values.port && Number(values.port) !== instance.port) console.log(`  Note:  you asked for port ${values.port}; this data folder is served on port ${instance.port}.`);
   if (instance.kind === 'embed-worker') console.log('  This one was started by an open view and stops by itself ten minutes after the last pane closes.');
   console.log(`  Data:  ${home}\n`);
   if (!values['no-open']) openBrowser(url);
