@@ -207,3 +207,28 @@ it('one step from nothing: a copy running from npx is installed globally first, 
     expect(readFileSync(settingsPath, 'utf8')).toBe(settings); // nothing was written for the copy that is not there
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('says what setup did to each file in words that are true of it', async () => {
+  const { fileVerb } = await import('../src/embed-setup.ts');
+  // Shared files are edited, never deleted: only Drishya's entry goes in or out.
+  expect(fileVerb('/h/.claude/settings.json', true, false)).toBe('remove the Drishya hook from');
+  expect(fileVerb('C:\\h\\.codex\\hooks.json', false, false)).toBe('add the Drishya hook to');
+  expect(fileVerb('/r/.git/info/exclude', true, true)).toBe("would remove Drishya's lines from");
+  // Files Drishya made are written and deleted.
+  expect(fileVerb('/h/.claude/skills/drishya/SKILL.md', true, false)).toBe('delete');
+  expect(fileVerb('/h/.claude/skills/drishya/SKILL.md', false, true)).toBe('would write');
+});
+
+it('ends with what /drishya does per harness (Antigravity is a skill, so a model turn) and whether drishya is on PATH', async () => {
+  const { usageLines, drishyaOnPath } = await import('../src/embed-setup.ts');
+  const all = usageLines(['claude-code', 'codex', 'antigravity']).join('\n');
+  expect(all).toMatch(/Antigravity: \/drishya is a skill, so it takes one model turn/);
+  expect(usageLines(['antigravity']).join('')).not.toMatch(/no model call;/);
+  expect(usageLines(['codex'])).toHaveLength(1);
+  const norm = (path: string) => path.split('\\').join('/');
+  const has = (...files: string[]) => (path: string) => files.map(norm).includes(norm(path));
+  expect(drishyaOnPath('/a:/b', 'linux', has('/b/drishya'))).toBe(true);
+  expect(drishyaOnPath('/a:/b', 'linux', has())).toBe(false);
+  expect(drishyaOnPath(undefined, 'linux', has())).toBe(false);
+  expect(drishyaOnPath('C:\\x;C:\\npm', 'win32', has('C:\\npm\\drishya.cmd'))).toBe(true);
+});

@@ -446,6 +446,35 @@ export async function installGlobally(version: string, run: RunNpm = runNpm): Pr
   return existsSync(cliPath) ? { cliPath } : { error: `Drishya was installed but ${cliPath} is missing. Run drishya setup from the installed copy.` };
 }
 
+/**
+ * What setup did to one file, in words that are true of it: a shared settings or hooks file is edited (only Drishya's entry
+ * goes in or out, the file stays), the git exclude file gets or loses Drishya's lines, and only files Drishya made are written
+ * or deleted.
+ */
+export function fileVerb(file: string, remove: boolean, dryRun: boolean): string {
+  const name = file.split(/[\\/]/).pop() ?? '';
+  const w = dryRun ? 'would ' : '';
+  if (name === 'settings.json' || name === 'settings.local.json' || name === 'hooks.json') return remove ? `${w}remove the Drishya hook from` : `${w}add the Drishya hook to`;
+  if (name === 'exclude') return remove ? `${w}remove Drishya's lines from` : `${w}add Drishya's lines to`;
+  return remove ? `${w}delete` : `${w}write`;
+}
+
+/** What /drishya does in each harness, for the line setup ends with: Antigravity's is a skill, so a model turn. */
+export function usageLines(targets: HookHarness[]): string[] {
+  const lines: string[] = [];
+  if (targets.includes('claude-code')) lines.push('Claude Code: /drishya (a terminal: no model call; the desktop app: one skill turn that opens its Browser pane)');
+  if (targets.includes('codex')) lines.push('Codex: /drishya or $drishya (the CLI: no model call; the app: one skill turn)');
+  if (targets.includes('antigravity')) lines.push('Antigravity: /drishya is a skill, so it takes one model turn; `drishya open` in its terminal takes none');
+  return lines;
+}
+
+/** Whether a `drishya` command is found on PATH (setup never edits PATH; it says so when it is not). */
+export function drishyaOnPath(pathVar: string | undefined, platform: NodeJS.Platform = process.platform, exists: (path: string) => boolean = existsSync): boolean {
+  const names = platform === 'win32' ? ['drishya.cmd', 'drishya.exe', 'drishya.bat', 'drishya.ps1'] : ['drishya'];
+  const separator = platform === 'win32' ? ';' : ':';
+  return (pathVar ?? '').split(separator).filter(Boolean).some((dir) => names.some((name) => exists(join(dir, name))));
+}
+
 export async function setupCommand(rest: string[], install: (version: string) => Promise<InstallResult> | InstallResult = installGlobally): Promise<void> {
   const { values } = parseArgs({
     args: rest,
@@ -491,13 +520,18 @@ export async function setupCommand(rest: string[], install: (version: string) =>
     return;
   }
   // Every file written, one per line, so nothing is changed silently.
-  const verb = values.remove ? (values.print ? 'would remove' : 'removed') : (values.print ? 'would write' : 'wrote');
   for (const a of actions) {
     console.log(`  ${(a.label ?? a.harness).padEnd(12)} ${a.status}`);
-    if (a.status !== 'unchanged' && a.status !== 'absent') for (const file of a.files) console.log(`  ${''.padEnd(12)} ${verb}  ${file}`);
+    if (a.status !== 'unchanged' && a.status !== 'absent') for (const file of a.files) console.log(`  ${''.padEnd(12)} ${fileVerb(file, !!values.remove, !!values.print)}  ${file}`);
     if (a.note && (a.status === 'installed' || a.status === 'would-install')) console.log(`  ${''.padEnd(12)} note: ${a.note}`);
   }
   if (!values.remove && !values.print) {
-    console.log('\nType /drishya in Claude Code, Codex, or Antigravity (or run `drishya open` in any terminal) with zero model calls.');
+    console.log('');
+    for (const line of usageLines(targets)) console.log(`  ${line}`);
+    if (!drishyaOnPath(process.env.PATH) && envDefaults(installedCli ? { cliPath: installedCli } : {}).cliPath) {
+      const env = envDefaults(installedCli ? { cliPath: installedCli } : {});
+      const open = env.platform === 'win32' ? `& ${psQuote(env.nodePath)} ${psQuote(env.cliPath)} open` : `${posixQuote(env.nodePath)} ${posixQuote(env.cliPath)} open`;
+      console.log(`\n  \`drishya\` is not on your PATH, so typing it in a terminal will not work (setup does not change PATH). Use: ${open}`);
+    }
   }
 }
