@@ -162,3 +162,48 @@ it('the installed skill hands the link to the host\'s own pane, never to a syste
     expect(codex).toContain('--session "$CODEX_THREAD_ID" --harness codex');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('one step from nothing: a copy running from npx is installed globally first, and hooks point at the installed copy', async () => {
+  const { inNpxCache, installGlobally, setupCommand } = await import('../src/embed-setup.ts');
+  expect(inNpxCache(String.raw`C:\Users\a\AppData\Local\npm-cache\_npx\abc123\node_modules\drishya\apps\daemon\src\cli.mjs`)).toBe(true);
+  expect(inNpxCache('/home/a/.npm/_npx/abc/node_modules/drishya/cli.mjs')).toBe(true);
+  expect(inNpxCache('/usr/lib/node_modules/drishya/apps/daemon/src/cli.mjs')).toBe(false);
+  const root = mkdtempSync(join(tmpdir(), 'drishya-install-'));
+  try {
+    const cli = join(root, 'global', 'drishya', 'apps', 'daemon', 'src', 'cli.mjs');
+    mkdirSync(join(root, 'global', 'drishya', 'apps', 'daemon', 'src'), { recursive: true });
+    writeFileSync(cli, '// cli');
+    const calls: string[][] = [];
+    const ok = (args: string[]) => { calls.push(args); return args[0] === 'root' ? { status: 0, stdout: `${join(root, 'global')}\n` } : { status: 0 }; };
+    expect(installGlobally('1.2.3', ok)).toEqual({ cliPath: cli });
+    expect(calls).toEqual([['install', '-g', 'drishya@1.2.3'], ['root', '-g']]);
+    // A failed install writes nothing and says so; nothing is registered for a copy that is not there.
+    expect(installGlobally('1.2.3', () => ({ status: 1 })).error).toMatch(/npm install -g drishya@1\.2\.3 failed/);
+    expect(installGlobally('1.2.3', (args) => args[0] === 'root' ? { status: 0, stdout: `${join(root, 'nowhere')}\n` } : { status: 0 }).error).toMatch(/missing/);
+    expect(installGlobally('1.2.3', () => ({ status: null, error: 'ENOENT' })).error).toMatch(/ENOENT/);
+
+    // `setup --install` installs, then registers for the installed copy, into a temporary home.
+    const home = join(root, 'home');
+    mkdirSync(home);
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = home; process.env.USERPROFILE = home;
+    const lines: string[] = [];
+    const log = console.log; console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+    try { await setupCommand(['--harness', 'claude-code', '--install'], () => ({ cliPath: cli })); }
+    finally { console.log = log; process.env.HOME = saved.HOME; process.env.USERPROFILE = saved.USERPROFILE; }
+    expect(lines.join('\n')).toContain('npm install -g drishya@');
+    const settingsPath = join(process.env.DRISHYA_CLAUDE_HOME ?? join(home, '.claude'), 'settings.json'); // the test setup points it at a synthetic home
+    const settings = readFileSync(settingsPath, 'utf8');
+    expect(settings).toContain(JSON.stringify(cli).slice(1, -1)); // the installed copy, as the JSON file spells it
+    // And a failed install stops before any file is written.
+    const home2 = join(root, 'home2'); mkdirSync(home2);
+    process.env.HOME = home2; process.env.USERPROFILE = home2;
+    console.log = () => {};
+    process.exitCode = 0;
+    try { await setupCommand(['--harness', 'claude-code', '--install'], () => ({ error: 'npm said no' })); }
+    finally { console.log = log; process.env.HOME = saved.HOME; process.env.USERPROFILE = saved.USERPROFILE; }
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(readFileSync(settingsPath, 'utf8')).toBe(settings); // nothing was written for the copy that is not there
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

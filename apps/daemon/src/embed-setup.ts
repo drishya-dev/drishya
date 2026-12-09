@@ -1,9 +1,11 @@
 // Explicit opt-in CLI setup (`drishya setup`): installs or removes zero-LLM prompt hooks for Claude Code, Codex, and Antigravity.
 // Never invoked by serve, embed, open, embed-mcp, observers, controllers, or npm lifecycle scripts; never touches session journals or credentials.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { VERSION } from './app.ts';
 import type { HookHarness } from './embed-hook.ts';
 
 export interface SetupEnv {
@@ -391,7 +393,34 @@ export function runSetup(
   return results;
 }
 
-export async function setupCommand(rest: string[]): Promise<void> {
+/**
+ * `npx drishya setup` runs a copy in npx's temporary cache. Hooks written for that copy would point at a folder npm clears,
+ * so the copy has to be installed for real first.
+ */
+export function inNpxCache(path: string): boolean {
+  return /[\\/]_npx[\\/]/.test(path);
+}
+
+export interface InstallResult { cliPath?: string; error?: string }
+export type RunNpm = (args: string[]) => { status: number | null; stdout?: string; error?: string };
+
+const runNpm: RunNpm = (args) => {
+  const r = spawnSync('npm', args, { encoding: 'utf8', timeout: 5 * 60_000, windowsHide: true, shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+  return { status: r.status, stdout: r.stdout, ...(r.error ? { error: r.error.message } : {}) };
+};
+
+/** `npm install -g drishya@<this version>`, then the installed copy's CLI path. Nothing is written to any harness here. */
+export function installGlobally(version: string, run: RunNpm = runNpm): InstallResult {
+  const install = run(['install', '-g', `drishya@${version}`]);
+  if (install.error || install.status !== 0) return { error: `npm install -g drishya@${version} failed${install.error ? ` (${install.error})` : ''}. Install it yourself, then run drishya setup.` };
+  const root = run(['root', '-g']);
+  const base = root.status === 0 ? (root.stdout ?? '').trim().split(/\r?\n/).pop() : '';
+  if (!base) return { error: 'npm did not say where it installed Drishya. Run drishya setup from the installed copy.' };
+  const cliPath = join(base, 'drishya', 'apps', 'daemon', 'src', 'cli.mjs');
+  return existsSync(cliPath) ? { cliPath } : { error: `Drishya was installed but ${cliPath} is missing. Run drishya setup from the installed copy.` };
+}
+
+export async function setupCommand(rest: string[], install: (version: string) => InstallResult = installGlobally): Promise<void> {
   const { values } = parseArgs({
     args: rest,
     allowPositionals: false,
@@ -402,6 +431,7 @@ export async function setupCommand(rest: string[]): Promise<void> {
       json: { type: 'boolean' },
       project: { type: 'boolean' },
       link: { type: 'boolean' },
+      install: { type: 'boolean' },
     },
   });
   let targets: HookHarness[];
@@ -413,7 +443,23 @@ export async function setupCommand(rest: string[]): Promise<void> {
     throw new Error(`Unknown harness "${values.harness}" (expected all, claude-code, codex, or antigravity)`);
   }
   const projectRoot = values.project ? findProjectRoot(process.cwd()) : undefined;
-  const actions = runSetup(targets, { remove: !!values.remove, dryRun: !!values.print }, { ...(projectRoot ? { projectRoot } : {}), ...(values.link ? { link: true } : {}) });
+  // One step from nothing: `npx drishya setup` (or `drishya setup --install`) installs Drishya globally, then registers the
+  // hooks and skills for that installed copy. Not on --print or --remove, which write and install nothing.
+  let installedCli: string | undefined;
+  const fromCache = inNpxCache(envDefaults().cliPath);
+  if (!values.remove && !values.print && (values.install || fromCache)) {
+    console.log(`  installing  npm install -g drishya@${VERSION}`);
+    const result = install(VERSION);
+    if (result.error || !result.cliPath) {
+      console.log(`  ${result.error ?? 'Drishya could not be installed.'}`);
+      process.exitCode = 1;
+      return;
+    }
+    installedCli = result.cliPath;
+  } else if (fromCache && values.print) {
+    console.log('  (running from npx: setup would first run npm install -g drishya@' + VERSION + ')');
+  }
+  const actions = runSetup(targets, { remove: !!values.remove, dryRun: !!values.print }, { ...(projectRoot ? { projectRoot } : {}), ...(values.link ? { link: true } : {}), ...(installedCli ? { cliPath: installedCli } : {}) });
   if (values.json) {
     process.stdout.write(JSON.stringify({ ok: true, actions }) + '\n');
     return;
