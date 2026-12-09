@@ -20,7 +20,7 @@ const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const HELP = `drishya ${VERSION} — see what your coding agents did.
 
   drishya serve [--port 7878] [--no-open] [--dev]   start the local app
-  drishya setup [--harness H] [--remove] [--print]   install/remove zero-LLM /drishya hooks (claude-code, codex, antigravity)
+  drishya setup [--harness H] [--project] [--link] [--remove] [--print]   install/remove zero-LLM /drishya hooks (claude-code, codex, antigravity)
   drishya open [--session ID] [--harness H] [--print]   open this folder's newest session in your browser: no agent, no model call
   drishya embed [--json] --latest --cwd DIR [--open]          open this checkout's newest session in a side pane (prints a one-use link)
   drishya embed --session ID | <recording>           the same for one harness session ID or Drishya recording
@@ -50,7 +50,8 @@ export async function main() {
   if (cmd === 'hook') {
     const { isHookHarness, runHookStdin } = await import('./embed-hook.ts');
     const harness = rest[0];
-    if (!isHookHarness(harness) || rest.length !== 1) throw new Error('usage: drishya hook <claude-code|codex|antigravity>');
+    const link = rest[1] === '--link';
+    if (!isHookHarness(harness) || rest.length !== (link ? 2 : 1)) throw new Error('usage: drishya hook <claude-code|codex|antigravity> [--link]');
     const entry = process.argv[1]!;
     return runHookStdin(harness, (args, cwd, timeoutMs) => new Promise((resolveRun) => {
       let settled = false;
@@ -71,7 +72,7 @@ export async function main() {
       }, timeoutMs);
       child.on('error', () => done({ status: null, failed: true }));
       child.on('close', (code) => done({ status: code, stdout }));
-    }));
+    }), link);
   }
   if (cmd === 'setup') return (await import('./embed-setup.ts')).setupCommand(rest);
   if (cmd === 'embed') return embedCommand(rest);

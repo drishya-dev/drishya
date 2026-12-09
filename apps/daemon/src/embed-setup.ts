@@ -16,6 +16,8 @@ export interface SetupEnv {
   platform?: NodeJS.Platform;
   /** Write into this repository's harness folders instead of the user-level ones. */
   projectRoot?: string;
+  /** The hook puts a one-use pane link in its message instead of starting the system browser. */
+  link?: boolean;
 }
 
 export interface SetupAction {
@@ -84,7 +86,7 @@ function updateManagedSkillFile(
   return 'installed';
 }
 
-function envDefaults(overrides: SetupEnv = {}): Required<Omit<SetupEnv, 'projectRoot'>> & { projectRoot?: string } {
+function envDefaults(overrides: SetupEnv = {}): Required<Omit<SetupEnv, 'projectRoot' | 'link'>> & { projectRoot?: string } {
   const home = overrides.home ?? process.env.HOME ?? process.env.USERPROFILE ?? homedir();
   const claudeHome = overrides.claudeHome ?? process.env.DRISHYA_CLAUDE_HOME ?? join(home, '.claude');
   const codexHome = overrides.codexHome ?? process.env.DRISHYA_CODEX_HOME ?? process.env.CODEX_HOME ?? join(home, '.codex');
@@ -167,13 +169,14 @@ function cmdQuote(s: string): string {
 }
 
 /** Format the shell invocation each harness's hook runner expects on this platform. */
-export function hookCommandFor(harness: HookHarness, nodePath: string, cliPath: string, platform: NodeJS.Platform = process.platform): string {
+export function hookCommandFor(harness: HookHarness, nodePath: string, cliPath: string, platform: NodeJS.Platform = process.platform, link = false): string {
+  const tail = `hook ${harness}${link ? ' --link' : ''}`;
   if (platform === 'win32') {
     // Codex on Windows executes hook commands inside PowerShell, which requires `& '...'` to invoke quoted paths.
-    if (harness === 'codex') return `& ${psQuote(nodePath)} ${psQuote(cliPath)} hook codex`;
-    return `${cmdQuote(nodePath)} ${cmdQuote(cliPath)} hook ${harness}`;
+    if (harness === 'codex') return `& ${psQuote(nodePath)} ${psQuote(cliPath)} ${tail}`;
+    return `${cmdQuote(nodePath)} ${cmdQuote(cliPath)} ${tail}`;
   }
-  return `${posixQuote(nodePath)} ${posixQuote(cliPath)} hook ${harness}`;
+  return `${posixQuote(nodePath)} ${posixQuote(cliPath)} ${tail}`;
 }
 
 function isDrishyaHookCommand(command: unknown, harness: HookHarness): boolean {
@@ -316,7 +319,7 @@ export function runSetup(
 
   const root = env.projectRoot;
   for (const harness of harnesses) {
-    const command = remove ? '' : hookCommandFor(harness, env.nodePath, env.cliPath, env.platform);
+    const command = remove ? '' : hookCommandFor(harness, env.nodePath, env.cliPath, env.platform, !!envOverrides.link);
     // A project skill is committed-looking text: it names `drishya` on PATH, never this machine's absolute paths.
     const skillCli = root ? '' : env.cliPath;
     const skill = remove ? '' : skillContentFor(harness, env.nodePath, skillCli, env.platform);
@@ -372,6 +375,7 @@ export async function setupCommand(rest: string[]): Promise<void> {
       print: { type: 'boolean' },
       json: { type: 'boolean' },
       project: { type: 'boolean' },
+      link: { type: 'boolean' },
     },
   });
   let targets: HookHarness[];
@@ -383,7 +387,7 @@ export async function setupCommand(rest: string[]): Promise<void> {
     throw new Error(`Unknown harness "${values.harness}" (expected all, claude-code, codex, or antigravity)`);
   }
   const projectRoot = values.project ? findProjectRoot(process.cwd()) : undefined;
-  const actions = runSetup(targets, { remove: !!values.remove, dryRun: !!values.print }, projectRoot ? { projectRoot } : {});
+  const actions = runSetup(targets, { remove: !!values.remove, dryRun: !!values.print }, { ...(projectRoot ? { projectRoot } : {}), ...(values.link ? { link: true } : {}) });
   if (values.json) {
     process.stdout.write(JSON.stringify({ ok: true, actions }) + '\n');
     return;

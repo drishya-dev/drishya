@@ -42,7 +42,21 @@ function blockReply(reason: string): string {
   return JSON.stringify({ decision: 'block', reason }) + '\n';
 }
 
-export async function processHook(harness: HookHarness, rawInput: string, runOpen: RunOpenFn): Promise<string> {
+/** The one-use pane link `drishya open --print --json` printed, when it is a loopback link with a launch code. */
+function linkFrom(res: HookRunResult): string | undefined {
+  try {
+    const url = (JSON.parse(res.stdout ?? '') as { url?: unknown }).url;
+    if (typeof url !== 'string' || url.length > 600) return undefined;
+    const u = new URL(url);
+    return u.protocol === 'http:' && u.hostname === '127.0.0.1' && /^#launch=[A-Za-z0-9_-]{43}$/.test(u.hash) ? u.href : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * With `link`, the hook does not start the system browser: its message carries the one-use link (valid 60 seconds), for a host
+ * app that opens links in its own pane. The link lands in the host's transcript, so this is opt-in (`drishya setup --link`).
+ */
+export async function processHook(harness: HookHarness, rawInput: string, runOpen: RunOpenFn, link = false): Promise<string> {
   let input: Record<string, unknown>;
   try {
     const parsed = JSON.parse(rawInput);
@@ -61,9 +75,11 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
     }
     const workspace = Array.isArray(input.workspacePaths) ? input.workspacePaths[0] : (input.cwd ?? input.workspacePath);
     const cwd = validCwd(workspace) ? workspace : tmpdir();
-    const res = await runOpen(['open', '--session', sessionId, '--harness', 'antigravity'], cwd, 60_000);
+    const res = await runOpen(['open', '--session', sessionId, '--harness', 'antigravity', ...(link ? ['--print'] : [])], cwd, 60_000);
     if (res.timedOut) return antigravityReply('Drishya took too long to open. Run `drishya open` with this session ID in a terminal to retry.');
     if (res.failed || res.status !== 0) return antigravityReply(whyFailed(res, 'Drishya could not open this Antigravity session. Check the installation and retry in a terminal.'));
+    const pane = link ? linkFrom(res) : undefined;
+    if (link) return antigravityReply(pane ? `Drishya: open this link within 60 seconds: ${pane}` : whyFailed(res, 'Drishya could not make a link for this session.'));
     return antigravityReply('Opened this Antigravity session in your system browser.');
   }
 
@@ -78,9 +94,13 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
   if (!validCwd(input.cwd)) {
     return blockReply('Drishya needs the current checkout directory; no view was opened.');
   }
-  const res = await runOpen(['open', '--session', sessionId, '--harness', harness], input.cwd, 60_000);
+  const res = await runOpen(['open', '--session', sessionId, '--harness', harness, ...(link ? ['--print'] : [])], input.cwd, 60_000);
   if (res.timedOut) return blockReply('Drishya took too long to open. Run drishya open with this session ID in a terminal to retry.');
   if (res.failed || res.status !== 0) return blockReply(whyFailed(res, 'Drishya could not open this session. Check the installation and retry in a terminal.'));
+  if (link) {
+    const pane = linkFrom(res);
+    return blockReply(pane ? `Drishya: open this link within 60 seconds: ${pane}` : whyFailed(res, 'Drishya could not make a link for this session.'));
+  }
   return blockReply(`Opened this ${label} session in your system browser.`);
 }
 
@@ -88,9 +108,9 @@ export function isHookHarness(value: unknown): value is HookHarness {
   return value === 'claude-code' || value === 'codex' || value === 'antigravity';
 }
 
-export async function runHookStdin(harness: HookHarness, runOpen: RunOpenFn): Promise<void> {
+export async function runHookStdin(harness: HookHarness, runOpen: RunOpenFn, link = false): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-  const out = await processHook(harness, Buffer.concat(chunks).toString('utf8'), runOpen);
+  const out = await processHook(harness, Buffer.concat(chunks).toString('utf8'), runOpen, link);
   if (out) process.stdout.write(out);
 }

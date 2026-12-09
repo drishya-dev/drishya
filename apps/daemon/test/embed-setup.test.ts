@@ -134,3 +134,11 @@ it('--project writes into the repository\'s own harness folders, lists every fil
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('--link writes the hook command with --link, and only then', () => {
+  expect(hookCommandFor('claude-code', '/usr/bin/node', '/opt/d/cli.mjs', 'linux', true)).toBe("'/usr/bin/node' '/opt/d/cli.mjs' hook claude-code --link");
+  const node = 'C:\\Program Files\\nodejs\\node.exe';
+  const cli = 'C:\\Users\\Alice\\cli.mjs';
+  expect(hookCommandFor('codex', node, cli, 'win32', true)).toBe(`& '${node}' '${cli}' hook codex --link`);
+  expect(hookCommandFor('claude-code', '/usr/bin/node', '/opt/d/cli.mjs', 'linux')).not.toMatch(/--link/);
+});

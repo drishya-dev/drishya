@@ -96,3 +96,22 @@ it('a failed open tells the person why in the hook\'s own words, never with capt
     expect(await ask(async () => ({ status: 1, stdout: 'not json' }))).toMatch(/Check the installation/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('with --link the hook does not start the browser: it carries the one-use loopback link, and nothing else', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-link-'));
+  try {
+    const code = 'A'.repeat(43);
+    const calls: string[][] = [];
+    const run = (url: string) => async (args: string[]) => { calls.push(args); return { status: 0, stdout: JSON.stringify({ url, recordingId: 'rec-1234567890' }) + '\n' }; };
+    const ask = async (r: ReturnType<typeof run>) => JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), r, true)).reason as string;
+    expect(await ask(run(`http://127.0.0.1:7878/#launch=${code}`))).toBe(`Drishya: open this link within 60 seconds: http://127.0.0.1:7878/#launch=${code}`);
+    expect(calls[0]).toContain('--print');
+    // A link that is not a loopback launch link is never repeated into the transcript.
+    expect(await ask(run(`https://example.com/#launch=${code}`))).toMatch(/could not make a link/);
+    expect(await ask(run('http://127.0.0.1:7878/#launch=short'))).toMatch(/could not make a link/);
+    // Without --link the hook still opens the system browser.
+    const plain = JSON.parse(await processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: 'claude-sess-1234', cwd: root }), async (args) => { calls.push(args); return { status: 0 }; })).reason as string;
+    expect(plain).toMatch(/system browser/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
