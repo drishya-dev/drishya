@@ -63,8 +63,9 @@ test('content-layout checks start collapsed even after a previous reading saved 
 
 /** Elements inside the card's body that are wider than their box (a horizontal scroll or a clipped line). */
 const overflowing=(el:Locator)=>el.evaluate(card=>[...card.querySelectorAll<HTMLElement>('.op-body, .op-body *, .op-expanded, .op-expanded *')].filter(e=>!e.closest('.captured-result-views')&&(e.scrollWidth>e.clientWidth+1&&getComputedStyle(e).display!=='inline'&&getComputedStyle(e).overflowX!=='visible'||e.getBoundingClientRect().right>card.getBoundingClientRect().right+1)).map(e=>`${e.tagName}.${e.className}`));
-/** Collapsed content hidden behind a scrollbar of its own (an older fixed-height box): only the whole-line clamps may hide text. */
-const scrollBoxes=(el:Locator)=>el.evaluate(card=>[...card.querySelectorAll<HTMLElement>('.op-body, .op-body *')].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)&&e.scrollHeight>e.clientHeight+1).map(e=>`${e.tagName}.${e.className}`));
+/** Collapsed content hidden behind a scrollbar of its own (an older fixed-height box): only the whole-line clamps may hide text
+ * (and, since #587, scroll it at rest). */
+const scrollBoxes=(el:Locator)=>el.evaluate(card=>[...card.querySelectorAll<HTMLElement>('.op-body, .op-body *')].filter(e=>!e.matches('.line-clamp[data-clamped]')&&/auto|scroll/.test(getComputedStyle(e).overflowY)&&e.scrollHeight>e.clientHeight+1).map(e=>`${e.tagName}.${e.className}`));
 /** Text lines of a node: one entry per visual line, from the real layout. */
 const LINES=`(root)=>{const r=document.createRange(),w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),boxes=[];for(let t=w.nextNode();t;t=w.nextNode()){if(!t.data.trim())continue;r.selectNodeContents(t);for(const b of r.getClientRects())if(b.height>0&&b.width>0)boxes.push({top:b.top,bottom:b.bottom});}boxes.sort((a,b)=>a.top-b.top);const out=[];for(const b of boxes){const l=out.at(-1);if(l&&b.top<l.bottom-1)l.bottom=Math.max(l.bottom,b.bottom);else out.push({...b});}return out;}`;
 /** Every clamped preview in a card ends exactly on a line boundary: no text line is cut by its box. */
@@ -125,6 +126,39 @@ for(const width of [1440,600]){
    await expect(el.locator('.line-clamp[data-clamped]')).toHaveCount(0);
    await expect(el.locator('.cmd code').first()).toContainText('sync-tasks.ts --check');
    await el.locator('.op-expand').click();
+  });
+
+  test('collapsed previews scroll at rest, without hover reading, and lift their fade once scrolled',async({page})=>{
+   await open(page,width);
+   // #587: every bounded region of a collapsed card (a cut body, a whole-line clamp from the start) scrolls with the wheel at rest.
+   const selector='article.op:not(.expanded) .op-body[data-cut], article.op:not(.expanded) .line-clamp[data-clamped]:not([data-from=end])';
+   // Tag each box once: the set of matching boxes can change while the page reacts, so an index would not stay on one element.
+   const count=await page.locator(selector).evaluateAll(bs=>{bs.forEach((b,i)=>b.setAttribute('data-scroll-probe',String(i)));return bs.length;});
+   expect(count,'the fixture has bounded previews').toBeGreaterThan(0);
+   for(let i=0;i<count;i++){
+    const box=page.locator(`[data-scroll-probe="${i}"]`),el=box.locator('xpath=ancestor::article[contains(@class,"op")][1]');
+    await settle(page,el);
+    // A just-opened session may still be catching up to the latest step: wheel only once the history and this box hold still.
+    // A catch-up scroll can carry the box out of view again, so bring it back once still and check the pointer lands on it.
+    const still=async()=>{let last='',same=0;await expect.poll(async()=>{const now=JSON.stringify([await box.boundingBox(),await page.locator('.history').evaluate(h=>[h.scrollTop,h.scrollHeight])]);same=now===last?same+1:0;last=now;return same>=3;},{intervals:[150],timeout:8000}).toBe(true);};
+    await still();await box.scrollIntoViewIfNeeded();await still();
+    if(await box.evaluate(b=>b.scrollHeight<=b.clientHeight+1))continue;
+    expect(await box.evaluate(b=>getComputedStyle(b).overflowY),`box ${i} scrolls`).toBe('auto');
+    // Note the card's hover state when the first scroll lands: the wheel must work before any hover dwell.
+    await box.evaluate(b=>{(window as unknown as {firstScroll?:unknown}).firstScroll=undefined;b.addEventListener('scroll',()=>{(window as unknown as {firstScroll?:unknown}).firstScroll??=b.closest('article')!.getAttribute('data-hover-reading');},{once:true});});
+    const at=(await box.boundingBox())!;
+    // Near the top-left corner: inside the box itself (a body's padding), not over a nested scroller.
+    expect(await box.evaluate((b,p)=>b.contains(document.elementFromPoint(p.x,p.y)),{x:at.x+3,y:at.y+3}),`box ${i} is under the pointer`).toBe(true);
+    await page.mouse.move(at.x+3,at.y+3);await page.mouse.wheel(0,400);
+    await expect.poll(()=>box.evaluate(b=>b.scrollTop),{message:`box ${i} scrolled`}).toBeGreaterThan(0);
+    expect(await page.evaluate(()=>(window as unknown as {firstScroll?:unknown}).firstScroll),`box ${i} scrolled before hover reading`).toBeNull();
+    // Scrolled away from rest, the whole-line fade lifts, so the last line is not dimmed or hidden.
+    await expect(box).toHaveAttribute('data-scrolled','');
+    await box.evaluate(b=>{b.scrollTop=b.scrollHeight;});
+    await expect.poll(()=>box.evaluate(b=>{const m=getComputedStyle(b).maskImage;return m==='none'||!m.includes('0.42');})).toBe(true);
+    await box.evaluate(b=>{b.scrollTop=0;});
+    await expect(box).not.toHaveAttribute('data-scrolled','');
+   }
   });
 
   test('a heredoc keeps its line structure and copies back as written',async({page})=>{
