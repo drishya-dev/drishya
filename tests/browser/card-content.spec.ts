@@ -161,6 +161,33 @@ for(const width of [1440,600]){
    }
   });
 
+
+  test('scrolling up inside a collapsed command keeps Follow on',async({page})=>{
+   await page.addInitScript(()=>localStorage.setItem('drishya.hoverReading','0'));
+   await open(page,width);
+   const box=card(page,'shell',1).locator('.cmd-clamp[data-clamped]');
+   const follow=page.getByRole('switch',{name:'Automatically follow new work'});
+   const history=page.locator('.history');
+   await box.scrollIntoViewIfNeeded();
+   await expect(follow).toHaveAttribute('aria-checked','true');
+   const end=await box.evaluate(b=>{
+    b.scrollTop=b.scrollHeight;
+    return b.scrollTop;
+   });
+   expect(end).toBeGreaterThan(12);
+   await expect(box).toHaveAttribute('data-scrolled','');
+   await box.scrollIntoViewIfNeeded();
+   const bounds=(await box.boundingBox())!;
+   const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2;
+   expect(await box.evaluate((b,p)=>b.contains(document.elementFromPoint(p.x,p.y)),{x,y})).toBe(true);
+   const historyTop=await history.evaluate(b=>b.scrollTop);
+   await page.mouse.move(x,y);
+   await page.mouse.wheel(0,-12);
+   await expect.poll(()=>box.evaluate(b=>b.scrollTop)).toBeLessThan(end);
+   expect(await follow.getAttribute('aria-checked')).toBe('true');
+   expect(await history.evaluate(b=>b.scrollTop)).toBe(historyTop);
+  });
+
   test('a heredoc keeps its line structure and copies back as written',async({page})=>{
    await open(page,width);
    const el=card(page,'shell',1);await settle(page,el);await frame(el,`shell-heredoc-${width}`);
