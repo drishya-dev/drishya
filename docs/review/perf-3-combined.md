@@ -76,9 +76,21 @@ In all six probe runs, on both trees, the history worker appended the first part
 
 A possible fix is to refold only when the new root actually changes that namespace. It has not been tried here, and it needs the fold's parity tests. It matters outside this benchmark: any live append that first names a new directory on a large recording pays the same full refold.
 
+## #586 on its own at 166 MB
+
+A further scratch copy of the benchmark recorded animation frames only between the append and the visible update. Four alternating pairs at 166 MB, main + #584 against main + #584 + #586:
+
+| Measure, median of 4 (range) | #584 only | #584 + #586 |
+| --- | --- | --- |
+| Visible update | 7.23 s (4.66–7.65) | 7.11 s (4.92–7.43) |
+| Frame p95 during the append | 467 ms (333–550) | 492 ms (383–550) |
+| DOM nodes after the update | 1,747 | 1,747 |
+
+No difference is measurable on this journal, in either direction. Remount counts were not measured here. This also clears #586 of the higher heartbeat-window frame p95 the combined tree showed against main at 166 MB (set B: 150–183 ms against 67–83 ms).
+
 ## Limits
 
 - Two journals, both Codex, on one Windows machine. The 348 MB reference was not run.
 - The 16 MiB burst is the only append shape measured.
 - RSS includes the in-process Playwright client and daemon workers, not Chromium's processes, as in the baseline.
-- #586's effect alone was not isolated; its remount counts were not remeasured.
+- #586's remount counts were not remeasured, and its effect alone was measured at 166 MB only.
