@@ -249,7 +249,7 @@ export async function main() {
 /**
  * `drishya serve` while another Drishya already holds this data folder: ask it for a one-use link instead of opening a
  * second writer on the same database. Returns false when none runs. An embed worker that is reused stops by itself once no
- * pane has looked at it for ten minutes; a `serve` stays until stopped.
+ * pane has looked at it for ten minutes (24 hours while a remembered pane exists); a `serve` stays until stopped.
  */
 async function reuseRunning(home: string, values: { port?: string; dev?: boolean; 'no-open'?: boolean }, waitMs = 0): Promise<boolean> {
   const { findInstance, askInstance } = await import('./embed-instance.ts');
@@ -264,7 +264,7 @@ async function reuseRunning(home: string, values: { port?: string; dev?: boolean
   console.log(`\n  Drishya ${VERSION} — already running (pid ${instance.pid}, port ${instance.port}); reusing it.\n`);
   console.log(`  Open:  ${url}   (single-use, expires in 2 minutes)`);
   if (values.port && Number(values.port) !== instance.port) console.log(`  Note:  you asked for port ${values.port}; this data folder is served on port ${instance.port}.`);
-  if (instance.kind === 'embed-worker') console.log('  This one was started by an open view and stops by itself ten minutes after the last pane closes.');
+  if (instance.kind === 'embed-worker') console.log('  This one was started by an open view and stops by itself ten minutes after the last pane closes (24 hours while a remembered pane exists).');
   console.log(`  Data:  ${home}\n`);
   if (!values['no-open']) openBrowser(url);
   return true;
@@ -327,7 +327,7 @@ async function openCommand(rest: string[]) {
 
 /**
  * EMBED: prints exactly one JSON line. The view lives in the one Drishya for this data folder (a detached worker, started
- * only when none runs, that stops by itself once no pane has looked at it for ten minutes), so an agent's shell call returns
+ * only when none runs, that stops by itself once no pane has looked at it for ten minutes, 24 hours while a remembered pane exists), so an agent's shell call returns
  * at once. `--attach` ties a worker this call had to start to this process, and `--open` hands the one-use link to the
  * system browser instead of stdout.
  */

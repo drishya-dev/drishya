@@ -20,9 +20,9 @@ Already installed? `drishya setup` alone is the second step. `drishya setup --in
 |---|---|---|---|
 | **Claude desktop app** (Code tab) | First open: `drishya setup` prints a one-use link to open once in the Browser pane (no model), or the hook steps aside and the skill opens it (one turn). After that the pane is remembered (read-only): the hook switches an open pane to this session, or, when the pane is closed, tells you to open it (Ctrl+Shift+B) and the saved tab lands on the session | After the first open: none | The app's Browser pane |
 | **Claude Code CLI** | The hook blocks the prompt and opens the system browser | None | The system browser (a terminal has no pane) |
-| **Codex app** | Treated as a pane host (see below). Same as above: a remembered pane is switched by the hook (after Review hooks approval); otherwise the hook steps aside and the skill (`$drishya` or `@drishya`) opens it | After the first open: none | The app's Browser (not run) |
+| **Codex app** | Treated as a pane host (see below). The hook switches a remembered pane, but **only while the hook is reviewed**: a new or changed hook is skipped until you trust it again, and then `/drishya` is an ordinary model turn ([why](#codex-how-drishya-is-typed-and-what-must-be-approved)). Without a hook, open the fixed address in the app's Browser | None with a reviewed hook (not yet seen end to end); one without it | The app's Browser (not run) |
 | **Codex CLI** | The hook opens the system browser | None | The system browser |
-| **Antigravity** | The `/drishya` skill runs `drishya open`; there is no hook | Yes | The system browser: the IDE has no embedded browser |
+| **Antigravity** | The `/drishya` skill runs `drishya open`; there is no hook. Model-free: type `drishya` in its terminal. A panel inside the editor is [not possible today](#antigravity-why-there-is-no-panel-extension-10-december) | Yes with `/drishya`; none from the terminal | The system browser |
 | Any terminal | `drishya` or `drishya open` | None | The system browser |
 
 When the session cannot be named (a brand-new session has no journal until its first reply), the skill uses `--home-if-missing`: the link opens Drishya's home page in the same pane and you pick the session there. `drishya open --home` does the same on demand, and `--system-browser` forces a window.
@@ -44,6 +44,7 @@ When no pane is connected (the first `/drishya`, a closed pane, no Drishya runni
 The switch above only reaches a pane that is open and connected. To make `/drishya` model-free even when the pane was closed, a pane the person opened once is **remembered**, read-only:
 
 - **One address.** The one Drishya per data folder prefers port 7878 (the `drishya serve` default, so serve and embed share it), and uses a random free port only when 7878 is taken; `drishya setup` then says so, because a saved tab cannot reconnect on another port. `DRISHYA_EMBED_PORT` picks another preferred port, 0 means random (the test suites use 0 so they never bind 7878).
+- **The address keeps answering.** The background Drishya normally stops ten minutes after the last view closes. While a remembered pane exists it stays up for 24 hours after the last view or request (`DRISHYA_EMBED_KEEP_ALIVE_MS`; 0 turns this off), so a saved tab or a bookmark of `http://127.0.0.1:7878/?embed=1` works through a working day. Revoking every pane, or `drishya setup --remove`, ends it. It listens on loopback only and sends nothing. Chosen over starting at login: that would add an operating-system startup entry for something used only while an agent app is open. So **after a restart of the computer, or a day without use, nothing listens** until `/drishya` or `drishya` runs.
 - **The grant.** Redeeming a one-use `#launch=` code also sets `drishya_pane`: 32 random bytes, HttpOnly, SameSite=Strict, Path=/, 30 days from its last use. Only its SHA-256 is stored, in `<data folder>/embed-discovery/pane-grants-v1.json` (the owner-only folder, written atomically with mode 0600); the cookie is never written anywhere on the computer, logged, or put in a URL. At most eight grants exist; the oldest is replaced.
 - **What it can do.** It signs in only an allow-list of reads (`paneMayCall` in `server.ts`): the session list and each session's captured history, the change stream, the status of the controller and workspace (never their actions), the repository map, `history` paging, and the `refresh`/`live` calls that only keep this program's own copy current. Every other route, including prompts, approvals, interrupts, workspace reading, settings, export, import, Git, working-tree files, and the grants list itself, answers 403. The allow-list is closed by default: a route added later is unavailable to a pane until someone adds it. The Host and Origin checks, CORS and SameSite apply to it as to any request. `tests/security/19-pane-grant.test.ts` walks every route the server has and checks that the grant opens exactly the allow-list.
 - **Why this is acceptable.** Anything that could take the cookie (code running as this user, reading the Browser pane's profile) can already read the harness journals directly, and other OS users cannot read the profile or the data folder. Web pages are stopped by SameSite=Strict, the Host/Origin checks and CORS.
@@ -56,10 +57,18 @@ The switch above only reaches a pane that is open and connected. To make `/drish
 
 ### Codex: how `/drishya` is typed, and what must be approved
 
-- The Codex docs say `prompt` in `UserPromptSubmit` is "User prompt that's about to be sent". They do **not** say whether a skill mention reaches the hook as typed or rewritten. The hook therefore accepts the whole prompt being just `/drishya`, `$drishya` or `@drishya`, or a Markdown link whose text is one of those; a prompt with any other words goes to the model untouched. Scanning this PC's 7 local Codex rollouts (shapes only) found one user message with an `@name` token and one with a `<skill>` block: too few to say what the app sends for a mention, so this is not a guarantee.
+- The Codex docs say `prompt` in `UserPromptSubmit` is "User prompt that's about to be sent". They do **not** say whether a skill mention reaches the hook as typed or rewritten. The Codex app's prompt history on one PC (10 December, shapes only) held a skill mention as a Markdown link, `[$drishya](<path>/SKILL.md)`. The hook therefore accepts the whole prompt being just `/drishya`, `$drishya` or `@drishya`, or such a link, Windows paths included; a prompt with any other words goes to the model untouched. That the hook's `prompt` carries the same text as the history is **not verified**.
 - The docs give `$skill` for the CLI and IDE and `@` for the app, and say enabled skills also appear in the app's slash list. They do not say a skill can register its own slash name, so `/drishya` may not exist in the Codex app; `@drishya` or `$drishya` are the forms to use there.
 - **Hooks need approval.** Non-managed hooks "must be reviewed and trusted before they run": new or changed hooks are skipped until trusted. In the CLI run `/hooks`; the app's page names **Review hooks** in the composer (or Settings > Hooks) for plugin hooks and does not say whether it also covers `~/.codex/hooks.json`. After `drishya setup codex`, review and trust the Drishya hook there; until then only the skill runs.
-- **Not run:** the hook and the skill in the Codex desktop app itself (no account or build here), so the `@drishya` trigger and Review hooks are from the documentation only.
+- **Why the app still took a model turn (read from one PC's Codex files and logs, 9–10 December; ids, times and counts only):**
+  - The app does run hooks: its log shows hook runs on 9 December between 07:33 and 07:49 UTC, and `config.toml` records a reviewed `UserPromptSubmit` hook for two projects' `.codex/hooks.json`.
+  - The hook files were rewritten later that day (12:04 and 13:33 UTC). The five app turns after 12:00, all in those two projects, show **no hook run**.
+  - `~/.codex/hooks.json`, which covers every other folder, has **no recorded review at all**, so it is skipped everywhere else.
+  - This matches "skipped until trusted". It is an inference: Codex does not log the skip, and the hash cannot be recomputed here.
+  - **What to do:** after `drishya setup`, open Review hooks and trust the Drishya hook. `setup` now says when it has just changed the hook, or finds no review for it (it reads `config.toml`, never writes it).
+- No environment variable marking the app is documented, and none was observed. The app's session files say `originator: Codex Desktop`, which a hook is not given.
+- A public report says a trusted user-level `UserPromptSubmit` hook did not run in Codex Desktop on Windows while the CLI ran it ([openai/codex#65819](https://github.com/openai/codex/issues/65819), 5 December, no maintainer reply). If review does not help, use the app's Browser: open `http://127.0.0.1:7878/?embed=1` (after one pane was opened there from a link). No model call; it shows the newest session.
+- **Not verified:** a Drishya hook run seen end to end in the app after review, the block message as the app shows it, and the app's Browser keeping the cookie.
 
 ### Which `drishya` the skills and hooks run
 
@@ -94,6 +103,30 @@ What the vendors' own pages say, and what was run. Where a page does not say, th
 - "Antigravity IDE doesn't include a built-in browser": `/browser` drives the user's local Chrome through the DevTools MCP server. A built-in side-panel browser exists only in the separate Antigravity App (v2.30+). Not stated: that a chat link opens in an IDE pane; no URL-opening tool is named. So Drishya treats Antigravity as a terminal host and opens the system browser. **Not run in the GUI.**
 - `PreInvocation` can block a prompt before the model, but it panics upstream (already recorded), so there is no hook. Skills load from `.agents/skills` (workspace, legacy `.agent/skills` still works) and `~/.gemini/config/skills`; plugins from `.agents/plugins/` and `~/.gemini/config/plugins/`, installed with `agy plugin install <git url or path>`. **Not built.**
 
+### Antigravity: why there is no panel extension (10 December)
+
+The idea was a small VS Code-style extension (which would also serve VS Code, Cursor and Windsurf) with a command that shows Drishya in a webview beside the editor. **It cannot work with Drishya's current security contract**, so none ships.
+
+A throwaway extension was run in VS Code 1.149.1 on Windows with a scratch profile, framing pages from a scratch loopback server:
+
+| Page sent | In a webview panel |
+|---|---|
+| Drishya's headers (`X-Frame-Options: DENY`, `frame-ancestors 'none'`) | Blocked: the page never runs |
+| No framing header | Runs (the webview's CSP names the address in `frame-src`) |
+| `frame-ancestors vscode-webview:` alone, or `vscode-file:` alone | Blocked |
+| `frame-ancestors vscode-webview: vscode-file:` | Runs |
+| Cookies from the framed page | Only `SameSite=None; Secure` is sent; `Strict` (Drishya's) and `Lax` are not |
+
+A webview's content is always framed ([webview guide](https://code.visualstudio.com/api/extension-guides/webview): "an `iframe` within VS Code"), and `vscode.env.asExternalUri` changes nothing for a local address.
+
+Drishya refuses framing on purpose ([decision, 14 November](../decisions/log.md); [the EMBED contract, iframe-only hosts](../review/embed-1-in-app.md)). That contract asks for a separate agreement first: one exact validated origin, per-instance opt-in, and a non-cookie credential held in memory. A webview's origin is random for each panel, so the agreement would have to name the `vscode-webview:` and `vscode-file:` schemes instead. Nothing was relaxed.
+
+Also open, whatever is decided:
+
+- **Which Antigravity.** The `Antigravity` 2.39.0 app installed on this PC is not a VS Code build (its package is its own Electron app), so it cannot take such an extension. The same PC's `~/.antigravity/extensions` holds 24 gallery-installed VS Code extensions, left by a VS Code-style editor.
+- Antigravity's docs ([extensions](https://antigravity.google/docs/ide/extensions), [browser](https://antigravity.google/docs/ide/browser), [plugins](https://antigravity.google/docs/plugins)) do not say which extension marketplace the IDE uses or whether it installs a `.vsix`. Its "plugins" (`agy plugin install`) are not VS Code extensions.
+- Nothing was run inside Antigravity.
+
 ### What was run, and what was not
 
 Checked on a Windows PC with real sessions, a scratch Drishya home, and a temporary home for `setup`:
@@ -108,7 +141,7 @@ Checked on a Windows PC with real sessions, a scratch Drishya home, and a tempor
 
 ## One Drishya per home
 
-There is one Drishya process per data folder (`<home>/serve.pid`). `drishya`, `open`, `embed`, the hooks and `embed-mcp` all look for it and ask it for a one-use link; they start a detached one only when none runs, and it stops by itself ten minutes after the last view closes. A `drishya serve` you already run is the same process. Discovery holds no credential: the launcher leaves a one-use claim file in a folder only you can read, the running Drishya consumes it, and the link's code is exchanged for the ordinary HttpOnly session cookie. No token is placed in a URL or in a file a page can read.
+There is one Drishya process per data folder (`<home>/serve.pid`). `drishya`, `open`, `embed`, the hooks and `embed-mcp` all look for it and ask it for a one-use link; they start a detached one only when none runs, and it stops by itself ten minutes after the last view closes (24 hours while a remembered pane exists). A `drishya serve` you already run is the same process. Discovery holds no credential: the launcher leaves a one-use claim file in a folder only you can read, the running Drishya consumes it, and the link's code is exchanged for the ordinary HttpOnly session cookie. No token is placed in a URL or in a file a page can read.
 
 ---
 
@@ -200,7 +233,7 @@ For hosts without private handoff, use the system browser (`systemBrowser: true`
 ## How long it runs
 
 - Through the tool, the view lives as long as the agent session's MCP server.
-- Through `drishya embed`, it runs in the background and stops by itself ten minutes after the last pane closed.
+- Through `drishya embed`, it runs in the background and stops by itself ten minutes after the last pane closed (24 hours while a remembered pane exists).
 - It never touches a `drishya serve` you already run, and the two can be open at once.
 
 ## Narrow panes

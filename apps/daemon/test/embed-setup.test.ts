@@ -334,3 +334,29 @@ it('reads, never edits, Codex config to say whether a hook was reviewed (the [ho
     expect(readFileSync(join(root, 'config.toml'), 'utf8')).toContain('post_tool_use'); // untouched
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('says when the Codex hook it just wrote still needs review, even if an older one was reviewed', async () => {
+  const { setupCommand } = await import('../src/embed-setup.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-codex-review-'));
+  const saved = { home: process.env.DRISHYA_HOME, codex: process.env.DRISHYA_CODEX_HOME, userprofile: process.env.USERPROFILE, homeDir: process.env.HOME };
+  const codex = join(root, '.codex');
+  process.env.DRISHYA_HOME = join(root, 'data'); process.env.DRISHYA_CODEX_HOME = codex; process.env.USERPROFILE = root; process.env.HOME = root;
+  const lines: string[] = [];
+  const log = console.log;
+  const run = async () => { lines.length = 0; console.log = (...a: unknown[]) => { lines.push(a.join(' ')); }; try { await setupCommand(['--harness', 'codex']); } finally { console.log = log; } return lines.join('\n'); };
+  try {
+    expect(await run()).toContain('Codex has not reviewed');
+    // A review is on record, and this run changes nothing: only the soft line.
+    writeFileSync(join(codex, 'config.toml'), `[hooks.state.'${join(codex, 'hooks.json')}:user_prompt_submit:0:0']\ntrusted_hash = "sha256:00"\n`);
+    expect(await run()).toContain('Codex lists a review');
+    // The same record, but the hook is written again: Codex skips a changed hook until it is reviewed.
+    rmSync(join(codex, 'hooks.json'));
+    expect(await run()).toContain('This run changed the hook');
+  } finally {
+    console.log = log;
+    for (const [name, value] of [['DRISHYA_HOME', saved.home], ['DRISHYA_CODEX_HOME', saved.codex], ['USERPROFILE', saved.userprofile], ['HOME', saved.homeDir]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -27,6 +27,8 @@ export interface SetupAction {
   harness: HookHarness;
   target: string;
   status: 'installed' | 'unchanged' | 'removed' | 'would-install' | 'would-remove' | 'absent';
+  /** This run wrote or rewrote the hook itself (Codex skips a changed hook until it is reviewed again). */
+  hookChanged?: boolean;
   command?: string;
   note?: string;
   /** What a printed line calls this action when it is not one harness's (the shared git exclude). */
@@ -369,6 +371,7 @@ export function runSetup(
         target,
         status: combineStatus(hookStatus, skillStatus),
         files: [target, join(skillDir, 'SKILL.md')],
+        hookChanged: hookStatus === 'installed',
         ...(remove ? {} : { command, note: root ? 'Use /drishya or $drishya (trust this project and confirm /hooks once in Codex).' : 'Use /drishya or $drishya (confirm /hooks trust once in Codex CLI).' }),
       });
     } else if (root) {
@@ -594,11 +597,16 @@ export async function setupCommand(rest: string[], install: (version: string) =>
         if (a.harness !== 'codex' || (a.status !== 'installed' && a.status !== 'unchanged')) continue;
         const hooksFile = a.files.find(f => f.endsWith('hooks.json'));
         if (!hooksFile) continue;
-        console.log(codexHookTrust(codexHome, hooksFile) === 'entry'
+        const reviewed = codexHookTrust(codexHome, hooksFile) === 'entry';
+        const how = 'In the Codex app open Review hooks (in the composer, or Settings > Hooks) and trust it; in the CLI run /hooks.';
+        console.log(!reviewed
           ? `
-  Codex lists a review for ${hooksFile}. If you changed that hook (a new path or --link), review it again.`
-          : `
-  Codex has not reviewed ${hooksFile} yet, so it skips it and /drishya takes a model turn. In the Codex app open Review hooks (in the composer, or Settings > Hooks) and trust it; in the CLI run /hooks.`);
+  Codex has not reviewed ${hooksFile} yet, so it skips it and /drishya takes a model turn. ${how}`
+          : a.hookChanged
+            ? `
+  This run changed the hook in ${hooksFile}, so Codex skips it (and /drishya takes a model turn) until you review it again. ${how}`
+            : `
+  Codex lists a review for ${hooksFile}. If /drishya still takes a model turn, review the hook again: ${how}`);
       }
       const { embedPreferredPort } = await import('./embed-runtime.ts');
       if (embedPreferredPort() > 0) console.log(`  If the Codex app runs no hook for you, its Browser can open http://127.0.0.1:${embedPreferredPort()}/?embed=1 (bookmark it): after a pane was opened once from a link, it shows your newest session, with no model call, while Drishya runs (it stays up for 24 hours after a remembered pane was last used).`);

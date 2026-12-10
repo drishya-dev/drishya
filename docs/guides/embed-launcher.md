@@ -8,7 +8,7 @@ For setup in Claude Code or Codex, see [embed.md](embed.md). The [embed contract
 drishya embed --json --session "$NATIVE_SESSION_ID" --harness codex --cwd "$PROJECT"
 # -> {"url":"http://127.0.0.1:PORT/?embed=1&recording=rec_…#launch=<one-use code>","port":PORT,"recordingId":"rec_…","mode":"top-level"}
 # Load `url` once as a top-level page in your webview or browser tab (never an iframe). The code signs in once, for 60 s.
-# The page swaps it for an HttpOnly cookie and cleans the address bar. The view stops by itself 10 minutes after the pane closes.
+# The page swaps it for an HttpOnly cookie and cleans the address bar. The view stops by itself 10 minutes after the pane closes (24 hours while a remembered pane exists).
 # On failure: exit 1 and {"error":{"code","message"}}. Use the selected provider and its native session ID.
 ```
 
@@ -32,7 +32,7 @@ There is **one Drishya process per data folder**. Its record is `<Drishya home>/
 
 How a launcher proves itself to the running Drishya without a credential in any file a page can read: it creates `<Drishya home>/embed-discovery/claim-<32 hex>` (empty, in a folder only the current user can read) and quotes that name to `POST /v1/embed/open`. The server deletes the file to accept the claim, so it is single use and good for 30 seconds; a request without a live claim is refused. The request selects a recording and the response carries the launch code (`#launch=`, one use, 60 seconds). Nothing in the folder is a token, and the claim names no recording.
 
-- **`drishya embed`** (default) asks the instance, prints the result and exits. A detached worker it had to start stops itself ten minutes after the last pane looked at it (`DRISHYA_EMBED_IDLE_MS`).
+- **`drishya embed`** (default) asks the instance, prints the result and exits. A detached worker it had to start stops itself ten minutes after the last pane looked at it (24 hours while a remembered pane exists; `DRISHYA_EMBED_IDLE_MS`, `DRISHYA_EMBED_KEEP_ALIVE_MS`).
 - **`drishya embed --attach`** also starts the worker with `--exit-with <pid>`, so it ends within a second of the launching host going away.
 - **`drishya embed-mcp`** and the hook use the same client; there is no separate worker per MCP server.
 
