@@ -2,7 +2,18 @@
 
 9–10 December 2026 · [Issue #582](https://github.com/drishya-dev/drishya/issues/582) · [#584](https://github.com/drishya-dev/drishya/pull/584) (scoped blob references) · [#586](https://github.com/drishya-dev/drishya/pull/586) (Follow passage retention) · earlier numbers: [baseline](perf-3-baseline.md)
 
-## Verdict
+**The targets changed on 10 December** ([decision](../decisions/log.md)). The verdict and recommendation below judge the old targets and are kept as history, as are all the numbers.
+
+## Where the new targets stand
+
+| Target from 10 December | What this report shows |
+| --- | --- |
+| Ordinary live step (about 14 KB to 1 MB, one turn) visible in about 1 s or less, p95, on 166 MB, 564 MB and 1.09 GB | **Not measured.** Every run here appended 16 MiB at once, and 1.09 GB was not run |
+| Interaction p95 ≤ 200 ms while updates arrive, bursts included | **Not met during the burst:** 0.98–1.28 s at 166 MB and 0.29–0.59 s at 564 MB in the key-press probe, which understates. Not measured during ordinary steps |
+| A rare multi-MB burst may take a few seconds | 3.6–9.0 s at 166 MB, 13.1–28.2 s at 564 MB. No number was set |
+| Memory flat across repeated appends | **Not measured.** The RSS figures here are single-burst peaks |
+
+## Verdict against the old targets (superseded)
 
 | Target | 166 MB, combined | 564 MB, combined |
 | --- | --- | --- |
@@ -10,7 +21,7 @@
 | Visible update < 1.5 s | **Fail.** 3.6–9.0 s, median 6.3 s (6 runs) | **Fail.** 13.1–28.2 s, median 18.5 s (6 runs) |
 | Process RSS ≤ 512 MiB | **Pass.** 435–461 MiB | **Fail.** 597–623 MiB, 85–111 MiB over |
 
-**Recommendation to the maintainers.** Merge #584. Record that journals of 160 MB and above are outside the supported range for these burst targets, and stop the open-ended optimisation there. Take one narrow fix separately: the full refold on a new working directory (below), which can also hit a single live step.
+**Recommendation made on 10 December, before the new targets.** Merge #584. Record that journals of 160 MB and above are outside the supported range for these burst targets, and stop the open-ended optimisation there. Take one narrow fix separately: the full refold on a new working directory (below), which can also hit a single live step.
 
 Why:
 
