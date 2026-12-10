@@ -121,7 +121,9 @@ A webview's content is always framed ([webview guide](https://code.visualstudio.
 
 Drishya refuses framing on purpose ([decision, 14 November](../decisions/log.md); [the EMBED contract, iframe-only hosts](../review/embed-1-in-app.md)). That contract asks for a separate agreement first: one exact validated origin, per-instance opt-in, and a non-cookie credential held in memory. A webview's origin is random for each panel, so the agreement would have to name the `vscode-webview:` and `vscode-file:` schemes instead. Nothing was relaxed.
 
-Also open, whatever is decided:
+**Decided 10 December (orchestrating session): framing stays blocked and there is no panel extension.** Until Antigravity has a built-in browser, its users type `drishya` in its terminal, which opens the session in the system browser with no model call.
+
+Also worth knowing:
 
 - **Which Antigravity.** The `Antigravity` 2.39.0 app installed on this PC is not a VS Code build (its package is its own Electron app), so it cannot take such an extension. The same PC's `~/.antigravity/extensions` holds 24 gallery-installed VS Code extensions, left by a VS Code-style editor.
 - Antigravity's docs ([extensions](https://antigravity.google/docs/ide/extensions), [browser](https://antigravity.google/docs/ide/browser), [plugins](https://antigravity.google/docs/plugins)) do not say which extension marketplace the IDE uses or whether it installs a `.vsix`. Its "plugins" (`agy plugin install`) are not VS Code extensions.
