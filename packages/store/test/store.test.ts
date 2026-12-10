@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Observation } from '@drishya/contracts';
 import { Store } from '../src/index.ts';
 import { PRIVACY_POLICY_VERSION } from '../../privacy/src/index.ts';
@@ -67,6 +67,37 @@ function seed() {
   store.upsertRecording({ id: 'rec_a', adapterId: 'claude-code', harness: 'claude-code', sourcePath: join(dir, 'a.jsonl') });
   store.upsertSource({ id: 'src_a', recordingId: 'rec_a', path: join(dir, 'a.jsonl'), role: 'main', cursor });
 }
+
+it('reuses blob references from appended rows read through a separate connection', () => {
+  seed();
+  const original = 'original output '.repeat(4096);
+  const appended = 'appended output '.repeat(4096);
+  store.appendObservations('rec_a', 'src_a', cursor, [{ ...obs('first'), kind: 'tool.result', payload: { text: original } }]);
+  store.upsertRecording({ id: 'rec_b', adapterId: 'claude-code', harness: 'claude-code', sourcePath: join(dir, 'b.jsonl') });
+  const reader = new Store(dir, { readOnly: true });
+  try {
+    const scope = reader.blobsFor(['rec_a']);
+    const first = reader.observations('rec_a')[0]!;
+    const firstRef = (first.payload as { text: { $blob: string } }).text;
+    expect(scope.captured(firstRef.$blob) === original).toBe(true);
+
+    store.appendObservations('rec_a', 'src_a', cursor, [{ ...obs('second'), kind: 'tool.result', payload: { text: appended } }]);
+    const prepare = vi.spyOn(reader.db, 'prepare');
+    const sha = reader.withAppendedObservations('rec_a', first.receivedSequence, 1, ([second]) => {
+      const { $blob } = (second!.payload as { text: { $blob: string } }).text;
+      expect(scope.captured($blob) === appended).toBe(true);
+      return $blob;
+    });
+    expect(prepare).not.toHaveBeenCalledWith(expect.stringContaining('body LIKE ?'));
+    expect(scope.captured(sha) === appended).toBe(true);
+    expect(prepare).toHaveBeenCalledWith(expect.stringContaining('body LIKE ?'));
+    const unrelated = reader.withAppendedObservations('rec_a', first.receivedSequence, 1,
+      () => reader.blobsFor(['rec_b']).captured(sha));
+    expect(unrelated).toBeUndefined();
+  } finally {
+    reader.close();
+  }
+});
 
 // B1b (audit A07): a monotonic revision, committed with the data it describes, lets a viewer that
 // missed notifications tell exactly which recordings changed.

@@ -5,7 +5,7 @@ import { firstShellSegment, isTestCommand } from './tests.ts';
 
 export type ShellClass =
   | { kind: 'test' }
-  | { kind: 'read'; path: string; start?: number; end?: number }
+  | { kind: 'read'; path: string; start?: number; end?: number; /** The command itself asks for a printed line-number column (nl, cat -n, bat -n). */ numbered?: true }
   | { kind: 'search'; query: string; path?: string }
   | { kind: 'shell' };
 
@@ -43,6 +43,47 @@ function head(cmd: string): ReturnType<typeof firstShellSegment> {
   return firstShellSegment(trimmed.slice(cd?.[0].length ?? 0));
 }
 
+/** Only commands that were asked to number their output may have a number column stripped from it. */
+function printsLineNumbers(bin: string, args: string[]): boolean {
+  if (bin === 'nl') return true;
+  if (bin === 'cat' || bin === 'type') return args.some((a) => a === '--number' || a === '--number-nonblank' || /^-[a-zA-Z]*[nb][a-zA-Z]*$/.test(a));
+  if (bin === 'bat') return args.some((a) => a === '-n' || a === '--number' || /^--style=.*(?:numbers|full)/.test(a));
+  return false;
+}
+
+const HARNESS_CWD_NOTE = /^Shell cwd was reset to /;
+
+const NUMBER_COLUMNS = [
+  /^\s*(\d+)\t(.*)$/, // cat -n, nl
+  /^\s*(\d+) │ ?(.*)$/, // bat
+  /^\s*(\d+): ?(.*)$/, // "12: text"
+];
+
+/**
+ * Remove a printed line-number column from a command's output, only when it is unambiguous: every line
+ * matches one and the same column shape and the numbers count up by one. Anything else is returned as
+ * undefined and left exactly as captured. The numbers give the first source line.
+ */
+export function stripPrintedLineNumbers(text: string): { content: string; start: number } | undefined {
+  const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
+  // Claude Code's Bash tool appends this note after a command that moved the cwd; it is not file text.
+  if (HARNESS_CWD_NOTE.test(lines.at(-1) ?? '')) lines.pop();
+  for (const column of NUMBER_COLUMNS) {
+    const first = column.exec(lines[0] ?? '');
+    if (!first) continue;
+    const start = Number(first[1]);
+    const out: string[] = [];
+    let ok = true;
+    for (let i = 0; i < lines.length; i++) {
+      const m = column.exec(lines[i]!);
+      if (!m || Number(m[1]) !== start + i) { ok = false; break; }
+      out.push(m[2]!);
+    }
+    if (ok) return { content: out.join('\n'), start };
+  }
+  return undefined;
+}
+
 export function classifyShell(command: string): ShellClass {
   if (isTestCommand(command)) return { kind: 'test' };
   const { text: h, allowRead, multiline } = head(command);
@@ -54,7 +95,7 @@ export function classifyShell(command: string): ShellClass {
   const positional = args.filter((a) => !a.startsWith('-'));
 
   if (allowRead && (bin === 'cat' || bin === 'type' || bin === 'get-content' || bin === 'gc' || bin === 'nl' || bin === 'bat') && positional.length === 1) {
-    return { kind: 'read', path: positional[0]! };
+    return { kind: 'read', path: positional[0]!, ...(printsLineNumbers(bin, args) ? { numbered: true as const } : {}) };
   }
   if (allowRead && bin === 'sed' && args[0] === '-n') {
     const range = /^'?(\d+),(\d+)p'?$/.exec(args[1] ?? '');

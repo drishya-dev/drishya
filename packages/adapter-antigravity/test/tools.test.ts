@@ -10,6 +10,20 @@ describe('Antigravity tool mapping', () => {
     expect(intentFor('read_file', a)).toEqual({ kind: 'read', path: 'a.ts', offset: 2, limit: 2 });
     expect(outcomeFor('read_file', a, 'Showing lines 2-3 of 8\n2: hello\n3: world')).toMatchObject({ kind: 'read', startLine: 2, numLines: 2, totalLines: 8, harnessLineNumbers: true });
   });
+  it("strips the harness number prefix once and keeps the file's own text", () => {
+    const out = outcomeFor('view_file', { Path: 'a.ts' }, 'Showing lines 2-4 of 8\n2: hello\n3:   indented\n4: 7: looks numbered');
+    expect(out).toMatchObject({ kind: 'read', content: 'hello\n  indented\n7: looks numbered', startLine: 2, numLines: 3, totalLines: 8, harnessLineNumbers: true });
+    // No numbered rows: nothing to strip and no claim about line numbers.
+    expect(outcomeFor('view_file', { Path: 'a.ts' }, 'plain text')).toEqual({ kind: 'read', path: 'a.ts', content: 'plain text' });
+  });
+  it('accepts lowercase query and url arguments as well as the capitalised ones', () => {
+    // Real Antigravity search_web calls record `query`; read_url_content records `Url`.
+    expect(intentFor('search_web', { query: 'lower' })).toEqual({ kind: 'web', query: 'lower' });
+    expect(intentFor('search_web', { Query: 'upper', query: 'lower' })).toMatchObject({ query: 'upper' });
+    expect(intentFor('read_url_content', { url: 'https://a.example/x' })).toEqual({ kind: 'web', url: 'https://a.example/x' });
+    expect(intentFor('read_url_content', { Url: 'https://a.example/y', url: 'https://a.example/x' })).toMatchObject({ url: 'https://a.example/y' });
+    expect(outcomeFor('read_url_content', { url: 'https://a.example/x' }, 'text')).toMatchObject({ kind: 'web', url: 'https://a.example/x' });
+  });
   it('never fabricates exits or file creation', () => {
     expect(recordedExitCode('Command output\nhello')).toBeUndefined();
     expect(recordedExitCode('Exit code: 2')).toBe(2);
