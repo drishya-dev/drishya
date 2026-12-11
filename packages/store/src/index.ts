@@ -1419,6 +1419,40 @@ export class Store {
     if (!scope) return;
     for (const o of observations) for (const m of JSON.stringify(o).matchAll(BLOB_REF)) scope.add(m[1]!);
   }
+  /**
+   * #603: another connection (an ingest worker) committed observations to this recording. Keeps this connection's caches
+   * true without rescanning: the blob references and privacy versions it stored are added, an image budget is recounted.
+   */
+  noteAppended(recordingId: string, notes: { blobs: string[]; images: boolean; versions: string[] }): void {
+    this.blobMisses.clear();
+    const scope = this.blobScopes.get(recordingId);
+    if (scope) for (const sha of notes.blobs) scope.add(sha);
+    if (notes.images) this.imageBudgets.delete(recordingId);
+    const versions = this.policyCache.get(recordingId);
+    if (versions) for (const version of notes.versions) versions.add(version);
+  }
+
+  /** What appended observations carry that the caches above track, gathered where they were stored. */
+  static appendNotes(observations: Observation[]): { blobs: string[]; images: boolean; versions: string[] } {
+    const blobs = new Set<string>(), versions = new Set<string>();
+    let images = false;
+    for (const o of observations) {
+      const body = JSON.stringify(o);
+      for (const m of body.matchAll(BLOB_REF)) blobs.add(m[1]!);
+      images ||= body.includes('"captured-image"');
+      versions.add(String((o as { privacyPolicyVersion?: unknown }).privacyPolicyVersion ?? 'unknown'));
+    }
+    return { blobs: [...blobs], images, versions: [...versions] };
+  }
+
+  /** Drops everything this connection cached about a recording (it was deleted through another connection). */
+  forgetCached(recordingId: string): void {
+    this.blobScopes.delete(recordingId);
+    this.imageBudgets.delete(recordingId);
+    this.policyCache.delete(recordingId);
+    this.blobMisses.clear();
+  }
+
   /** Whether a stored observation of this recording references the blob (another process may have appended it). */
   recordingReferencesBlob(recordingId: string, sha: string): boolean {
     if (!/^[0-9a-f]{64}$/.test(sha)) return false;

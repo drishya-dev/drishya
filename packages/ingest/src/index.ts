@@ -26,12 +26,31 @@ import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
 import { beginTask, errorFields, reportDiagnostic } from '@drishya/contracts';
 import { retryBusy } from '@drishya/store';
 import { ProjectionFold, projectionDigest, reduce, REDUCER_VERSION } from '@drishya/projection';
+import { gap, MAX_RECORD_BYTES, readSource, type ReadResult } from './read-source.ts';
+export { readSource, type ReadContext, type ReadResult } from './read-source.ts';
 import type { SourceRow, Store } from '@drishya/store';
 
 export { SourceWatch, defaultWatchRoots, type WatchRoot } from './source-watch.ts';
 export { buildTail, ChunkedFold, rootsHintFor, TAIL_OBSERVATIONS, TAIL_PROMPTS, type Tail } from './open-fold.ts';
 
 export const defaultAdapters = (): Adapter[] => [claudeAdapter, codexAdapter, antigravityAdapter];
+
+/**
+ * #603: reads one source of a built-in reader off the daemon's thread. The daemon supplies it (a small pool of ingest
+ * workers, each with its own connection to the store); without one every read happens here.
+ */
+export interface RemoteReader {
+  read(request: RemoteReadRequest): Promise<ReadResult>;
+  /** Drops parser state for these sources; `fresh` replaces it with an unprimed parser, as a rescan from the start needs. */
+  reset(recordingId: string, adapterId: string, sourceIds: string[], fresh: boolean): Promise<void>;
+  /** The recording is being deleted: its parsers and any cached state go. */
+  forget(recordingId: string, sourceIds: string[]): Promise<void>;
+}
+export interface RemoteReadRequest { adapterId: string; recordingId: string; sourceId: string; live: boolean; turnBytes: number | undefined; acceptUnterminated: boolean; observedAt: string }
+
+const BUILT_IN_PARSERS = new Set<unknown>([claudeAdapter.createParser, codexAdapter.createParser]);
+/** The Claude Code and Codex readers keep no state outside their parsers, so a worker can run them as they are. */
+export const isBuiltInReader = (adapter: Adapter) => BUILT_IN_PARSERS.has(adapter.createParser) && !adapter.readPath && !adapter.checkpoint && !adapter.restoreCheckpoint;
 
 /** Observations a resident fold appends in one go; a bigger backlog is rebuilt in one ordered read instead. */
 const FOLD_BATCH = 5000;
@@ -90,8 +109,6 @@ export interface IngestorOptions {
   liveTurnBytes?: number;
 }
 
-/** Bytes of records sealed and stored before the ingest yields to the daemon's other work. */
-const SLICE_BYTES = 1024 * 1024;
 /**
  * How often a followed journal's size is looked at. A tick is one stat per source and reads only when the
  * size moved, so a short interval costs next to nothing; the interval is the worst-case wait before a new
@@ -102,9 +119,6 @@ const LIVE_POLL_MS = 100;
 const IDLE_POLL_MS = 2000;
 /** A followed recording looks for new companion journals (a sub-agent's) about every two seconds. */
 const COMPANION_EVERY_TICKS = 20;
-// Scheduling budget only: complete-record commit size and hard limits stay unchanged.
-const RECORD_YIELD_MS = 8;
-const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const LEGACY_CODEX_RESCAN = 'codex-turn-details-rescan-v1:';
 // CONTENT-20: journals imported before #310 never stored the `queued_command` rows (a message typed while the agent was working).
 const LEGACY_CLAUDE_QUEUED_RESCAN = 'claude-queued-command-rescan-v1:';
@@ -155,6 +169,9 @@ export class Ingestor extends EventEmitter {
   private tailWatch = process.env.DRISHYA_TAIL_WATCH !== '0';
   readonly foldStats: FoldStats = { appended: 0, rebuilt: 0, checked: 0, mismatches: 0 };
   private healthRecords = new Map<string, HealthRecord>();
+  private remote?: RemoteReader;
+  /** #603: from now on, built-in readers' sources are read by `remote` (undefined: here again). */
+  useRemoteReader(remote: RemoteReader | undefined): void { this.remote = remote; }
   private lastEmitted = new Map<string, string>();
   private cacheProjection(key: string, count: number, projection: Projection) {
     // Legacy callers may request a complete view; keep only a normal-sized shared workspace.
@@ -358,6 +375,7 @@ export class Ingestor extends EventEmitter {
         await this.write('rescan rewind', () => this.store.rewindSource(source));
         // Parse from the beginning rather than prime with future calls/settings from the old cursor.
         this.parsers.set(source.id, adapter.createParser({ recordingId, sourceId: source.id, sourcePath: source.path, agentId: source.agentId }));
+        if (this.remote && isBuiltInReader(adapter)) await this.remote.reset(recordingId, adapter.descriptor.id, [source.id], true);
       }
       const result = await this.syncUnlocked(recordingId, { acceptUnterminated: false });
       if (adapter.descriptor.id === 'claude-code') await this.refreshLineage(recordingId, new Set());
@@ -509,113 +527,10 @@ export class Ingestor extends EventEmitter {
     }
   }
 
-  private async readSource(adapter: Adapter, src: SourceRow, live: boolean, turnBytes: number | undefined, acceptUnterminated = !live): Promise<{ added: number; gaps: number; more: boolean; missing: boolean; size?: number }> {
-    const readPath = adapter.readPath ? await adapter.readPath(src.path) : src.path;
-    const switched = !!adapter.readPath && (src.cursor.readPath ?? src.path) !== readPath && src.cursor.offset > 0;
-    if (switched) this.parsers.delete(src.id);
-    let parser = this.parsers.get(src.id);
-    if (!parser) {
-      parser = adapter.createParser({ recordingId: src.recordingId, sourceId: src.id, sourcePath: src.path, agentId: src.agentId });
-      // After a restart, rebuild call correlation from what is already stored.
-      if (!switched) parser.prime(this.store.observationsOfKinds(src.recordingId, ['tool.call', 'tool.result', 'session.meta', 'turn.start', 'turn.end', ...(adapter.descriptor.id === 'antigravity' ? ['checkpoint', 'artifact.plan'] : [])]).filter((o) => o.source.sourceId === src.id));
-      this.parsers.set(src.id, parser);
-    }
-    // A record must fit in one read, or a bounded turn could never get past it.
-    const readOpts = turnBytes === undefined ? { acceptUnterminated } : { acceptUnterminated, maxReadBytes: turnBytes, maxRecordBytes: Math.min(MAX_RECORD_BYTES, turnBytes) };
-    let cursor = switched ? { ...initialCursor(), generation: src.cursor.generation + 1 } : src.cursor;
-    let added = 0;
-    let gaps = 0;
-    let more = false;
-    let size: number | undefined;
-    for (let guard = 0; guard < 10_000; guard++) {
-      let res;
-      try {
-        res = await readJsonl(readPath, cursor, readOpts);
-        if (adapter.readPath) Object.assign(res.cursor, { readPath });
-        if (adapter.checkpoint) res.cursor.adapterCheckpoint = this.sealedAdapterCheckpoint(adapter, src);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { added, gaps, more: false, missing: true };
-        throw e;
-      }
-      size = res.size;
-      if (res.reset) {
-        // The file was truncated or replaced: a new generation, parsed from scratch.
-        parser = adapter.createParser({ recordingId: src.recordingId, sourceId: src.id, sourcePath: src.path, agentId: src.agentId });
-        this.parsers.set(src.id, parser);
-      }
-      const observedAt = this.now().toISOString();
-      // Seal and store one read in slices of about SLICE_BYTES, committing the cursor after
-      // each and yielding between them. A whole 4 MiB read sealed and written at once held the
-      // daemon thread for 110-150 ms on a large Codex journal (PERF-2), stalling API requests.
-      let sealed = [];
-      let sliceBytes = 0;
-      let yieldedAt = performance.now();
-      if (res.reset) sealed.unshift(seal({ raw: gap('source-truncated', undefined, `source ${res.reset}; reading a new generation`, src.agentId), recordingId: src.recordingId, adapter: adapter.descriptor, sourceId: src.id, generation: res.cursor.generation, byteOffset: -1, observedAt }));
-      for (let r = 0; r < res.records.length; r++) {
-        const rec = res.records[r]!;
-        let raws: RawObservation[];
-        if (rec.type === 'record') {
-          try {
-            let supplementalFailure: RawObservation | undefined;
-            try { await parser.prepare?.(rec.value); }
-            catch { supplementalFailure = gap('unsupported-content', undefined, 'A supplemental harness file could not be read; the journal record was retained.', src.agentId); }
-            raws = parser.parse(rec.value);
-            if (supplementalFailure) raws.push(supplementalFailure);
-          } catch (e) {
-            raws = [gap('unsupported-content', rec.bytes, `adapter error: ${e instanceof Error ? e.message.slice(0, 120) : 'unknown'}`, src.agentId)];
-          }
-        } else {
-          raws = [gap(rec.type === 'oversized' ? 'oversized-record' : 'malformed-record', rec.bytes, rec.type === 'malformed' ? rec.error : undefined, src.agentId)];
-        }
-        for (const raw of raws) {
-          if (raw.kind === 'capture.gap') gaps++;
-          sealed.push(seal({ raw, recordingId: src.recordingId, adapter: adapter.descriptor, sourceId: src.id, generation: res.cursor.generation, byteOffset: rec.offset, observedAt }));
-        }
-        sliceBytes += rec.bytes;
-        const last = r === res.records.length - 1;
-        if (!last && sliceBytes < SLICE_BYTES) {
-          if (performance.now() - yieldedAt >= RECORD_YIELD_MS) {
-            // No transaction is open. Sealed values remain private in this slice;
-            // readers see only the prior atomic cursor/data commit. Blob writes
-            // happen later in appendObservations, never across this yield.
-            await new Promise((ok) => setImmediate(ok));
-            yieldedAt = performance.now();
-          }
-          continue;
-        }
-        // Records before the last are complete lines, so the slice ends exactly after this one.
-        const through = last ? res.cursor : { ...res.cursor, offset: rec.offset + rec.bytes, inOversized: false };
-        { const batch = sealed; added += (await this.write('append', () => this.store.appendObservations(src.recordingId, src.id, through, batch))).length; }
-        sealed = [];
-        sliceBytes = 0;
-        if (!last) await new Promise((ok) => setImmediate(ok));
-        yieldedAt = performance.now();
-      }
-      // A read with no records still moves the cursor (an oversized line being skipped, a reset).
-      if (!res.records.length || sealed.length) { const batch = sealed, through = res.cursor; added += (await this.write('append', () => this.store.appendObservations(src.recordingId, src.id, through, batch))).length; }
-      const progressed = res.cursor.offset !== cursor.offset || res.cursor.generation !== cursor.generation;
-      cursor = res.cursor;
-      if (turnBytes !== undefined) {
-        // One bounded read per turn. A trailing partial line makes no progress, so it never
-        // reports `more` and never spins the live loop.
-        more = progressed && res.cursor.offset < res.size;
-        break;
-      }
-      if (!progressed || res.cursor.offset >= res.size) break;
-      await new Promise((ok) => setImmediate(ok)); // let the API and other recordings run between batches
-    }
-    if (parser.refresh) {
-      const observedAt = this.now().toISOString();
-      let raws: RawObservation[];
-      try { raws = await parser.refresh(); }
-      catch { raws = [{ ...gap('unsupported-content', undefined, 'Supplemental harness files could not be refreshed; captured journal history remains available.', src.agentId), recordId: `${src.id}:supplemental-refresh` }]; }
-      const sealed = raws.map(raw => {
-        if (raw.kind === 'capture.gap') gaps++;
-        return seal({ raw, recordingId: src.recordingId, adapter: adapter.descriptor, sourceId: src.id, generation: cursor.generation, byteOffset: -1, observedAt });
-      });
-      if (sealed.length) added += (await this.write('append', () => this.store.appendObservations(src.recordingId, src.id, cursor, sealed))).length;
-    }
-    return { added, gaps, more, missing: false, size };
+  /** One source's read: in an ingest worker for the built-in Claude Code and Codex readers (#603), otherwise here. */
+  private async readSource(adapter: Adapter, src: SourceRow, live: boolean, turnBytes: number | undefined, acceptUnterminated = !live): Promise<ReadResult> {
+    if (this.remote && isBuiltInReader(adapter)) return this.remote.read({ adapterId: adapter.descriptor.id, recordingId: src.recordingId, sourceId: src.id, live, turnBytes, acceptUnterminated, observedAt: this.now().toISOString() });
+    return readSource({ store: this.store, parsers: this.parsers, now: this.now, write: (operation, fn) => this.write(operation, fn), sealedCheckpoint: (a, source) => this.sealedAdapterCheckpoint(a, source) }, adapter, src, live, turnBytes, acceptUnterminated);
   }
 
   // ── capture health ────────────────────────────────────────────────────────
@@ -961,6 +876,7 @@ export class Ingestor extends EventEmitter {
       await run?.current;
       return await this.locked(recordingId, async () => {
         for (const s of this.store.getSources(recordingId)) this.parsers.delete(s.id);
+        await this.remote?.forget(recordingId, this.store.getSources(recordingId).map((s) => s.id));
         for (const key of this.projectionCache.keys()) if (key.split('\u0000')[0]!.split('+').includes(recordingId)) this.projectionCache.delete(key);
         this.workerOwnedRecordings.delete(recordingId);
         this.dropFold(recordingId);
@@ -1009,6 +925,3 @@ async function journalMentions(path: string, needle: string): Promise<boolean> {
   return false;
 }
 
-function gap(reason: string, bytes: number | undefined, detail: string | undefined, agentId: string | undefined): RawObservation {
-  return { part: 0, kind: 'capture.gap', agentId: agentId ?? 'agent:main', payload: { reason, bytes, detail }, availability: 'metadata-only' };
-}

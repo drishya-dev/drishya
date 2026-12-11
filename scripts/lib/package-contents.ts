@@ -14,7 +14,7 @@ export const ALLOWED_PATHS: RegExp[] = [
   /^BUILD\.json$/,
   /^SHA256SUMS$/,
   // The bundled daemon: entry, bounded reader/discovery workers and hashed ES module chunks.
-  /^apps\/daemon\/src\/(?:cli|history-worker|discovery-worker|compute-worker)\.mjs$/,
+  /^apps\/daemon\/src\/(?:cli|history-worker|discovery-worker|compute-worker|ingest-worker)\.mjs$/,
   /^apps\/daemon\/src\/[A-Za-z0-9_-]+-[A-Za-z0-9_]{8}\.mjs$/,
   // The built UI: hashed assets, brand images, the committed demo bundle, bundled fonts with their licences.
   /^apps\/ui\/dist\/index\.html$/,

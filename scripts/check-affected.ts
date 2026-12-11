@@ -19,7 +19,7 @@ const changed = [...new Set([...git('diff', '--name-only', mergeBase), ...git('l
 const code = changed.filter((f) => !f.startsWith('docs/') && !f.endsWith('.md'));
 if (!code.length) { if (values['print-specs']) process.exit(0); console.log(`docs only (${changed.length} files): nothing to run`); process.exit(0); }
 
-const wide = /^(apps\/ui\/src\/(App|main|store|api)\.|apps\/ui\/src\/(modern|styles?)\/.*\.css$|apps\/ui\/src\/components\/(History|ProductShell|Viewer)\.tsx$|packages\/projection\/src\/reduce\.ts$|packages\/scene\/src\/index\.ts$|packages\/contracts\/src\/index\.ts$|apps\/daemon\/src\/(server|app|history-worker)\.ts$|playwright\.config\.ts$|package\.json$|pnpm-lock\.yaml$)/;
+const wide = /^(apps\/ui\/src\/(App|main|store|api)\.|apps\/ui\/src\/(modern|styles?)\/.*\.css$|apps\/ui\/src\/components\/(History|ProductShell|Viewer)\.tsx$|packages\/projection\/src\/reduce\.ts$|packages\/scene\/src\/index\.ts$|packages\/contracts\/src\/index\.ts$|apps\/daemon\/src\/(server|app|history-worker|ingest-worker|worker-slot)\.ts$|playwright\.config\.ts$|package\.json$|pnpm-lock\.yaml$)/;
 const wideHit = code.filter((f) => wide.test(f));
 const touchesUi = code.some((f) => /^(apps\/ui\/|apps\/daemon\/|packages\/(scene|projection|contracts|adapter-[a-z-]+)\/|tests\/browser\/)/.test(f));
 const unitTargets = code.filter((f) => /\.(ts|tsx)$/.test(f) && !f.startsWith('tests/browser/') && !f.startsWith('scripts/'));
