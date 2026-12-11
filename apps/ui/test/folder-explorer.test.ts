@@ -98,6 +98,8 @@ describe('rows', () => {
     const missing = [{ path: `${NOT_ON_DISK_GROUP}/src/gone.ts`, evidence: 'src/gone.ts', label: 'src/gone.ts', description: 'gone' }];
     const closed = diskRows(listings, new Set(['', 'src']), { marks: new Map(), folders: new Map(), drafts: ['src/new.ts', 'src/a.ts'], missing });
     expect(closed.filter(row => row.draft).map(row => row.path)).toEqual(['src/new.ts']);
+    const nested = diskRows(listings, new Set(['', 'new', 'new/nested']), { marks: new Map(), folders: new Map(), drafts: ['new/nested/draft.ts'], missing: [] });
+    expect(nested.filter(row => row.draft).map(row => [row.path, row.folder, row.depth])).toEqual([['new', true, 0], ['new/nested', true, 1], ['new/nested/draft.ts', false, 2]]);
     expect(closed.at(-1)).toMatchObject({ path: NOT_ON_DISK_GROUP, name: 'Not on disk', count: 1, folder: true });
     const open = diskRows(listings, new Set(['', NOT_ON_DISK_GROUP]), { marks: new Map(), folders: new Map(), missing });
     expect(open.at(-1)).toMatchObject({ name: 'src/gone.ts', missing: true, evidence: 'src/gone.ts', depth: 1 });

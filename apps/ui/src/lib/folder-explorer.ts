@@ -205,9 +205,16 @@ export interface DiskRowOptions {
 export function diskRows(listings: ReadonlyMap<string, FolderListing>, opened: ReadonlySet<string>, options: DiskRowOptions): ExplorerRow[] {
   const rows: ExplorerRow[] = [];
   const drafts = new Map<string, string[]>();
-  for (const draft of options.drafts ?? []) { const at = draft.lastIndexOf('/'); const parent = at < 0 ? '' : draft.slice(0, at); drafts.set(parent, [...drafts.get(parent) ?? [], draft.slice(at + 1)]); }
-  const walk = (folder: string, depth: number, dimmed: boolean) => {
-    const listing = listings.get(folder);
+  // A draft may live in folders that are not on disk yet; they get rows of their own, never a listing request.
+  const draftFolders = new Map<string, Set<string>>();
+  for (const draft of options.drafts ?? []) {
+    const at = draft.lastIndexOf('/'); const parent = at < 0 ? '' : draft.slice(0, at); drafts.set(parent, [...drafts.get(parent) ?? [], draft.slice(at + 1)]);
+    const parts = draft.split('/');
+    for (let index = 1; index < parts.length; index++) { const above = parts.slice(0, index - 1).join('/'); draftFolders.set(above, (draftFolders.get(above) ?? new Set()).add(parts[index - 1]!)); }
+  }
+  const unlisted: FolderListing = { state: 'ready', entries: [], total: 0 };
+  const walk = (folder: string, depth: number, dimmed: boolean, draftOnly = false) => {
+    const listing = draftOnly ? unlisted : listings.get(folder);
     if (!listing || listing.state === 'loading' && !listing.entries.length) { rows.push({ path: `${folder}\u0000loading`, name: 'Loading…', depth, parent: folder, folder: false, note: 'loading' }); return; }
     if (listing.state !== 'ready' && listing.state !== 'loading') {
       rows.push({ path: `${folder}\u0000error`, name: listing.state === 'missing' ? 'No longer on disk' : listing.state === 'refused' ? 'Not listed: a link or a protected folder' : listing.error ?? 'This folder cannot be read', depth, parent: folder, folder: false, note: 'error' });
@@ -221,6 +228,11 @@ export function diskRows(listings: ReadonlyMap<string, FolderListing>, opened: R
       const evidence = isFolder ? undefined : options.marks.get(path);
       rows.push({ path, name: entry.name, depth, parent: folder, folder: isFolder, kind: entry.kind, dim, protected: entry.protected, evidence, size: entry.size, mtime: entry.mtime, activity: isFolder ? options.folders.get(path) : undefined });
       if (isFolder && !entry.protected && opened.has(path)) walk(path, depth + 1, dim);
+    }
+    for (const name of [...draftFolders.get(folder) ?? []].filter(name => !names.has(name)).sort(collator.compare)) {
+      const path = folder ? `${folder}/${name}` : name;
+      rows.push({ path, name, depth, parent: folder, folder: true, draft: true, description: 'Folder of a local draft; not created on disk.' });
+      if (opened.has(path)) walk(path, depth + 1, false, true);
     }
     for (const name of (drafts.get(folder) ?? []).filter(name => !names.has(name)).sort(collator.compare)) {
       rows.push({ path: folder ? `${folder}/${name}` : name, name, depth, parent: folder, folder: false, kind: 'file', draft: true, description: 'Local draft; file not created on disk.' });

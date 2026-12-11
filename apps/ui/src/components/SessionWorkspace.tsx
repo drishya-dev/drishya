@@ -636,7 +636,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
       </details>
     </div>
     {source?.kind === 'daemon' && !id?.includes('+') && workspace?.root && !workspace.approved && <div className="workspace-grant-card"><button className="workspace-grant" disabled={approving} onClick={() => {setApproving(true);void approve(document.documentElement.dataset.uiVersion==='modern'&&remember).catch(e => setError(e.message)).finally(()=>setApproving(false));}}>{approving?'Opening workspace…':'Enable workspace reading'}<small>Allow reading this folder to browse it</small></button>{document.documentElement.dataset.uiVersion==='modern'&&<RememberCheckbox checked={remember} disabled={approving} onChange={setRemember} />}</div>}
-    {workedIn && <div className="files-worked-in" role="note"><span>This session worked in <strong title={workedIn.group.root}>{workedIn.group.branch ?? workedIn.group.label}</strong></span><button type="button" className="btn ghost small" disabled={switching||developerWorkspace} onClick={()=>void choose(workedIn.prefix)}>Browse it</button></div>}
+    {workedIn && <div className="files-worked-in" role="note"><span><small>This session worked in</small><strong title={workedIn.group.root}>{workedIn.group.branch ?? workedIn.group.label}</strong></span><button type="button" className="btn ghost small" disabled={switching||developerWorkspace} onClick={()=>void choose(workedIn.prefix)}>Browse it</button></div>}
     {antigravityWorkspaceUnavailable && <p className="muted small">Workspace unavailable. No workspace metadata could be read from this Antigravity recording.</p>}
     {error && <p className="bad small" role="alert">{error} <button className="btn small" onClick={() => setGraphRetry(n => n + 1)}>Retry file listing</button></p>}
     {caption && tree.length > 0 && <p className="files-caption">{caption}</p>}
@@ -655,19 +655,23 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
       if (next * rowHeight < el.scrollTop) el.scrollTop = next * rowHeight;
       else if ((next + 1) * rowHeight > el.scrollTop + el.clientHeight) el.scrollTop = (next + 1) * rowHeight - el.clientHeight;
       setTreeScroll(el.scrollTop);
-      requestAnimationFrame(() => {
+      // A virtualized row can unmount and leave focus on the body while the new row commits; a long jump (Home, End
+      // in a 10,000-entry folder) can take more than one frame to mount the target, so try a few frames.
+      const focusNext = (frames: number) => {
         const { activeElement, body } = el.ownerDocument;
-        // A virtualized row can unmount and leave focus on the body while the new row commits.
         const ownsFocus = el.contains(activeElement) || (!target.isConnected && activeElement === body);
-        if (el.isConnected && ownsFocus) el.querySelector<HTMLElement>(`[data-tree-index="${next}"]`)?.focus({ preventScroll: true });
-      });
+        if (!el.isConnected || !ownsFocus) return;
+        const row = el.querySelector<HTMLElement>(`[data-tree-index="${next}"]`);
+        if (row) row.focus({ preventScroll: true }); else if (frames > 0) requestAnimationFrame(() => focusNext(frames - 1));
+      };
+      requestAnimationFrame(() => focusNext(4));
     }}>
       <div aria-hidden="true" style={{ height: firstRow * rowHeight }} />
       {tree.slice(firstRow, lastRow).map((row, i) => {
         const index = firstRow + i, indent = { paddingLeft: (8 + Math.min(row.depth, 12) * 12)*interfaceScale, height: rowHeight, minHeight: rowHeight };
         if (row.note) return <div key={row.path} className="tree-note" data-note={row.note} role="treeitem" aria-disabled="true" aria-level={row.depth + 1} tabIndex={-1} data-tree-index={index} style={indent}><span className="folder-disclosure" aria-hidden="true" /><span className="tree-note-text">{row.name}</span></div>;
         const spine = row.folder ? undefined : row.evidence ?? (diskMode && !row.missing ? qualify(row.path) : undefined);
-        const description = row.draft ? 'Local draft; file not created on disk.' : [rowDescription(row), fileEvidenceDescription(row.evidence ? evidence.get(row.evidence) : undefined, row.folder ? row.activity : undefined)].filter(Boolean).join(' · ') || undefined;
+        const description = row.draft ? row.description ?? 'Local draft; file not created on disk.' : [rowDescription(row), fileEvidenceDescription(row.evidence ? evidence.get(row.evidence) : undefined, row.folder ? row.activity : undefined)].filter(Boolean).join(' · ') || undefined;
         return <button className={`${row.folder ? 'folder-row' : 'spine-file'}${row.dim ? ' is-dim' : ''}${row.missing ? ' is-missing' : ''}${row.protected || row.kind === 'link' ? ' is-inert' : ''}`} role="treeitem" aria-selected={row.path===(workspaceFile?activeReveal?.path:revealedFolder)} aria-label={row.name} aria-description={description} disabled={approving&&!row.folder} aria-level={row.depth + 1} aria-posinset={siblingPositions.get(row.path)?.position} aria-setsize={siblingPositions.get(row.path)?.size} aria-expanded={row.folder ? opened.has(row.path) : undefined} key={row.path} data-tree-index={index} data-tree-path={row.path} data-spine-path={spine} data-file-location={row.missing ? 'missing' : undefined} data-file-kind={row.kind} style={indent} title={row.description ?? (row.folder || !diskMode ? row.path.startsWith('\u0000') ? row.name : row.path : [row.path, rowDescription(row)].filter(Boolean).join(' · '))} onMouseEnter={() => spine && useApp.setState({ hoveredPath: spine })} onMouseLeave={() => useApp.setState({ hoveredPath: undefined })} onClick={() => {
           if (row.folder) {
             if (row.path.startsWith('\u0000checkout:') && !opened.has(row.path)) setRootRefresh(value => value + 1);
