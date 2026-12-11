@@ -3,6 +3,7 @@ import { useEffect,useLayoutEffect, useMemo, useRef, useState, type CSSPropertie
 import { screenRun, type ScreenRun, type ScreenStep } from '@drishya/scene';
 import type { OperationImage } from '@drishya/contracts';
 import { useApp } from '../state.ts';
+import { useNow } from '../lib/now-store.ts';
 import { omittedReason } from '../lib/omitted-image.ts';
 import './screen-view.css';
 
@@ -111,6 +112,8 @@ export function ScreenView({ opId, onClose,intent }: { opId?: string; onClose: (
   const requestClose=()=>{transition.current?.close(()=>dialog.current?.close());};
   useLayoutEffect(()=>{if(transition.current?.closing){if(!dialog.current?.open)dialog.current?.showModal();transition.current.open();}},[intent]);
   const live = useApp(s => s.recording?.live === true);
+  const replaying = useApp(s => s.mode === 'replay');
+  const active = useNow(s => !!s.view?.mark);
   const steps = run?.steps ?? [];
   const [choice, setChoice] = useState<number>();
   const [full, setFull] = useState(false);
@@ -122,8 +125,11 @@ export function ScreenView({ opId, onClose,intent }: { opId?: string; onClose: (
   const [pinned, setPinned] = useState(false);
   const index = Math.max(0, Math.min(last, choice ?? (wanted >= 0 ? wanted : lastFrame)));
   const step = steps[index];
-  const follow = live && !pinned && wanted < 0;
-  const shownIndex = follow ? lastFrame : index;
+  const followingLatest = !pinned && wanted < 0;
+  const shownIndex = followingLatest ? lastFrame : index;
+  // Watching a journal does not imply current agent activity.
+  const showFollowLabel = !opId && followingLatest && !replaying && !playing;
+  const followLabel = live && active ? 'following live' : 'latest recorded frame';
   const shown = steps[shownIndex];
   const go = (next: number) => { setPinned(true); setChoice(Math.max(0, Math.min(last, next))); };
 
@@ -189,7 +195,7 @@ export function ScreenView({ opId, onClose,intent }: { opId?: string; onClose: (
     onClick={event => { if (event.target === dialog.current) requestClose(); }}>
     <div className="screen-bar">
       <span className="screen-title">Screen</span>
-      <span className="screen-count" aria-live="polite">Step {shownIndex + 1} of {steps.length}{run?.truncated ? ` · newest ${steps.length} of ${run.total}` : ''}{follow ? ' · following live' : ''}</span>
+      <span className="screen-count" aria-live="polite">Step {shownIndex + 1} of {steps.length}{showFollowLabel ? ` · ${followLabel}` : ''}{run?.truncated ? ` · newest ${steps.length} of ${run.total}` : ''}</span>
       <span className="screen-spacer"/>
       <button type="button" aria-label="Previous step" disabled={shownIndex === 0} onClick={() => go(shownIndex - 1)}>‹</button>
       <button type="button" aria-pressed={playing} disabled={shownIndex >= last && !playing} onClick={() => { if (!playing && shownIndex >= last) return; setPlaying(p => !p); }}>{playing ? 'Pause' : 'Play'}</button>
