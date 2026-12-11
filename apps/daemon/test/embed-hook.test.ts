@@ -210,3 +210,23 @@ it('with a remembered pane but none open the hook tells the person to open it; w
     expect(await ask(JSON.stringify({ switched: 0, grants: 0 }))).toBe('');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('in the Codex app, as its hooks see it, the hook takes the pane route; the Codex CLI keeps the system browser', async () => {
+  const { processHook } = await import('../src/embed-hook.ts');
+  const { detectHost } = await import('../src/embed-host.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-codex-app-'));
+  try {
+    // The variables a hook process got under the app's own codex.exe: its originator, and no thread id.
+    const app = detectHost({ CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop', LOG_FORMAT: 'json' });
+    const calls: string[][] = [];
+    const ask = (stdout: string, host: typeof app) => processHook('codex', JSON.stringify({ prompt: '$drishya', session_id: 'codex-sess-1234', cwd: root }), async (args) => { calls.push(args); return { status: 0, stdout }; }, false, host);
+    expect(JSON.parse(await ask(JSON.stringify({ switched: 1, recordingId: 'rec_0123456789abcdef' }), app)).reason).toBe('Drishya: showing this session in the pane.');
+    expect(JSON.parse(await ask(JSON.stringify({ switched: 0, grants: 1, recordingId: 'rec_0123456789abcdef' }), app)).reason).toBe('Drishya: open the Browser pane to see this session.');
+    expect(await ask(JSON.stringify({ switched: 0, grants: 0 }), app)).toBe(''); // the skill opens the first pane
+    expect(calls.every(a => a.includes('--switch'))).toBe(true);
+    calls.length = 0;
+    const cli = JSON.parse(await ask(JSON.stringify({ opened: 'system-browser' }), detectHost({ CODEX_HOME: 'x' }))).reason as string;
+    expect(cli).toBe('Opened this Codex session in your system browser.');
+    expect(calls[0]).not.toContain('--switch');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
