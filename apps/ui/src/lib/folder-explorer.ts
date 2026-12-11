@@ -30,6 +30,8 @@ export interface ExplorerRow {
   protected?: boolean;
   /** One of the session's files that is no longer at this place on disk. */
   missing?: boolean;
+  /** A file this session touched in another checkout: opens what the agent saw. */
+  elsewhere?: boolean;
   /** A status line inside the tree: loading, a folder that cannot be read, more entries coming. */
   note?: 'loading' | 'error' | 'more' | 'truncated';
   draft?: boolean;
@@ -279,11 +281,12 @@ export function pathRows(paths: readonly { path: string; evidence: string }[], o
 }
 
 /**
- * What the session touched when its folder cannot be listed (no reading access, a bundle): the session's own checkout as a
- * tree, each other checkout on disk as one folder, and everything else under Not on disk.
+ * What the session touched when its folder cannot be listed (no reading access, a bundle, a folder that is gone): the
+ * session's own checkout as a tree, each other checkout on disk as one folder, and other removed checkouts under Not on disk.
+ * When the session's own folder is gone its files still form the tree; the caption says the folder is not on disk.
  */
 export function touchedRows(placed: readonly PlacedFile[], opened: ReadonlySet<string>): ExplorerRow[] {
-  const own = placed.filter(file => file.group.session && file.group.onDisk === 'present');
+  const own = placed.filter(file => file.group.session);
   const rows = pathRows(own.map(file => ({ path: file.relative, evidence: file.evidence })), opened);
   const others = new Map<string, PlacedFile[]>();
   for (const file of placed) if (!file.group.session && file.group.onDisk === 'present') others.set(file.group.root, [...others.get(file.group.root) ?? [], file]);
@@ -292,7 +295,7 @@ export function touchedRows(placed: readonly PlacedFile[], opened: ReadonlySet<s
     rows.push({ path: id, name: group.branch ?? group.label, depth: 0, parent: '', folder: true, kind: 'folder', count: files.length, metadata: 'Other checkout', description: `${root} · ${files.length} file${files.length === 1 ? '' : 's'} touched in this checkout` });
     if (opened.has(id)) rows.push(...pathRows(files.map(file => ({ path: file.relative, evidence: file.evidence })), opened, { base: id, depth: 1 }));
   }
-  const missing = placed.filter(file => file.group.onDisk !== 'present');
+  const missing = placed.filter(file => !file.group.session && file.group.onDisk !== 'present');
   appendMissing(rows, opened, missingItems({ marks: new Map(), folders: new Map(), local: [], removed: missing, elsewhere: new Map() }, new Map()));
   return rows;
 }

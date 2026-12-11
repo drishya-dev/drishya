@@ -120,6 +120,11 @@ describe('rows', () => {
     const open = touchedRows(placed, new Set(['', 'src', 'src/b', rows[1]!.path]));
     expect(open.map(row => `${row.depth}${row.name}`)).toEqual(['0src', '1b', '2c.ts', '1a.ts', '0feature', '1lib', 'Not on disk'].map(value => value === 'Not on disk' ? '0Not on disk' : value));
   });
+  it('keeps the session’s files as the tree when its own folder is gone', () => {
+    const gone: RecordedFileRoot[] = [{ root: '/home/dev/shop', prefix: 'worktree-9999999999', onDisk: 'removed' }];
+    const placed = placeEvidence([file('src/checkout/guard.ts'), file('src/cart/discount.ts')], gone, '/home/dev/shop');
+    expect(touchedRows(placed, new Set(['', 'src', 'src/checkout'])).map(row => row.path)).toEqual(['src', 'src/cart', 'src/checkout', 'src/checkout/guard.ts']);
+  });
   it('builds a plain tree from paths', () => {
     const rows = pathRows([{ path: 'b.ts', evidence: 'b.ts' }, { path: 'a/z.ts', evidence: 'a/z.ts' }, { path: 'a/y/x.ts', evidence: 'a/y/x.ts' }], new Set(['', 'a', 'a/y']));
     expect(rows.map(row => row.path)).toEqual(['a', 'a/y', 'a/y/x.ts', 'a/z.ts', 'b.ts']);

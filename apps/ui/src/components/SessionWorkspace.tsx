@@ -388,7 +388,10 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
         const rows = find.paths.map((path): ExplorerRow => ({ path, name: path, depth: 0, parent: '', folder: false, kind: 'file', evidence: view.marks.get(path) }));
         if (find.pending && find.query === query.trim() && !rows.length) rows.push({ path: '\u0000searching', name: 'Searching…', depth: 0, parent: '', folder: false, note: 'loading' });
         if (!find.pending && (find.partial || find.limited)) rows.push({ path: '\u0000partial', name: find.limited ? `First ${rows.length} matches · refine the search` : 'Search stopped early · open folders to browse the rest', depth: 0, parent: '', folder: false, note: 'truncated' });
-        return [...rows, ...missingMatches()];
+        // Files this session touched in other checkouts still answer a search, under their branch.
+        const marked = new Set(view.marks.values());
+        const elsewhere = placed.filter(file => file.group.onDisk === 'present' && !marked.has(file.evidence) && `${file.relative} ${file.evidence}`.toLowerCase().includes(q)).map((file): ExplorerRow => ({ path: `\u0000elsewhere/${file.evidence}`, name: file.relative, depth: 0, parent: '', folder: false, kind: 'file', evidence: file.evidence, elsewhere: true, metadata: file.group.branch ?? file.group.label, description: `${file.relative} · touched in ${file.group.branch ?? file.group.label} · ${file.group.root}` }));
+        return [...rows, ...elsewhere, ...missingMatches()];
       }
       if (touchedOnly) {
         const here = view.local.filter(path => presentOnDisk.get(path) !== false && (!q || path.toLowerCase().includes(q)));
@@ -615,7 +618,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
     if(row.folder||row.note||row.protected||row.kind==='link'||row.kind==='other')return;
     const state=useApp.getState();
     // Not on disk, or no folder to read: what the agent saw is the only material there is.
-    if(row.missing||!diskMode){if(!pin)state.set({filePanel:row.evidence??row.path,currentFile:undefined,...(narrow?{foldersHidden:true}:{})});return;}
+    if(row.missing||row.elsewhere||!diskMode){if(!pin)state.set({filePanel:row.evidence??row.path,currentFile:undefined,...(narrow?{foldersHidden:true}:{})});return;}
     const currentPath=row.path;
     if(row.evidence&&source&&id)rememberCurrentFileOrigin(source,id,currentPath,row.evidence);
     if(state.developerWorkspace){if(!pin)window.dispatchEvent(new CustomEvent('drishya-open-workspace-file',{detail:currentPath}));}
@@ -623,7 +626,8 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
     else if(!pin)state.set({currentFile:checkoutId?qualify(currentPath):currentPath,...(narrow?{foldersHidden:true}:{})});
   };
   const emptyMessage=query?(diskMode&&!touchedOnly?(find.pending?'':'No matching files outside ignored folders'):'No matching files'):touchedOnly?'No file activity':diskMode?(rootListing?.state==='ready'&&!rootListing.entries.length?'This folder is empty':''):'No files touched yet';
-  const caption=!diskMode&&source?.kind==='daemon'&&!query?'Files this session touched':undefined;
+  const sessionGone=placed.some(file=>file.group.session&&file.group.onDisk==='removed');
+  const caption=!diskMode&&source?.kind==='daemon'&&!query?sessionGone?'This folder is no longer on disk. Files this session touched':'Files this session touched':undefined;
   if (!present) return null;
   return <>{shown && overlay && <div className="files-scrim" aria-hidden="true" onPointerDown={event => { event.preventDefault(); closeExplorer(true); }} />}<aside ref={explorer} style={{width: modern && !narrow ? `${readingWidth}px` : undefined,top: narrow && developerWorkspace ? 'var(--desk-tools-bottom, calc(var(--workspace-header-h, 62px) + 80px))' : undefined}} className="folder-explorer spine" data-reading-access={workspace?.approved?'current':workspace||source?.kind!=='daemon'?'captured':'checking'} data-files-mode={diskMode?'disk':'touched'} aria-label={modern ? 'Repository files' : 'Session folders'}>
     {modern && !narrow && <ReadingResize value={readingWidth} minimum={220*interfaceScale} maximum={maximumWidth} change={pixels=>setWidth(pixels/interfaceScale)} reset={()=>setWidth(260)} label="Resize Files reading space" />}
@@ -657,14 +661,14 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
       setTreeScroll(el.scrollTop);
       // A virtualized row can unmount and leave focus on the body while the new row commits; a long jump (Home, End
       // in a 10,000-entry folder) can take more than one frame to mount the target, so try a few frames.
-      const focusNext = (frames: number) => {
+      const focusNext = (frames: number, find: () => HTMLElement | null) => {
         const { activeElement, body } = el.ownerDocument;
         const ownsFocus = el.contains(activeElement) || (!target.isConnected && activeElement === body);
         if (!el.isConnected || !ownsFocus) return;
-        const row = el.querySelector<HTMLElement>(`[data-tree-index="${next}"]`);
-        if (row) row.focus({ preventScroll: true }); else if (frames > 0) requestAnimationFrame(() => focusNext(frames - 1));
+        const row = find();
+        if (row) row.focus({ preventScroll: true }); else if (frames > 0) requestAnimationFrame(() => focusNext(frames - 1, find));
       };
-      requestAnimationFrame(() => focusNext(4));
+      requestAnimationFrame(() => focusNext(4, () => el.querySelector<HTMLElement>(`[data-tree-index="${next}"]`)));
     }}>
       <div aria-hidden="true" style={{ height: firstRow * rowHeight }} />
       {tree.slice(firstRow, lastRow).map((row, i) => {
