@@ -6,7 +6,7 @@
 // and there is no telemetry. Every entry passes the capture redaction before it is written, the same boundary journal
 // content passes before SQLite (constraint 3). It is bounded: a few rotated files of at most 1 MiB each.
 
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { activeTasks, errorFields, setDiagnosticSink, tasksDuring, type DiagnosticKind, type DiagnosticSink } from '@drishya/contracts';
@@ -78,7 +78,7 @@ export class DiagnosticsLog implements DiagnosticSink {
 
   private write(line: string): void {
     try {
-      if (this.size < 0) this.size = existsSync(this.file) ? statSync(this.file).size : 0;
+      if (this.size < 0) this.size = sizeOf(this.file);
       const bytes = Buffer.byteLength(line);
       if (this.size > 0 && this.size + bytes > this.maxBytes) this.rotate();
       appendFileSync(this.file, line, { mode: 0o600 });
@@ -91,7 +91,7 @@ export class DiagnosticsLog implements DiagnosticSink {
 
   private rotate(): void {
     rmSync(this.rotated(this.files), { force: true });
-    for (let n = this.files - 1; n >= 1; n--) if (existsSync(this.rotated(n))) renameSync(this.rotated(n), this.rotated(n + 1));
+    for (let n = this.files - 1; n >= 1; n--) moveIfPresent(this.rotated(n), this.rotated(n + 1));
     renameSync(this.file, this.rotated(1));
     this.size = 0;
   }
@@ -274,10 +274,20 @@ export function stderrFile(dataDir: string): number {
   const dir = logDir(dataDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, 'stderr.log');
-  // The previous instance's last words are kept as one rotated copy, bounded like the log.
-  try { if (existsSync(file) && statSync(file).size > 0) renameSync(file, join(dir, 'stderr.1.log')); } catch { /* best effort */ }
+  // The previous instance's last words are kept as one rotated copy, bounded like the log. Renamed without a check
+  // first (nothing to rename is simply ENOENT), so there is no window between a look and the move.
+  try { renameSync(file, join(dir, 'stderr.1.log')); } catch { /* none yet, or best effort */ }
   const fd = openSync(file, 'w', 0o600);
   return fd;
+}
+
+/** Size of a file, 0 when there is none: one call, so nothing can change between a look and the answer. */
+function sizeOf(file: string): number {
+  try { return statSync(file).size; } catch (error) { if ((error as { code?: unknown }).code === 'ENOENT') return 0; throw error; }
+}
+
+function moveIfPresent(from: string, to: string): void {
+  try { renameSync(from, to); } catch (error) { if ((error as { code?: unknown }).code !== 'ENOENT') throw error; }
 }
 
 export function closeStderrFile(fd: number): void {
