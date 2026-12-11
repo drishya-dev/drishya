@@ -397,7 +397,12 @@ export class Store {
   private antigravityTitles = new Map<string, { revision: RecordingSummary['revision']; stored: string; display: string }>();
   private readonly isMemory: boolean;
 
-  constructor(dataDir: string, opts: { memory?: boolean; readOnly?: boolean } = {}) {
+  /**
+   * `busyTimeoutMs`: how long a statement waits, synchronously, for another connection's write lock (default 3 s). The
+   * daemon's request thread passes a short one and retries asynchronously (`retryBusy`), so a lock held elsewhere never
+   * freezes every request (#603). `migrate: false` is for a second connection of a process that already migrated.
+   */
+  constructor(dataDir: string, opts: { memory?: boolean; readOnly?: boolean; busyTimeoutMs?: number; migrate?: boolean } = {}) {
     this.dataDir = dataDir;
     this.isMemory = !!opts.memory;
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -419,12 +424,13 @@ export class Store {
     }
     this.db = new DatabaseSync(opts.memory ? ':memory:' : dbFile, { readOnly: opts.readOnly });
     this.blobs = new BlobStore(join(dataDir, 'blobs'));
-    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000; PRAGMA temp_store = FILE; PRAGMA cache_size = -8192;');
+    const busy = Math.max(0, Math.floor(opts.busyTimeoutMs ?? 3000));
+    this.db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${busy}; PRAGMA temp_store = FILE; PRAGMA cache_size = -8192;`);
     if (!opts.readOnly) {
       // Retain at most 16 MiB when a checkpointed WAL is reused. Readers may
       // temporarily keep more live frames; never force their snapshot closed.
       this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 16777216;');
-      this.migrate();
+      if (opts.migrate !== false) this.migrate();
     }
   }
 
@@ -1585,6 +1591,11 @@ export class Store {
     return {bookmarks,total,start,count};
   }
 
+  /** Changes how long this connection waits synchronously for another's write lock (after opening, which may wait longer). */
+  setBusyTimeout(ms: number): void {
+    this.db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(ms))}`);
+  }
+
   close() {
     this.db.close();
   }
@@ -1634,3 +1645,4 @@ function searchableText(o: Omit<Observation, 'receivedSequence'>): string {
   }
   return parts.join('\n');
 }
+export { isBusyError, retryBusy, SHORT_BUSY_TIMEOUT_MS, type RetryBusyOptions } from './busy.ts';

@@ -23,6 +23,8 @@ import {
 } from '@drishya/capture-core';
 import type { AdapterDescriptor, CaptureState, DiscoveredSource, Projection, RecordingHealth } from '@drishya/contracts';
 import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
+import { beginTask, errorFields, reportDiagnostic } from '@drishya/contracts';
+import { retryBusy } from '@drishya/store';
 import { ProjectionFold, projectionDigest, reduce, REDUCER_VERSION } from '@drishya/projection';
 import type { SourceRow, Store } from '@drishya/store';
 
@@ -442,6 +444,7 @@ export class Ingestor extends EventEmitter {
     }
     if (!this.live.has(recordingId) && this.healthRecords.get(recordingId)?.phase !== 'ok') this.setHealth(recordingId, { phase: 'importing' });
     const turnBytes = opts.turnBytes ?? (this.live.has(recordingId) ? this.liveTurnBytes : undefined);
+    const done = beginTask(`read ${recordingId}`);
 
     try {
       // New companion files (e.g. a subagent started since the last read) join the recording.
@@ -478,10 +481,10 @@ export class Ingestor extends EventEmitter {
         // These fields are sanitized captured metadata; full reduction is a reader concern.
         {
           const meta = this.store.captureMetadata(recordingId);
-          this.store.updateRecordingMeta(recordingId, {
+          await retryBusy('recording metadata', () => this.store.updateRecordingMeta(recordingId, {
             ...(meta.title && meta.title !== cur.title ? { title: meta.title } : {}),
             ...(!cur.workspaceRoot && meta.workspaceRoot ? { workspaceRoot: meta.workspaceRoot } : {}),
-          });
+          }));
         }
       }
       // A completed bulk read no longer needs its SQLite working pages. Keep
@@ -499,7 +502,10 @@ export class Ingestor extends EventEmitter {
     } catch (e) {
       // A failed read is a visible state with a stable code, never a swallowed error.
       this.setHealth(recordingId, { phase: 'failed', error: describeError(e), lastReadAt: this.now().toISOString() });
+      reportDiagnostic('task-failed', { task: 'read', recordingId, adapterId, ...errorFields(e) });
       throw e;
+    } finally {
+      done();
     }
   }
 
@@ -817,9 +823,14 @@ export class Ingestor extends EventEmitter {
         pending = true;
         return;
       }
-      run.current = turns().finally(() => {
+      // #603: a turn never rejects. A failure outside sync (a locked or closing store) is logged and shown as this
+      // recording's health; the next tick tries again, and no other recording is affected.
+      run.current = turns().catch((error: unknown) => {
+        reportDiagnostic('task-failed', { task: 'follow', recordingId, ...errorFields(error) });
+        if (!this.closed && this.live.get(recordingId) === run) this.setHealth(recordingId, { phase: 'failed', error: describeError(error), lastReadAt: this.now().toISOString() });
+      }).finally(() => {
         run.current = undefined;
-        this.announceHealth(recordingId); // following → idle shows up even without new data
+        if (!this.closed) this.announceHealth(recordingId); // following → idle shows up even without new data
       });
     };
     run.wake = wake;
@@ -877,13 +888,35 @@ export class Ingestor extends EventEmitter {
     if (run) this.endRun(run);
     this.live.delete(recordingId);
     this.dropFold(recordingId);
-    await run?.current; // let a turn in flight finish rather than overlap the final read
-    this.store.updateRecordingMeta(recordingId, { live: false });
+    await run?.current; // let a turn in flight finish rather than overlap the final read (it never rejects)
+    await retryBusy('stop following', () => this.store.updateRecordingMeta(recordingId, { live: false }));
     // Read the final bytes, including an unterminated last line, now that it is complete.
     await this.sync(recordingId).catch(() => undefined); // a failure is recorded as health
     this.projectionCache.delete(recordingId);
     this.announceHealth(recordingId);
     this.emit('change', { type: 'recording', recordingId, revision: this.store.getRecording(recordingId)?.revision ?? 0, observationCount: this.store.countObservations(recordingId), added: 0, live: false } satisfies ChangeEvent);
+  }
+
+  /**
+   * #603: Retry after a failed import, follow or read. Reads the recording's journals again from their committed cursors
+   * until nothing is left (a followed recording reads on its own and is only woken). Other recordings are not touched.
+   */
+  async retry(recordingId: string): Promise<{ added: number; gaps: number; more: boolean }> {
+    if (!this.store.getRecording(recordingId)) throw new Error(`no recording ${recordingId}`);
+    const run = this.live.get(recordingId);
+    if (run?.wake) {
+      run.wake();
+      await run.current;
+      return { added: 0, gaps: 0, more: this.healthRecords.get(recordingId)?.backlog ?? false };
+    }
+    const total = { added: 0, gaps: 0, more: false };
+    for (let turn = 0; turn < 10_000 && !this.closed; turn++) {
+      const r = await this.sync(recordingId, { turnBytes: 16 * 1024 * 1024, acceptUnterminated: false });
+      total.added += r.added; total.gaps += r.gaps; total.more = r.more;
+      if (!r.more) break;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return total;
   }
 
   /** Resolves when the read in flight (if any) has committed; never rejects. A caller that must show fresh data after starting to follow awaits this. */

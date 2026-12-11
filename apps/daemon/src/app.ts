@@ -9,7 +9,7 @@ import type { Artifact, ArtifactSlice, Projection, RecordingSummary, ReplayBundl
 import { buildGraph, graphFromPaths, probeGeneration } from '@drishya/indexer';
 import { Ingestor, defaultAdapters } from '@drishya/ingest';
 import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
-import { Store } from '@drishya/store';
+import { SHORT_BUSY_TIMEOUT_MS, Store } from '@drishya/store';
 import { HistoryService } from './history.ts';
 import { DiscoveryService } from './discovery.ts';
 import { workingLocations } from '../../../packages/contracts/src/working-locations.ts';
@@ -78,6 +78,8 @@ export class App {
   /** `graphProbeMs`: how long a freshness probe of a map root is reused (default 15 s). */
   constructor(dir = dataDir(), opts: { memory?: boolean; graphProbeMs?: number } = {}) {
     this.store = new Store(dir, opts);
+    // #603: opening may wait for a lock as before; after that the request thread never waits long synchronously.
+    this.store.setBusyTimeout(SHORT_BUSY_TIMEOUT_MS);
     this.discovery = new DiscoveryService(defaultAdapters());
     this.ingest = new Ingestor(this.store,this.discovery.adapters);
     this.history = new HistoryService(dir, id => this.ingest.useHistoryWorker(id), id => this.fullViewReady(id));
