@@ -139,7 +139,8 @@ async function readRules(file: string): Promise<Rule[]> {
 /** The ignore rules for one root: per folder `.gitignore` files plus `.git/info/exclude`, last match wins, deeper files later. */
 export class IgnoreRules {
   private bases = new Map<string, Promise<Rule[]>>();
-  constructor(private root: string) {}
+  private root: string;
+  constructor(root: string) { this.root = root; }
   private rules(base: string): Promise<Rule[]> {
     let rules = this.bases.get(base);
     if (!rules) {
