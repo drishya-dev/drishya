@@ -53,10 +53,10 @@ async function openWork(page: Page) {
   return work;
 }
 
-test('Previous and Next change step newest first and keep Previous moving down the list', async ({ page }) => {
+test('Previous and Next read or edit step newest first and keep Previous moving down the list', async ({ page }) => {
   const work = await openWork(page);
   const steps = work.getByRole('group', { name: /Step through reads and edits/ });
-  const previous = steps.getByRole('button', { name: 'Previous change', exact: true }), next = steps.getByRole('button', { name: 'Next change', exact: true });
+  const previous = steps.getByRole('button', { name: 'Previous read or edit', exact: true }), next = steps.getByRole('button', { name: 'Next read or edit', exact: true });
   const label = steps.getByRole('status');
   const choice = work.getByRole('combobox', { name: 'First step', exact: true });
   // Opens on the latest change at the top of the action list.
@@ -86,7 +86,7 @@ test('Previous and Next change step newest first and keep Previous moving down t
   await expect(work.locator('.file-op').nth(3)).toHaveAttribute('aria-pressed', 'true');
   await work.screenshot({ path: resolve('.local/file-timeline-first.png') });
 
-  // Next change walks back up toward the latest step.
+  // Next read or edit walks back up toward the latest step.
   await next.click();
   await expect(label).toHaveText('2 of 4');
   await expect(work).toContainText('first');
@@ -96,7 +96,7 @@ test('Previous and Next change step newest first and keep Previous moving down t
 test('the stepper works from the keyboard and keeps focus on a button that still works', async ({ page }) => {
   const work = await openWork(page);
   const steps = work.getByRole('group', { name: /Step through reads and edits/ });
-  const previous = steps.getByRole('button', { name: 'Previous change', exact: true }), next = steps.getByRole('button', { name: 'Next change', exact: true });
+  const previous = steps.getByRole('button', { name: 'Previous read or edit', exact: true }), next = steps.getByRole('button', { name: 'Next read or edit', exact: true });
   const label = steps.getByRole('status');
   while (await previous.isEnabled()) await previous.click();
   await expect(label).toHaveText('1 of 4');
@@ -131,7 +131,7 @@ test('the stepper keeps the type floor and hides while two versions are compared
   await expect(steps).toBeVisible();
 });
 
-test('at 600px Previous and Next change stay clear of toolbar actions and step down the list', async ({ page }) => {
+test('at 600px Previous and Next read or edit stay clear of toolbar actions and step down the list', async ({ page }) => {
   await page.setViewportSize({ width: 600, height: 900 });
   await page.route('**/v1/working-locations', route => route.request().method() === 'GET' ? route.fulfill({ json: { version: 1, sessions: [] } }) : route.continue());
   await page.goto(`${server.url}/?experience=modern&motion=0#token=${server.token}`);
@@ -155,7 +155,7 @@ test('at 600px Previous and Next change stay clear of toolbar actions and step d
   const label = steps.getByRole('status');
   await expect(label).toHaveText('4 of 4');
   await expect(work.locator('.file-op').nth(0)).toHaveAttribute('aria-pressed', 'true');
-  await steps.getByRole('button', { name: 'Previous change', exact: true }).click();
+  await steps.getByRole('button', { name: 'Previous read or edit', exact: true }).click();
   await expect(label).toHaveText('3 of 4');
   await expect(work.locator('.file-op').nth(1)).toHaveAttribute('aria-pressed', 'true');
 });

@@ -53,10 +53,10 @@ async function openWork(page: Page) {
   return work;
 }
 
-test('Previous and Next change keep chronological ordinals across newest-first and search-only pages', async ({ page }) => {
+test('Previous and Next read or edit keep chronological ordinals across newest-first and search-only pages', async ({ page }) => {
   const work = await openWork(page);
   const steps = work.getByRole('group', { name: /Step through reads and edits/ });
-  const previous = steps.getByRole('button', { name: 'Previous change', exact: true }), next = steps.getByRole('button', { name: 'Next change', exact: true });
+  const previous = steps.getByRole('button', { name: 'Previous read or edit', exact: true }), next = steps.getByRole('button', { name: 'Next read or edit', exact: true });
   const label = steps.getByRole('status');
   await expect(label).toHaveText('31 of 31');
   await expect(next).toBeDisabled();
@@ -101,7 +101,7 @@ test('the page label keeps the type floor and explains the page crossing', async
 
 test('rapid Previous input advances each exact ordinal before selection metadata catches up',async({page})=>{
   const work=await openWork(page),steps=work.getByRole('group',{name:/Step through reads and edits/});
-  const previous=steps.getByRole('button',{name:'Previous change',exact:true});
+  const previous=steps.getByRole('button',{name:'Previous read or edit',exact:true});
   await expect(steps.getByRole('status')).toHaveText('31 of 31');
   // Multiple activations can share a React commit under input/IPC load. Keep
   // metadata delayed so navigation is resolved from the current local page.
@@ -115,8 +115,8 @@ test('rapid Previous input advances each exact ordinal before selection metadata
 test('retained off-page selection keeps its ordinal and steps relative to itself, not the action page', async ({ page }) => {
   const work = await openWork(page);
   const steps = work.getByRole('group', { name: /Step through reads and edits/ });
-  const previous = steps.getByRole('button', { name: 'Previous change', exact: true });
-  const next = steps.getByRole('button', { name: 'Next change', exact: true });
+  const previous = steps.getByRole('button', { name: 'Previous read or edit', exact: true });
+  const next = steps.getByRole('button', { name: 'Next read or edit', exact: true });
   await expect(steps.getByRole('status')).toHaveText('31 of 31');
   await work.locator('.file-pagination').getByRole('button', { name: 'Next', exact: true }).click();
   await expect(steps.getByRole('status')).toHaveText('31 of 31');
@@ -153,7 +153,7 @@ test('daemon timeline metadata stays bounded and respects replay visibility, fil
 test('off-page evidence waits for its own ordinal before a rapid previous click', async ({ page }) => {
   const work = await openWork(page);
   const steps = work.getByRole('group', { name: /Step through reads and edits/ });
-  const previous = steps.getByRole('button', { name: 'Previous change', exact: true });
+  const previous = steps.getByRole('button', { name: 'Previous read or edit', exact: true });
   await expect(steps.getByRole('status')).toHaveText('31 of 31');
   const latestKey = await work.getByRole('combobox', { name: 'First step', exact: true }).inputValue();
   const pageNext = work.locator('.file-pagination').getByRole('button', { name: 'Next', exact: true });
