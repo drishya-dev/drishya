@@ -424,7 +424,7 @@ export class Store {
     }
     this.db = new DatabaseSync(opts.memory ? ':memory:' : dbFile, { readOnly: opts.readOnly });
     this.blobs = new BlobStore(join(dataDir, 'blobs'));
-    const busy = Math.max(0, Math.floor(opts.busyTimeoutMs ?? 3000));
+    const busy = this.busyTimeoutMs = Math.max(0, Math.floor(opts.busyTimeoutMs ?? 3000));
     this.db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${busy}; PRAGMA temp_store = FILE; PRAGMA cache_size = -8192;`);
     if (!opts.readOnly) {
       // Retain at most 16 MiB when a checkpointed WAL is reused. Readers may
@@ -1593,7 +1593,18 @@ export class Store {
 
   /** Changes how long this connection waits synchronously for another's write lock (after opening, which may wait longer). */
   setBusyTimeout(ms: number): void {
-    this.db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(ms))}`);
+    this.busyTimeoutMs = Math.max(0, Math.floor(ms));
+    this.db.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`);
+  }
+  private busyTimeoutMs = 3000;
+
+  /**
+   * Runs `fn` without any synchronous wait for a lock: a locked database fails at once. For work that retries
+   * asynchronously (`retryBusy`), so the waiting happens between event-loop turns, not inside one (#603).
+   */
+  noWait<T>(fn: () => T): T {
+    this.db.exec('PRAGMA busy_timeout = 0');
+    try { return fn(); } finally { this.db.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`); }
   }
 
   close() {

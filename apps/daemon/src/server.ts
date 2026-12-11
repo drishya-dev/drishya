@@ -222,13 +222,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     broadcast(`event: change\ndata: ${JSON.stringify(ev)}\n\n`);
     // The client keeps its selected physical control id. An ancestor append still invalidates its historical view.
     // #603: this runs inside the capture that emitted the notice, so its failure is logged, never thrown into capture.
-    void retryBusy('lineage revision', () => {
+    void retryBusy('lineage revision', () => app.store.noWait(() => {
       for (const recording of app.store.listRecordings()) {
         if (recording.id === ev.recordingId || !app.store.lineageView(recording.id)?.recordingIds.includes(ev.recordingId)) continue;
         app.store.db.prepare('UPDATE recordings SET revision=revision+1 WHERE id=?').run(recording.id);
         broadcast(`event: change\ndata: ${JSON.stringify({ ...ev, recordingId: recording.id, revision: app.store.getRecording(recording.id)?.revision })}\n\n`);
       }
-    }).catch((error: unknown) => reportDiagnostic('task-failed', { task: 'change-notice', recordingId: ev.recordingId, ...errorFields(error) }));
+    })).catch((error: unknown) => reportDiagnostic('task-failed', { task: 'change-notice', recordingId: ev.recordingId, ...errorFields(error) }));
   };
   // Capture state changes travel on their own event name, so viewers that only reload data on
   // `change` are not disturbed (B1, audit A05).

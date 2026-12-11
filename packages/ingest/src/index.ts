@@ -284,8 +284,8 @@ export class Ingestor extends EventEmitter {
       await stat(adapter.readPath ? await adapter.readPath(path) : path); // fail early, before creating a recording
       if (attempt.cancelled || this.closed) throw new Error('Recording import was cancelled by clearing or closing');
       const title = opts.title === undefined ? undefined : sanitize(opts.title).value;
-      this.store.upsertRecording({ id: recordingId, adapterId, harness: adapter.descriptor.harness, sourcePath: path, title });
-      this.store.upsertSource({ id: sourceIdFor(path), recordingId, path, role: 'main', cursor: initialCursor() });
+      await this.write('import', () => this.store.upsertRecording({ id: recordingId, adapterId, harness: adapter.descriptor.harness, sourcePath: path, title }));
+      await this.write('import', () => this.store.upsertSource({ id: sourceIdFor(path), recordingId, path, role: 'main', cursor: initialCursor() }));
       const r = await this.sync(recordingId, { turnBytes: opts.turnBytes });
       if (attempt.cancelled) throw new Error('Recording import was cancelled by clearing');
       if (adapterId === 'claude-code') await this.refreshLineage(recordingId, opts.lineageSeen ?? new Set(), opts.lineageSources);
@@ -310,7 +310,7 @@ export class Ingestor extends EventEmitter {
         if (this.store.lineageView(recording.id)?.links.some(link => link.childRecordingId === recording.id && link.status === 'linked')) continue;
         try {
           await this.locked(recording.id, () => this.refreshLineage(recording.id, new Set()));
-          this.store.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)').run(key, '1');
+          await this.write('lineage marker', () => this.store.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)').run(key, '1'));
           checked++;
         } catch { /* a missing journal is retried on a later start */ }
       }
@@ -330,7 +330,7 @@ export class Ingestor extends EventEmitter {
     if (!link) return;
     const candidates = link.candidatePaths.map(path => recordingIdFor('claude-code', path));
     const parent = link.parentPath ? recordingIdFor('claude-code', link.parentPath) : undefined;
-    this.store.putLineage({ childRecordingId: id, parentRecordingId: parent, status: link.status, basis: link.basis, childSourceId: sourceIdFor(rec.sourcePath), boundaryRecordId: link.boundaryRecordId, logicalParentRecordId: link.logicalParentRecordId, candidateRecordingIds: candidates, sharedMessageRecords: link.sharedMessageRecords });
+    await this.write('lineage', () => this.store.putLineage({ childRecordingId: id, parentRecordingId: parent, status: link.status, basis: link.basis, childSourceId: sourceIdFor(rec.sourcePath!), boundaryRecordId: link.boundaryRecordId, logicalParentRecordId: link.logicalParentRecordId, candidateRecordingIds: candidates, sharedMessageRecords: link.sharedMessageRecords }));
     if (parent && link.parentPath && !seen.has(parent)) {
       if (!this.store.getRecording(parent)) await this.importSource('claude-code', link.parentPath, { lineageSeen: seen, lineageSources: paths });
       else await this.refreshLineage(parent, seen, paths);
@@ -355,7 +355,7 @@ export class Ingestor extends EventEmitter {
       if (!(await stat(adapter.readPath ? await adapter.readPath(recording.sourcePath) : recording.sourcePath)).isFile()) throw new Error('The original journal is unavailable. Captured history remains readable.');
       for (const source of this.store.getSources(recordingId)) {
         if (!(await stat(source.path).catch(() => undefined))?.isFile()) continue;
-        this.store.rewindSource(source);
+        await this.write('rescan rewind', () => this.store.rewindSource(source));
         // Parse from the beginning rather than prime with future calls/settings from the old cursor.
         this.parsers.set(source.id, adapter.createParser({ recordingId, sourceId: source.id, sourcePath: source.path, agentId: source.agentId }));
       }
@@ -381,7 +381,7 @@ export class Ingestor extends EventEmitter {
     return this.legacyClaudeRescan ??= this.rescanLegacyOnce('claude-code', LEGACY_CLAUDE_QUEUED_RESCAN, async recording => {
       for (const source of this.store.getSources(recording.id)) if (await journalMentions(source.path, '"queued_command"')) return true;
       // Nothing to add: remember that, so a large journal is not read again on the next start.
-      this.store.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)').run(LEGACY_CLAUDE_QUEUED_RESCAN + recording.id, '1');
+      await this.write('rescan marker', () => this.store.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)').run(LEGACY_CLAUDE_QUEUED_RESCAN + recording.id, '1'));
       return false;
     });
   }
@@ -414,7 +414,7 @@ export class Ingestor extends EventEmitter {
             result.unavailable++;
             continue;
           }
-          this.store.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)').run(key, '1');
+          await this.write('rescan marker', () => this.store.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)').run(key, '1'));
           result.completed++;
         }
       } catch (error) {
@@ -450,7 +450,7 @@ export class Ingestor extends EventEmitter {
       // New companion files (e.g. a subagent started since the last read) join the recording.
       this.restoreAdapterCheckpoints(adapter);
       const set = await adapter.sourceSet(rec.sourcePath!);
-      for (const c of set.companions) this.store.upsertSource({ id: sourceIdFor(c.path), recordingId, path: c.path, agentId: c.agentId, role: 'companion', cursor: initialCursor() });
+      for (const c of set.companions) await this.write('companion sources', () => this.store.upsertSource({ id: sourceIdFor(c.path), recordingId, path: c.path, agentId: c.agentId, role: 'companion', cursor: initialCursor() }));
 
       let added = 0;
       let gaps = 0;
@@ -481,7 +481,7 @@ export class Ingestor extends EventEmitter {
         // These fields are sanitized captured metadata; full reduction is a reader concern.
         {
           const meta = this.store.captureMetadata(recordingId);
-          await retryBusy('recording metadata', () => this.store.updateRecordingMeta(recordingId, {
+          await this.write('recording metadata', () => this.store.updateRecordingMeta(recordingId, {
             ...(meta.title && meta.title !== cur.title ? { title: meta.title } : {}),
             ...(!cur.workspaceRoot && meta.workspaceRoot ? { workspaceRoot: meta.workspaceRoot } : {}),
           }));
@@ -585,14 +585,14 @@ export class Ingestor extends EventEmitter {
         }
         // Records before the last are complete lines, so the slice ends exactly after this one.
         const through = last ? res.cursor : { ...res.cursor, offset: rec.offset + rec.bytes, inOversized: false };
-        added += this.store.appendObservations(src.recordingId, src.id, through, sealed).length;
+        { const batch = sealed; added += (await this.write('append', () => this.store.appendObservations(src.recordingId, src.id, through, batch))).length; }
         sealed = [];
         sliceBytes = 0;
         if (!last) await new Promise((ok) => setImmediate(ok));
         yieldedAt = performance.now();
       }
       // A read with no records still moves the cursor (an oversized line being skipped, a reset).
-      if (!res.records.length || sealed.length) added += this.store.appendObservations(src.recordingId, src.id, res.cursor, sealed).length;
+      if (!res.records.length || sealed.length) { const batch = sealed, through = res.cursor; added += (await this.write('append', () => this.store.appendObservations(src.recordingId, src.id, through, batch))).length; }
       const progressed = res.cursor.offset !== cursor.offset || res.cursor.generation !== cursor.generation;
       cursor = res.cursor;
       if (turnBytes !== undefined) {
@@ -613,7 +613,7 @@ export class Ingestor extends EventEmitter {
         if (raw.kind === 'capture.gap') gaps++;
         return seal({ raw, recordingId: src.recordingId, adapter: adapter.descriptor, sourceId: src.id, generation: cursor.generation, byteOffset: -1, observedAt });
       });
-      if (sealed.length) added += this.store.appendObservations(src.recordingId, src.id, cursor, sealed).length;
+      if (sealed.length) added += (await this.write('append', () => this.store.appendObservations(src.recordingId, src.id, cursor, sealed))).length;
     }
     return { added, gaps, more, missing: false, size };
   }
@@ -889,7 +889,7 @@ export class Ingestor extends EventEmitter {
     this.live.delete(recordingId);
     this.dropFold(recordingId);
     await run?.current; // let a turn in flight finish rather than overlap the final read (it never rejects)
-    await retryBusy('stop following', () => this.store.updateRecordingMeta(recordingId, { live: false }));
+    await this.write('stop following', () => this.store.updateRecordingMeta(recordingId, { live: false }));
     // Read the final bytes, including an unterminated last line, now that it is complete.
     await this.sync(recordingId).catch(() => undefined); // a failure is recorded as health
     this.projectionCache.delete(recordingId);
@@ -974,6 +974,14 @@ export class Ingestor extends EventEmitter {
   /** True when any stored observation was sealed under an older privacy policy; re-import to apply the current one. */
   privacyOutdated(recordingId: string): boolean {
     return this.store.policyVersions(recordingId).some((v) => v !== PRIVACY_POLICY_VERSION);
+  }
+
+  /**
+   * A write from capture's async path (#603): it never waits for a lock inside an event-loop turn. A locked database is
+   * tried again between turns, with back-off, and the wait is logged.
+   */
+  private write<T>(operation: string, fn: () => T): Promise<T> {
+    return retryBusy(operation, () => this.store.noWait(fn));
   }
 
   private locked<T>(key: string, fn: () => Promise<T>): Promise<T> {

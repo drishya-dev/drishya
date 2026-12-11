@@ -6,12 +6,13 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { Artifact, ArtifactSlice, Projection, RecordingSummary, ReplayBundle, RepoGraph } from '@drishya/contracts';
-import { buildGraph, graphFromPaths, probeGeneration } from '@drishya/indexer';
+import { graphFromPaths, probeGeneration } from '@drishya/indexer';
 import { Ingestor, defaultAdapters } from '@drishya/ingest';
 import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
-import { SHORT_BUSY_TIMEOUT_MS, Store } from '@drishya/store';
+import { retryBusy, SHORT_BUSY_TIMEOUT_MS, Store } from '@drishya/store';
 import { HistoryService } from './history.ts';
 import { DiscoveryService } from './discovery.ts';
+import { ComputeService } from './compute.ts';
 import { workingLocations } from '../../../packages/contracts/src/working-locations.ts';
 
 declare const DRISHYA_PACKAGE_VERSION: string | undefined;
@@ -26,6 +27,8 @@ export class App {
   readonly ingest: Ingestor;
   readonly history: HistoryService;
   private readonly discovery: DiscoveryService;
+  /** #603: the repository map is built off the request thread. */
+  readonly compute = new ComputeService();
   private closeOwners=new Set<()=>Promise<void>>();
   private closing:Promise<void>|undefined;
   /** Read-only services must finish before the store and scratch checkout go away. */
@@ -227,10 +230,11 @@ export class App {
     let g = this.graphs.get(root);
     if (!g || refresh) {
       const stored = !refresh ? this.store.getGraph(root) : undefined;
-      // File and directory names are read from the workspace, so they get the capture policy too.
+      // File and directory names are read from the workspace, so they get the capture policy too (in the compute worker).
       // The same deterministic redaction runs on captured paths, so node ids still line up.
-      g = stored ? (JSON.parse(stored) as RepoGraph) : sanitize(await buildGraph(root)).value;
-      if (!stored) this.store.putGraph(root, g.generation, JSON.stringify(g));
+      const built = stored ? undefined : await this.compute.graph(root);
+      g = JSON.parse(stored ?? built!) as RepoGraph;
+      if (built) await retryBusy('repository map', () => this.store.noWait(() => this.store.putGraph(root, g!.generation, built)));
       this.graphs.set(root, g);
       this.probes.set(root, { at: Date.now(), generation: g.generation });
     }
@@ -307,6 +311,7 @@ export class App {
       await Promise.all([...this.closeOwners].map(close=>close()));
       await this.ingest.close();
       await this.discovery.close();
+      await this.compute.close();
       await this.history.close();
       this.store.close();
     })();

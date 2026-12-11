@@ -63,8 +63,8 @@ describe('the handlers that keep the daemon serving', () => {
     const diagnostics = installDiagnostics(home, { target, exit: (code) => exits.push(code) });
     try {
       const done = beginTask('read rec_0000000000000001');
-      target.emit('uncaughtException', new Error(`parser exploded ${GITHUB_TOKEN}`), 'uncaughtException');
-      target.emit('unhandledRejection', new Error('background read rejected'), Promise.resolve());
+      (target as unknown as EventEmitter).emit('uncaughtException', new Error(`parser exploded ${GITHUB_TOKEN}`), 'uncaughtException');
+      (target as unknown as EventEmitter).emit('unhandledRejection', new Error('background read rejected'), Promise.resolve());
       done();
     } finally { diagnostics.stop(); }
     const log = entries();
@@ -78,7 +78,7 @@ describe('the handlers that keep the daemon serving', () => {
     const target = new EventEmitter() as unknown as NodeJS.Process;
     const exits: number[] = [];
     const diagnostics = installDiagnostics(home, { target, exit: (code) => exits.push(code), exceptionBudget: 3 });
-    try { for (let i = 0; i < 3; i++) target.emit('uncaughtException', new Error(`boom ${i}`)); } finally { diagnostics.stop(); }
+    try { for (let i = 0; i < 3; i++) (target as unknown as EventEmitter).emit('uncaughtException', new Error(`boom ${i}`)); } finally { diagnostics.stop(); }
     expect(exits).toEqual([70]);
     expect(entries().some((entry) => entry.kind === 'exiting')).toBe(true);
   });
