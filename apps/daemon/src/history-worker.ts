@@ -134,19 +134,20 @@ function build(id: string, ids: string[], live: boolean, counts: Record<string, 
   // A stored view with no fold behind it (a restart) resumes the remembered fold instead of folding the history again.
   if (!residentFor() && (counts[last] ?? 0) >= TAIL_FIRST_OBSERVATIONS) resume(id, { ids, counts, rewrites });
   if (resident && residentFor()) {
-    const added = source.observations(last, resident.sequence, APPEND_BATCH + 1);
-    // The rows stored must be exactly the rows folded plus these: a row deleted or rewritten under the fold is a rebuild.
-    const total = source.countObservations(last);
-    if (added.length <= APPEND_BATCH && total === resident.rows + added.length) {
-      const accepted = resident.lineage ? resident.lineage.filter(added) : added;
+    const state = resident;
+    const appended = source.withAppendedObservations(last, state.sequence, APPEND_BATCH + 1, added => {
+      // The rows stored must be exactly the rows folded plus these: a row deleted or rewritten under the fold is a rebuild.
+      const total = source.countObservations(last);
+      if (added.length > APPEND_BATCH || total !== state.rows + added.length) return;
+      const accepted = state.lineage ? state.lineage.filter(added) : added;
       for (const o of accepted) rememberCapturedBlobs(o.payload);
-      if (resident.fold.append(accepted)) {
-        resident.sequence = Math.max(resident.sequence, ...added.map((o) => o.receivedSequence));
-        resident.rows = total;
-        scheduleCheckpoint();
-        return { projection: shaped(resident.fold.snapshot(live), ids), appended: true };
-      }
-    }
+      if (!state.fold.append(accepted)) return;
+      state.sequence = Math.max(state.sequence, ...added.map((o) => o.receivedSequence));
+      state.rows = total;
+      scheduleCheckpoint();
+      return { projection: shaped(state.fold.snapshot(live), ids), appended: true };
+    });
+    if (appended) return appended;
   }
   if (process.env.DRISHYA_HISTORY_TIMING) console.error('history build: rebuilding;', resident ? `resident matches=${residentFor()} rows=${resident.rows} total=${source.countObservations(last)} seq=${resident.sequence}` : 'no resident');
   resident = undefined;
