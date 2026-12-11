@@ -22,5 +22,5 @@ describe('measured history window', () => {
     expect(before.runs.at(-1)!.end).toBe(after.runs.at(-1)!.end);
   });
 
-  it('handles empty history', () => expect(passageWindow([], new Map(), 0, 900, new Set())).toEqual({ prefix: [0], total: 0, runs: [] }));
+  it('handles empty history', () => expect(passageWindow([], new Map(), 0, 900, new Set())).toEqual({ prefix: [0], total: 0, runs: [], viewport: { start: 0, end: 0 } }));
 });

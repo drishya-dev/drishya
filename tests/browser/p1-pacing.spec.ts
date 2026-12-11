@@ -779,3 +779,33 @@ test('benchmark reader update completes for a final prompt-only passage', async 
   expect(result.concurrentCaptured).toBe(0);
   expect(result.ui.appendToReaderUpdateMs).toBeGreaterThan(0);
 });
+
+test('late passage growth keeps the mounted tail while Follow catches up', async ({ page }) => {
+  for (let i = 0; i < 8; i++) {
+    append({ type: 'user', message: { role: 'user', content: `Follow measurement prompt ${i}` } });
+    append({ type: 'assistant', message: { id: `follow-measurement-${i}`, role: 'assistant', content: [{ type: 'text', text: `Follow measurement result ${i}` }] } });
+  }
+  await app.ingest.sync(recordingId);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(server.launchUrl);
+  await page.locator('.mh-session-open').filter({ hasText: 'Free orders reach checkout' }).click();
+  const history = page.locator('.history');
+  const tail = history.locator('.passage-slot').filter({ hasText: 'Follow measurement result 7' }).first();
+  await expect(tail).toBeVisible();
+  const distance = () => history.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight));
+  await expect.poll(distance).toBeLessThan(2);
+  const previousTail = await tail.elementHandle();
+  const growthGap = await tail.evaluate(slot => {
+    const earlier = slot.previousElementSibling;
+    const scroller = slot.closest('.history');
+    if (!(earlier instanceof HTMLElement) || !earlier.matches('.passage-slot') || !scroller) throw new Error('The test needs adjacent measured passages');
+    // An expanding result ahead of the viewport boundary changes the measured window
+    // before the Follow camera scrolls to the new bottom. Force that geometry directly.
+    earlier.style.minHeight = `${earlier.getBoundingClientRect().height + scroller.clientHeight + 1800}px`;
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  });
+  expect(growthGap).toBeGreaterThan(1800);
+  await expect.poll(distance).toBeLessThan(2);
+  await expect(page.getByRole('button', { name: /Back to latest/ })).toHaveCount(0);
+  expect(await previousTail!.evaluate(el => el.isConnected), 'the same live tail passage survives the resize and catch-up').toBe(true);
+});
