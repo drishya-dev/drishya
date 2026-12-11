@@ -20,7 +20,7 @@ import { redactText } from '@drishya/privacy';
 import { beginTask, errorFields, reportDiagnostic } from '@drishya/contracts';
 import { isBusyError, retryBusy } from '@drishya/store';
 import { logDir } from './diagnostics.ts';
-import { openFolder } from './open-folder.ts';
+import { openFolder, type FolderOpener } from './open-folder.ts';
 import { App, HttpError, VERSION } from './app.ts';
 import { storageUsageReader, sessionStorageUsageReader } from './storage.ts';
 import { readPersistedOutput } from './persisted-output.ts';
@@ -58,6 +58,8 @@ export interface ServerOptions {
   app?: App;
   /** LINK-1: tests inject a fake `gh`; the default runs the person's installed GitHub CLI. */
   gh?: GhRun;
+  /** #603: opens the log folder for Settings; tests pass a recorder. The default never launches inside a test process. */
+  openFolder?: FolderOpener;
   /** Clock in ms, injectable for session-lifetime tests. */
   now?: () => number;
   /** A session unused for this long is signed out. Default 12 h. */
@@ -348,7 +350,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       });
     }
     // #603: Settings → About shows the local diagnostics log. A fixed folder of this data folder; nothing from the request names it.
-    if (a === 'diagnostics' && id === 'open-log-folder' && m === 'POST') return json(res, { opened: await openFolder(logDir(app.store.dataDir)) });
+    if (a === 'diagnostics' && id === 'open-log-folder' && m === 'POST') return json(res, { opened: await (opts.openFolder ?? openFolder)(logDir(app.store.dataDir)) });
     if (a === 'changes' && m === 'GET') {
       // SEC-3: a viewer is one tab; a signed-in script could otherwise hold open streams without bound.
       if (clients.size >= MAX_STREAMS) throw new HttpError(429, 'too many open change streams');

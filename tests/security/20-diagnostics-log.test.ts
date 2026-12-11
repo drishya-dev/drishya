@@ -2,13 +2,12 @@
 // telemetry), and the only action on it opens Drishya's own log folder, which no request can redirect.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { errorFields, reportDiagnostic } from '../../packages/contracts/src/index.ts';
 import { installDiagnostics, logDir, type Diagnostics } from '../../apps/daemon/src/diagnostics.ts';
+import { isTestProcess, openFolder } from '../../apps/daemon/src/open-folder.ts';
 import { startScratch, type Scratch } from './lib/scratch.ts';
 
-const opened = vi.hoisted(() => [] as string[]);
-vi.mock('../../apps/daemon/src/open-folder.ts', () => ({ openFolder: async (folder: string) => { opened.push(folder); return true; } }));
 
 const root = process.cwd();
 const SECRETS = ['ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8', 'AKIA' + 'IOSFODNN7EXAMPLE', 'sk-ant-api03-' + 'x'.repeat(40)];
@@ -46,11 +45,25 @@ describe('the diagnostics log', () => {
   it('opens only its own folder, whatever the request says, and only for a signed-in page', async () => {
     const anonymous = await s.call('/v1/diagnostics/open-log-folder', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     expect(anonymous.status).toBe(401);
-    expect(opened).toEqual([]);
+    expect(s.opened).toEqual([]);
     const cookie = await s.signIn();
     const reply = await s.call('/v1/diagnostics/open-log-folder', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ path: 'C:\\Windows\\System32', folder: '/etc' }) });
     expect(reply.status).toBe(200);
-    expect(opened).toEqual([logDir(s.dataDir)]);
+    // Exactly one call, with exactly one argument: Drishya's own log folder.
+    expect(s.opened).toEqual([[logDir(s.dataDir)]]);
+  });
+
+  it('never starts a real file manager from a test process, even without a recorder', async () => {
+    expect(isTestProcess()).toBe(true);
+    for (const env of [{ VITEST: 'true' }, { NODE_ENV: 'test' }, { TEST_WORKER_INDEX: '0' }, { DRISHYA_TEST_SERVER: '1' }]) expect(isTestProcess(env)).toBe(true);
+    expect(isTestProcess({})).toBe(false);
+    // No launcher given, inside Vitest: refused before anything is spawned.
+    expect(await openFolder(logDir(s.dataDir))).toBe(false);
+    const started: string[][] = [];
+    const launch = (command: string, args: string[]) => { started.push([command, ...args]); return { on: () => undefined, unref: () => undefined }; };
+    expect(await openFolder(logDir(s.dataDir), launch, 'win32', {})).toBe(true);
+    expect(started).toHaveLength(1);
+    expect(started[0]!.slice(1)).toEqual([logDir(s.dataDir)]);
   });
 
   it('tells the page where the log is, and nothing about its content', async () => {

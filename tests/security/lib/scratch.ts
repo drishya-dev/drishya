@@ -39,6 +39,8 @@ export interface Scratch {
   logs: string[];
   /** Native programs the daemon tried to start (the default scratch has none installed, and refuses to start any). */
   launches: string[];
+  /** Every "open the log folder" the server asked for, with all its arguments. No security test opens a real window. */
+  opened: unknown[][];
   bearer: Record<string, string>;
   call(path: string, opts?: CallOptions): Promise<Reply>;
   /** Exchanges the launch token for a session cookie, as the page does. */
@@ -136,6 +138,7 @@ export async function startScratch(opts: ScratchOptions = {}): Promise<Scratch> 
   const capture = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
   console.error = capture; console.log = capture; console.warn = capture;
   const launches: string[] = [];
+  const opened: unknown[][] = [];
   const app = opts.app ?? new App(dataDir);
   // Antigravity may read only the scratch folder, never the person's own (its default roots are under their home).
   const agIndex = app.ingest.adapters.findIndex((x) => x.descriptor.id === 'antigravity');
@@ -145,10 +148,11 @@ export async function startScratch(opts: ScratchOptions = {}): Promise<Scratch> 
     resolveExecutable: () => undefined,
     launch: ((bin: string, args: string[]) => { launches.push(`${bin} ${args.join(' ')}`.slice(0, 200)); throw new Error('security tests never start a native harness'); }) as never,
   });
-  const run = await startServer({ port: 0, uiDir, watchRoots: [], controllerFactory, ...opts, app });
+  const openFolder = async (...args: unknown[]) => { opened.push(args); return true; };
+  const run = await startServer({ port: 0, uiDir, watchRoots: [], controllerFactory, openFolder, ...opts, app });
   const port = Number(new URL(run.url).port);
   const scratch: Scratch = {
-    dir, home, dataDir: app.store.dataDir, run, port, token: run.token, logs, launches,
+    dir, home, dataDir: app.store.dataDir, run, port, token: run.token, logs, launches, opened,
     bearer: { authorization: `Bearer ${run.token}` },
     call: (path, o) => rawCall(port, path, o),
     async signIn() {

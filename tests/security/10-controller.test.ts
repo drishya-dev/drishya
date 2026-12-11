@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HarnessController } from '../../apps/daemon/src/controller.ts';
 import { grantAccess, importHostile, makeRepo } from './lib/seed.ts';
 import { hostileScenario } from './lib/corpus.ts';
-import { startScratch, tempDir, type Scratch } from './lib/scratch.ts';
+import { removeTemp, startScratch, tempDir, type Scratch } from './lib/scratch.ts';
 
 const enc = encodeURIComponent;
 const FAKE = `
@@ -34,8 +34,9 @@ const json = () => ({ ...s.bearer, 'content-type': 'application/json' });
 const prompt = (id: string, body: unknown, headers: Record<string, string | undefined> = {}) => s.call(`/v1/recordings/${enc(id)}/controller/prompt`, { method: 'POST', headers: { ...json(), ...headers }, body: JSON.stringify(body) });
 const state = async (id: string) => (await s.call(`/v1/recordings/${enc(id)}/controller`, { headers: s.bearer })).json;
 
+let fakeDir: string;
 beforeAll(async () => {
-  const dir = tempDir();
+  const dir = fakeDir = tempDir();
   const fake = join(dir, 'fake-harness.mjs');
   writeFileSync(fake, FAKE);
   s = await startScratch({
@@ -56,7 +57,7 @@ beforeAll(async () => {
   // A second session whose journal names a session id that is not a UUID.
   strange = await importHostile(s, 'claude-code', repo, { ...hostileScenario(repo), prompt: 'strange' }, 'strange');
 });
-afterAll(async () => { await s.close(); });
+afterAll(async () => { await s.close(); removeTemp(fakeDir); });
 
 describe('a prompt follows only a person’s action in Drishya’s page', () => {
   it('is refused with no session, from another origin, with a foreign Host and as a form', async () => {
