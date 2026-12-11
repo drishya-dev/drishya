@@ -72,7 +72,8 @@ try {
   const small = all.filter((j) => j.bytes > 200_000 && j.bytes < 4 * MB)[0];
   const diagnostics = installDiagnostics(join(home, 'data'), { version: 'bench' });
   const app = new App(join(home, 'data'), { ingestWorkers: workers });
-  const server = await startServer({ app, port: 0, uiDir: join(home, 'no-ui'), watchRoots: [] });
+  // Never opens a window: nothing here asks for the log folder, and a recorder stands in for the file manager anyway.
+  const server = await startServer({ app, port: 0, uiDir: join(home, 'no-ui'), watchRoots: [], openFolder: async () => false });
   const api = async (path: string, init: RequestInit = {}) => {
     const began = performance.now();
     const response = await fetch(`${server.url}${path}`, { ...init, headers: { authorization: `Bearer ${server.token}`, 'content-type': 'application/json' } });
