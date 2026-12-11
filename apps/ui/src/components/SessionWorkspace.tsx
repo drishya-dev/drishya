@@ -10,12 +10,12 @@ import {FileReadingActions} from './FileReadingActions.tsx';
 import {useFileRoots} from '../lib/use-file-roots.ts';
 import { documentFits, documentLimitMessage } from '../lib/document-limit.ts';
 import {FileRowName} from './FileRowName.tsx';
-import {worktreeFileRows, workspaceFileReveal, currentWorkspacePath, UNPLACED_GROUP, canonicalFileFolders} from '../lib/worktree-files.ts';
+import {NOT_ON_DISK_GROUP, ancestorsOf, appendMissing, diskRows, evidenceLocation, evidenceView, missingItems, pathRows, placeEvidence, relativeTo, rowDescription, touchedRows, type ExplorerRow} from '../lib/folder-explorer.ts';
+import {useFolderFind, useFolderListings, usePresentPaths} from '../lib/use-folder-listing.ts';
 import {buildCheckoutPickerModel, filterCheckoutOptions, type CheckoutPickerOption} from '../lib/checkout-picker.ts';
 import {workspaceDrafts} from '../lib/workspace-drafts.ts';
 import {rememberCurrentFileOrigin,currentFileOrigin} from '../lib/current-file-origin.ts';
 import { FileEvidenceMarks, fileEvidenceDescription, useFileEvidence } from './FileEvidenceMarks.tsx';
-import { touchedFiles } from '../../../../packages/scene/src/file-evidence.ts';
 import {FilePeekTabs} from './FilePeekTabs.tsx';
 import {filePeekState,openFilePeek,closeFilePeek,type FilePeekState} from '../lib/file-peek.ts';
 import {useSurfaceReflow} from '../lib/use-surface-reflow.ts';
@@ -266,7 +266,10 @@ const subscribeWorkspaceFiles=(notify:()=>void)=>{
   return()=>{window.removeEventListener('drishya-location-change',notify);window.removeEventListener('drishya-unsaved-change',notify);};
 };
 
-/** Directory structure from this session's indexed root, never the daemon's own checkout. */
+/**
+ * FILES (#602): the folder on disk, listed as it is opened, with the session's work marked on its rows. Without reading
+ * access (or in a bundle) it is honest about it and lists what the session touched instead.
+ */
 export function FolderExplorer({ scene, projection }: { scene: Scene; projection: Projection }) {
   const source = useApp(s => s.source);
   const id = useApp(s => s.recordingId);
@@ -288,7 +291,6 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
   const [rootRefresh,setRootRefresh]=useState(0);
   const fileRoots=useFileRoots(projection.observationCount+rootRefresh);
   useEffect(() => { setTouchedOnly(false); setPickerOpen(false); setPickerQuery(''); if (pickerRef.current) pickerRef.current.open = false; }, [id]);
-  const touched = useMemo(() => touchedFiles(files ?? []), [files]);
   const hidden = useApp(s => s.foldersHidden);
   const narrow = useNarrowWorkspace(), developerWorkspace = useApp(s => s.developerWorkspace);
   const memory=useWorkspaceMemory(readingId);
@@ -302,7 +304,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
       drafts?.entries().filter(item=>item.id===id&&drafts.get(item.id,item.path)?.creation).map(item=>item.path)??[],
     ]);
   });
-  const [activeFile,activeOrigin,draftFiles]=useMemo(()=>JSON.parse(workspaceSnapshot) as [string,string,string[]],[workspaceSnapshot]);
+  const [activeFile,,draftFiles]=useMemo(()=>JSON.parse(workspaceSnapshot) as [string,string,string[]],[workspaceSnapshot]);
   const workspaceFile=developerWorkspace?activeFile:'';
   const modern = document.documentElement.dataset.uiVersion === 'modern';
   const interfaceScale = useInterfaceScale();
@@ -326,23 +328,38 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
   const [approving,setApproving] = useState(false);
   const [remember,setRemember]=useState(true);
   const [opened, setOpened] = useWorkspaceState('folders/open', () => new Set<string>(['']),readingId);
-  useLayoutEffect(()=>{
-    const next=canonicalFileFolders(opened,fileRoots,capturedRoot ?? projection.workspaceRoot);
-    if(next!==opened)setOpened(next);
-  },[opened,fileRoots,capturedRoot,projection.workspaceRoot,setOpened]);
-  useEffect(()=>{const reveal=(event:Event)=>{const path=(event as CustomEvent).detail;if(typeof path==='string'){setQuery(path);setTouchedOnly(false);}};window.addEventListener('drishya-reveal-captured-file',reveal);return()=>window.removeEventListener('drishya-reveal-captured-file',reveal);},[setQuery,setTouchedOnly]);
+  const openPaths=(paths:string[])=>setOpened(previous=>{const required=new Set(['',...paths]);return new Set([...Array.from(previous).filter(path=>!required.has(path)).slice(-(256-required.size)),...required]);});
   const treeElement = useRef<HTMLDivElement>(null);
   const [treeScroll, setTreeScroll] = useWorkspaceState('folders/top', 0,readingId);
   const [treeHeight, setTreeHeight] = useState(600);
   const folderAnchor = useRef<{ path: string; offset: number } | undefined>(undefined);
   const [error, setError] = useState<string>();
   const [graphRetry, setGraphRetry] = useState(0);
-  const isGraphLoading = !graph && !error && source?.kind === 'daemon';
+
+  // The folder this tree lists: the session's checkout, or the checkout chosen in the picker.
+  const browsingRoot = workspace?.root;
+  const diskMode = source?.kind === 'daemon' && !!readingId && !readingId.includes('+') && !!workspace?.approved && !!browsingRoot;
+  const [focusRefresh,setFocusRefresh]=useState(0);
+  useEffect(()=>{const focus=()=>setFocusRefresh(value=>value+1);window.addEventListener('focus',focus);return()=>window.removeEventListener('focus',focus);},[]);
+  const listingRefresh=projection.observationCount+focusRefresh+rootRefresh+(accessRevision??0);
+  const listings=useFolderListings(readingId,diskMode,opened,listingRefresh);
+  const placed=useMemo(()=>placeEvidence(files??[],fileRoots,sessionRoot??projection.workspaceRoot),[files,fileRoots,sessionRoot,projection.workspaceRoot]);
+  const view=useMemo(()=>evidenceView(placed,diskMode?browsingRoot:undefined),[placed,diskMode,browsingRoot]);
+  const presentOnDisk=usePresentPaths(readingId,diskMode,view.local,listingRefresh);
+  const missing=useMemo(()=>missingItems(view,presentOnDisk),[view,presentOnDisk]);
+  const find=useFolderFind(readingId,diskMode&&!touchedOnly,query);
+  const qualify=(path:string)=>checkoutId&&checkoutPrefix?`${checkoutPrefix}/${path}`:path;
+  // A bundle has no folder to list; its captured repository index is what it has.
+  const bundleIndex=source?.kind!=='daemon'&&graph&&graph.temporal!=='recording-files-only'?graph.nodes.map(node=>node.path):undefined;
+
+  const isGraphLoading = !graph && !error && source?.kind === 'daemon' && !diskMode;
+  const rootListing=listings.get('');
+  const isListing=diskMode&&(!rootListing||rootListing.state==='loading'&&!rootListing.entries.length);
   const graphWait = useWaitNotice({
-    waiting: isGraphLoading,
+    waiting: isGraphLoading||isListing,
     firstTime: true,
     quietMessage: 'Reading repository files…',
-    longMessage: 'Indexing repository files for the first time. This can take a moment; leave the window open.',
+    longMessage: 'Reading this folder for the first time. This can take a moment; leave the window open.',
   });
   useLayoutEffect(() => {
     const viewer = document.querySelector<HTMLElement>('.viewer');
@@ -352,34 +369,62 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
     return () => { viewer.style.removeProperty('--files-rail'); };
   }, [modern, narrow, readingWidth, shown, interfaceScale]);
   useEffect(() => {
+    // The map still needs its own index; Files no longer builds from it.
     if (graph || !source || !id) return;
     let active = true; setError(undefined);
     const epoch=accessEpoch?.current;
     void source.graph(readingId!).then(g => {
       const state = useApp.getState();
       if (active && epoch===accessEpoch?.current && !state.graph && state.source === source && state.recordingId === id && (state.checkoutId ?? id) === readingId && state.recording?.workspaceRoot === sessionRoot) useApp.setState({ graph: g });
-    }).catch(e => { if (active) setError(e.message); });
+    }).catch(e => { if (active && !diskMode) setError(e.message); });
     return () => { active = false; };
   }, [source, id, readingId, sessionRoot, graph, graphRetry, accessRevision]);
-  const candidatePaths = useMemo(() => {
-    const paths=[...(graph?.nodes.map(n=>n.path)??[]),...(files?.map(f=>f.path)??[])].filter(p=>!(graph?.temporal==='current'&&p.startsWith('.local/'))&&!p.startsWith('/')&&!/^[A-Za-z]:/.test(p));
-    if(developerWorkspace)paths.push(...draftFiles);
-    if(workspaceFile&&!paths.some(path=>path===workspaceFile||currentWorkspacePath(path,fileRoots,capturedRoot??projection.workspaceRoot)===workspaceFile))paths.push(workspaceFile);
-    return [...new Set(paths)].sort();
-  }, [graph, files, developerWorkspace, draftFiles, workspaceFile,fileRoots,capturedRoot,projection.workspaceRoot]);
-  // Navigation resolves against all candidates, while an explicit Touched choice
-  // filters every visible leaf, including the active file and local drafts.
-  const paths=useMemo(()=>candidatePaths.filter(path=>!touchedOnly||touched.paths.has(path)),[candidatePaths,touchedOnly,touched]);
-  const placement = useMemo(() => ({
-    indexed: new Set([...(graph?.temporal === 'current' ? graph.nodes.map(node => node.path) : []),...draftFiles]),
-    // Search output alone does not say which directory a bare result came from.
-    direct: new Set((files ?? []).filter(file => file.roles.some(role => role === 'read' || role === 'write')).map(file => file.path)),
-  }), [graph, files,draftFiles]);
-  const tree = useMemo(() => worktreeFileRows(paths,fileRoots,capturedRoot ?? projection.workspaceRoot,opened,query,placement), [paths,fileRoots,capturedRoot,projection.workspaceRoot,query,opened,placement]);
+
+  const tree = useMemo((): ExplorerRow[] => {
+    const q = query.trim().toLowerCase();
+    const missingMatches = () => missing.filter(item => item.label.toLowerCase().includes(q) || item.evidence.toLowerCase().includes(q)).map((item): ExplorerRow => ({ path: item.path, name: item.label, depth: 0, parent: '', folder: false, kind: 'file', evidence: item.evidence, missing: true, metadata: 'Not on disk', description: item.description }));
+    if (diskMode) {
+      if (q && !touchedOnly) {
+        const rows = find.paths.map((path): ExplorerRow => ({ path, name: path, depth: 0, parent: '', folder: false, kind: 'file', evidence: view.marks.get(path) }));
+        if (find.pending && find.query === query.trim() && !rows.length) rows.push({ path: '\u0000searching', name: 'Searching…', depth: 0, parent: '', folder: false, note: 'loading' });
+        if (!find.pending && (find.partial || find.limited)) rows.push({ path: '\u0000partial', name: find.limited ? `First ${rows.length} matches · refine the search` : 'Search stopped early · open folders to browse the rest', depth: 0, parent: '', folder: false, note: 'truncated' });
+        return [...rows, ...missingMatches()];
+      }
+      if (touchedOnly) {
+        const here = view.local.filter(path => presentOnDisk.get(path) !== false && (!q || path.toLowerCase().includes(q)));
+        const rows = q ? here.map((path): ExplorerRow => ({ path, name: path, depth: 0, parent: '', folder: false, kind: 'file', evidence: view.marks.get(path) })) : pathRows(here.map(path => ({ path, evidence: view.marks.get(path)! })), opened, { folders: view.folders });
+        if (q) return [...rows, ...missingMatches()];
+        appendMissing(rows, opened, missing);
+        return rows;
+      }
+      if (isListing) return [];
+      return diskRows(listings, opened, { marks: view.marks, folders: view.folders, drafts: developerWorkspace ? draftFiles : [], missing });
+    }
+    if (bundleIndex) {
+      const marks = new Map(placed.filter(file => file.group.session).map(file => [file.relative, file.evidence]));
+      const all = [...new Set([...bundleIndex, ...marks.keys()])].filter(path => !touchedOnly || marks.has(path));
+      if (q) return all.filter(path => path.toLowerCase().includes(q)).sort().map(path => ({ path, name: path, depth: 0, parent: '', folder: false, kind: 'file' as const, evidence: marks.get(path) }));
+      return pathRows(all.map(path => ({ path, evidence: marks.get(path) ?? '' })), opened).map(row => row.evidence === '' ? { ...row, evidence: undefined } : row);
+    }
+    if (q) return placed.filter(file => file.group.onDisk === 'present' && `${file.relative} ${file.evidence}`.toLowerCase().includes(q)).map((file): ExplorerRow => ({ path: file.evidence, name: file.relative, depth: 0, parent: '', folder: false, kind: 'file', evidence: file.evidence, metadata: file.group.session ? undefined : file.group.branch ?? file.group.label })).concat(missingMatches());
+    return touchedRows(placed, opened);
+  }, [diskMode, query, touchedOnly, find, view, presentOnDisk, opened, missing, listings, isListing, developerWorkspace, draftFiles, bundleIndex, placed]);
+
+  // The checkout this session worked in, when it is on disk and is not the one shown.
+  const workedIn = useMemo(() => {
+    if (checkoutId || source?.kind !== 'daemon') return;
+    const counts = new Map<string, { files: number; group: (typeof placed)[number]['group'] }>();
+    for (const file of placed) if (file.group.onDisk === 'present') counts.set(file.group.root, { files: (counts.get(file.group.root)?.files ?? 0) + 1, group: file.group });
+    const own = [...counts.values()].find(item => item.group.session)?.files ?? 0;
+    const best = [...counts.values()].filter(item => !item.group.session).sort((a, b) => b.files - a.files)[0];
+    const prefix = best && fileRoots.find(root => root.root === best.group.root)?.prefix;
+    return best && prefix && best.files > own ? { ...best, prefix } : undefined;
+  }, [checkoutId, source?.kind, placed, fileRoots]);
+
   const [revealedFolder,setRevealedFolder]=useWorkspaceState<string|undefined>('folders/revealed',undefined);
   const pendingFolder=useRef<string|undefined>(undefined);
-  const activeReveal=useMemo(()=>workspaceFileReveal(workspaceFile,candidatePaths,fileRoots,capturedRoot??projection.workspaceRoot,placement,activeOrigin),[workspaceFile,candidatePaths,fileRoots,capturedRoot,projection.workspaceRoot,placement,activeOrigin]);
-  const revealSignature=JSON.stringify([workspaceFile,activeOrigin,activeReveal]);
+  const activeReveal=useMemo(()=>workspaceFile?{path:workspaceFile,ancestors:ancestorsOf(workspaceFile)}:undefined,[workspaceFile]);
+  const revealSignature=JSON.stringify([workspaceFile,activeReveal]);
   const lastReveal=useRef(''),lastActive=useRef(''),manuallyCollapsed=useRef(false);
   const pendingFile=useRef<string|undefined>(undefined);
   useLayoutEffect(()=>{
@@ -390,31 +435,45 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
     if(!workspaceFile||!activeReveal||manuallyCollapsed.current)return;
     pendingFile.current=activeReveal.path;
     setQuery('');setTouchedOnly(false);
-    setOpened(previous=>{
-      const required=new Set(activeReveal.ancestors);
-      return new Set([...Array.from(previous).filter(path=>!required.has(path)).slice(-(256-required.size)),...required]);
-    });
+    openPaths(activeReveal.ancestors);
   },[revealSignature,activeFile,workspaceFile,activeReveal,setOpened,setQuery]);
+  /** A captured path's row in this tree: its place on disk here, its Not on disk row, or nothing. */
+  const locate=(path:string)=>{
+    const location=evidenceLocation(path,fileRoots,sessionRoot??projection.workspaceRoot);
+    const here=location&&diskMode?relativeTo(location,browsingRoot):undefined;
+    if(here!==undefined&&presentOnDisk.get(here)!==false)return {kind:'here' as const,path:here};
+    const lost=missing.find(item=>item.evidence===path);
+    return lost?{kind:'missing' as const,path:lost.path}:undefined;
+  };
+  useEffect(()=>{
+    const reveal=(event:Event)=>{
+      const path=(event as CustomEvent).detail;if(typeof path!=='string')return;
+      const found=locate(path);
+      setTouchedOnly(false);
+      if(found?.kind==='here'){setQuery('');pendingFile.current=found.path;openPaths(ancestorsOf(found.path));}
+      else if(found?.kind==='missing'){setQuery('');pendingFile.current=found.path;openPaths([NOT_ON_DISK_GROUP]);}
+      else setQuery(path);
+    };
+    window.addEventListener('drishya-reveal-captured-file',reveal);return()=>window.removeEventListener('drishya-reveal-captured-file',reveal);
+  });
   useEffect(()=>{
     const reveal=(event:Event)=>{
       const path=(event as CustomEvent).detail;
-      if(typeof path!=='string'||!paths.some(file=>file.startsWith(path+'/')))return;
-      const canonical=currentWorkspacePath(path,fileRoots,capturedRoot ?? projection.workspaceRoot) ?? path;
-      const matches=worktreeFileRows(paths,fileRoots,capturedRoot ?? projection.workspaceRoot,new Set(['',UNPLACED_GROUP]),path,placement).filter(row=>row.path.startsWith(path+'/'));
-      const unresolved=matches.some(row=>row.unplaced)&&!matches.some(row=>!row.unplaced);
-      const target=unresolved?UNPLACED_GROUP:canonical;
-      const parents=target.split('/').map((_,i,parts)=>parts.slice(0,i+1).join('/'));
-      pendingFolder.current=target;setRevealedFolder(target);setQuery('');setTouchedOnly(false);
-      setOpened(previous=>{const required=new Set(['',UNPLACED_GROUP,...(fileRoots.some(root=>path.startsWith(root.prefix+'/'))?['\u0000recorded-worktrees']:[]),...parents]);return new Set([...Array.from(previous).filter(path=>!required.has(path)).slice(-(256-required.size)),...required]);});
+      if(typeof path!=='string')return;
+      const location=evidenceLocation(path,fileRoots,sessionRoot??projection.workspaceRoot);
+      const here=location&&diskMode?relativeTo(location,browsingRoot):location&&!diskMode?relativeTo(location,sessionRoot??projection.workspaceRoot):undefined;
+      if(here===undefined)return;
+      pendingFolder.current=here;setRevealedFolder(here);setQuery('');setTouchedOnly(false);
+      openPaths([...ancestorsOf(here),here]);
     };
     window.addEventListener('drishya-reveal-prose-folder',reveal);
     return()=>window.removeEventListener('drishya-reveal-prose-folder',reveal);
-  },[paths,fileRoots,capturedRoot,projection.workspaceRoot,placement,setOpened,setQuery,setTouchedOnly,setRevealedFolder]);
+  });
   const siblingPositions = useMemo(() => {
     const groups = new Map<string, string[]>();
     for (const row of tree) {
-      const parent = row.parent;
-      const group = groups.get(parent) ?? []; group.push(row.path); groups.set(parent, group);
+      if (row.note) continue;
+      const group = groups.get(row.parent) ?? []; group.push(row.path); groups.set(row.parent, group);
     }
     const positions = new Map<string, { position: number; size: number }>();
     for (const group of groups.values()) group.forEach((path, index) => positions.set(path, { position: index + 1, size: group.length }));
@@ -434,7 +493,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
   },[rowHeight]);
   const firstRow = Math.max(0, Math.floor(treeScroll / rowHeight) - 10);
   const lastRow = Math.min(tree.length, firstRow + Math.ceil(treeHeight / rowHeight) + 24);
-  const evidence = useFileEvidence(tree.slice(firstRow, lastRow).filter(row => !row.folder).map(row => row.path), projection, shown);
+  const evidence = useFileEvidence(tree.slice(firstRow, lastRow).flatMap(row => !row.folder && row.evidence ? [row.evidence] : []), projection, shown);
   useLayoutEffect(() => {
     const el = treeElement.current;
     if (!el || !shown) return;
@@ -552,8 +611,21 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
       </div>
     </div>
   </details>);
+  const openRow=(row:ExplorerRow,pin=false)=>{
+    if(row.folder||row.note||row.protected||row.kind==='link'||row.kind==='other')return;
+    const state=useApp.getState();
+    // Not on disk, or no folder to read: what the agent saw is the only material there is.
+    if(row.missing||!diskMode){if(!pin)state.set({filePanel:row.evidence??row.path,currentFile:undefined,...(narrow?{foldersHidden:true}:{})});return;}
+    const currentPath=row.path;
+    if(row.evidence&&source&&id)rememberCurrentFileOrigin(source,id,currentPath,row.evidence);
+    if(state.developerWorkspace){if(!pin)window.dispatchEvent(new CustomEvent('drishya-open-workspace-file',{detail:currentPath}));}
+    else if(modern&&!state.explore){window.dispatchEvent(new CustomEvent('drishya-preview-file',{detail:{path:currentPath,...(pin?{pin:true}:{})}}));if(!pin&&(narrow||innerWidth<=1100))useApp.setState({foldersHidden:true});}
+    else if(!pin)state.set({currentFile:checkoutId?qualify(currentPath):currentPath,...(narrow?{foldersHidden:true}:{})});
+  };
+  const emptyMessage=query?(diskMode&&!touchedOnly?(find.pending?'':'No matching files outside ignored folders'):'No matching files'):touchedOnly?'No file activity':diskMode?(rootListing?.state==='ready'&&!rootListing.entries.length?'This folder is empty':''):'No files touched yet';
+  const caption=!diskMode&&source?.kind==='daemon'&&!query?'Files this session touched':undefined;
   if (!present) return null;
-  return <>{shown && overlay && <div className="files-scrim" aria-hidden="true" onPointerDown={event => { event.preventDefault(); closeExplorer(true); }} />}<aside ref={explorer} style={{width: modern && !narrow ? `${readingWidth}px` : undefined,top: narrow && developerWorkspace ? 'var(--desk-tools-bottom, calc(var(--workspace-header-h, 62px) + 80px))' : undefined}} className="folder-explorer spine" data-reading-access={workspace?.approved?'current':workspace||source?.kind!=='daemon'?'captured':'checking'} aria-label={modern ? 'Repository files' : 'Session folders'}>
+  return <>{shown && overlay && <div className="files-scrim" aria-hidden="true" onPointerDown={event => { event.preventDefault(); closeExplorer(true); }} />}<aside ref={explorer} style={{width: modern && !narrow ? `${readingWidth}px` : undefined,top: narrow && developerWorkspace ? 'var(--desk-tools-bottom, calc(var(--workspace-header-h, 62px) + 80px))' : undefined}} className="folder-explorer spine" data-reading-access={workspace?.approved?'current':workspace||source?.kind!=='daemon'?'captured':'checking'} data-files-mode={diskMode?'disk':'touched'} aria-label={modern ? 'Repository files' : 'Session folders'}>
     {modern && !narrow && <ReadingResize value={readingWidth} minimum={220*interfaceScale} maximum={maximumWidth} change={pixels=>setWidth(pixels/interfaceScale)} reset={()=>setWidth(260)} label="Resize Files reading space" />}
     <header><div className="folder-root" title={workspace?.root}>{checkoutPicker||rootName}</div><button className="icon-btn" aria-label={document.documentElement.dataset.uiVersion === 'modern' ? 'Minimize files' : 'Minimize folders'} onClick={() => closeExplorer(true)}>{narrow ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg> : '‹'}</button></header>
 
@@ -563,10 +635,12 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
         <div className="tree-evidence-filter-menu">{[{value:false,label:'All files'},{value:true,label:'Touched'}].map(option=><button key={option.label} type="button" aria-pressed={touchedOnly===option.value} onClick={event=>{setTouchedOnly(option.value);const menu=event.currentTarget.closest('details')!;menu.open=false;menu.querySelector('summary')?.focus();}}>{option.label}</button>)}<small>Activity in this session. Badges describe tool calls, not current Git status.</small></div>
       </details>
     </div>
-    {source?.kind === 'daemon' && !id?.includes('+') && workspace?.root && !workspace.approved && <div className="workspace-grant-card"><button className="workspace-grant" disabled={approving} onClick={() => {setApproving(true);void approve(document.documentElement.dataset.uiVersion==='modern'&&remember).catch(e => setError(e.message)).finally(()=>setApproving(false));}}>{approving?'Opening workspace…':'Enable workspace reading'}<small>Read current files in this folder</small></button>{document.documentElement.dataset.uiVersion==='modern'&&<RememberCheckbox checked={remember} disabled={approving} onChange={setRemember} />}</div>}
+    {source?.kind === 'daemon' && !id?.includes('+') && workspace?.root && !workspace.approved && <div className="workspace-grant-card"><button className="workspace-grant" disabled={approving} onClick={() => {setApproving(true);void approve(document.documentElement.dataset.uiVersion==='modern'&&remember).catch(e => setError(e.message)).finally(()=>setApproving(false));}}>{approving?'Opening workspace…':'Enable workspace reading'}<small>Allow reading this folder to browse it</small></button>{document.documentElement.dataset.uiVersion==='modern'&&<RememberCheckbox checked={remember} disabled={approving} onChange={setRemember} />}</div>}
+    {workedIn && <div className="files-worked-in" role="note"><span>This session worked in <strong title={workedIn.group.root}>{workedIn.group.branch ?? workedIn.group.label}</strong></span><button type="button" className="btn ghost small" disabled={switching||developerWorkspace} onClick={()=>void choose(workedIn.prefix)}>Browse it</button></div>}
     {antigravityWorkspaceUnavailable && <p className="muted small">Workspace unavailable. No workspace metadata could be read from this Antigravity recording.</p>}
     {error && <p className="bad small" role="alert">{error} <button className="btn small" onClick={() => setGraphRetry(n => n + 1)}>Retry file listing</button></p>}
-    <div ref={treeElement} className="folder-tree virtual-folder-tree" role="tree" aria-label="Workspace files" onScroll={e => setTreeScroll(e.currentTarget.scrollTop)} onKeyDown={e => {
+    {caption && tree.length > 0 && <p className="files-caption">{caption}</p>}
+    <div ref={treeElement} className="folder-tree virtual-folder-tree" role="tree" aria-label="Workspace files" aria-busy={isListing||find.pending||undefined} onScroll={e => setTreeScroll(e.currentTarget.scrollTop)} onKeyDown={e => {
       if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
       const target = (e.target as HTMLElement).closest<HTMLElement>('[data-tree-index]');
       if (!target || !tree.length) return;
@@ -589,27 +663,30 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
       });
     }}>
       <div aria-hidden="true" style={{ height: firstRow * rowHeight }} />
-      {tree.slice(firstRow, lastRow).map((row, i) => <button className={row.folder ? 'folder-row' : 'spine-file'} role="treeitem" aria-selected={row.path===(workspaceFile?activeReveal?.path:revealedFolder)} aria-label={row.name} aria-description={row.description??(draftFiles.includes(row.path)?"Local draft; file not created on disk.":fileEvidenceDescription(evidence.get(row.path), row.folder?touched.folders.get(row.path):undefined))} disabled={approving&&!row.folder} aria-level={row.depth + 1} aria-posinset={siblingPositions.get(row.path)?.position} aria-setsize={siblingPositions.get(row.path)?.size} aria-expanded={row.folder ? opened.has(row.path) : undefined} key={row.path} data-tree-index={firstRow + i} data-tree-path={row.path} data-spine-path={row.folder ? undefined : row.path} data-file-location={row.unplaced ? 'unplaced' : undefined} style={{ paddingLeft: (8 + Math.min(row.depth, 12) * 12)*interfaceScale, height: rowHeight, minHeight: rowHeight }} title={row.unplaced ? `Captured path; repository location unresolved: ${row.path}` : row.location ?? (row.worktree ? row.name : row.path)} onMouseEnter={() => !row.folder && useApp.setState({ hoveredPath: row.path })} onMouseLeave={() => useApp.setState({ hoveredPath: undefined })} onClick={() => {
-        const currentPath=row.unplaced ? undefined : currentWorkspacePath(row.path,fileRoots,workspace?.root);
-        if(!row.folder&&currentPath!==undefined&&source&&id)rememberCurrentFileOrigin(source,id,currentPath,row.path);
-        // Reopening evidence refreshes disk state even while its native journal is idle.
-        if(row.worktree&&!opened.has(row.path))setRootRefresh(value=>value+1);
-        if (row.folder) { if(opened.has(row.path)){manuallyCollapsed.current=true;pendingFile.current=undefined;} folderAnchor.current = { path: row.path, offset: (firstRow + i) * rowHeight - (treeElement.current?.scrollTop ?? 0) }; setOpened(prev => { const next = new Set(prev); next.has(row.path) ? next.delete(row.path) : next.add(row.path); if (next.size > 256) next.delete([...next].find(path => path !== '')!); return next; }); }
-        else if (row.unplaced || row.location && currentPath===undefined) useApp.getState().set({filePanel:row.path,currentFile:undefined,...(narrow?{foldersHidden:true}:{})});
-        else if (useApp.getState().developerWorkspace) window.dispatchEvent(new CustomEvent('drishya-open-workspace-file', { detail: currentPath ?? row.path }));
-        else if(modern&&workspace?.approved&&!useApp.getState().explore){window.dispatchEvent(new CustomEvent('drishya-preview-file',{detail:{path:currentPath ?? row.path}}));if(narrow||innerWidth<=1100)useApp.setState({foldersHidden:true});}
-        else useApp.getState().set({...(workspace?.approved ? { currentFile: checkoutId?row.path:currentPath ?? row.path } : { filePanel: row.path }),...(narrow ? {foldersHidden:true} : {})});
-      }} onDoubleClick={()=>{const currentPath=row.unplaced ? undefined : currentWorkspacePath(row.path,fileRoots,workspace?.root);if(!row.folder&&currentPath!==undefined&&modern&&workspace?.approved&&!useApp.getState().developerWorkspace&&!useApp.getState().explore){if(source&&id)rememberCurrentFileOrigin(source,id,currentPath,row.path);window.dispatchEvent(new CustomEvent('drishya-preview-file',{detail:{path:currentPath,pin:true}}));}}}><span className="folder-disclosure" aria-hidden="true">{row.folder ? modern ? '›' : opened.has(row.path) ? '⌄' : '›' : ''}</span><FileIcon path={row.path} folder={row.folder} open={opened.has(row.path)} />{row.metadata?<span className="worktree-root-text" title={row.description}><FileRowName name={row.name} folder={row.folder}/><small className="muted">{row.metadata}</small></span>:<FileRowName name={row.name} folder={row.folder}/>}{row.count!==undefined&&<small className="muted" aria-hidden="true">{row.count}</small>}<FileEvidenceMarks evidence={row.folder?undefined:evidence.get(row.path)}/></button>)}
+      {tree.slice(firstRow, lastRow).map((row, i) => {
+        const index = firstRow + i, indent = { paddingLeft: (8 + Math.min(row.depth, 12) * 12)*interfaceScale, height: rowHeight, minHeight: rowHeight };
+        if (row.note) return <div key={row.path} className="tree-note" data-note={row.note} role="treeitem" aria-disabled="true" aria-level={row.depth + 1} tabIndex={-1} data-tree-index={index} style={indent}><span className="folder-disclosure" aria-hidden="true" /><span className="tree-note-text">{row.name}</span></div>;
+        const spine = row.folder ? undefined : row.evidence ?? (diskMode && !row.missing ? qualify(row.path) : undefined);
+        const description = row.draft ? 'Local draft; file not created on disk.' : [rowDescription(row), fileEvidenceDescription(row.evidence ? evidence.get(row.evidence) : undefined, row.folder ? row.activity : undefined)].filter(Boolean).join(' · ') || undefined;
+        return <button className={`${row.folder ? 'folder-row' : 'spine-file'}${row.dim ? ' is-dim' : ''}${row.missing ? ' is-missing' : ''}${row.protected || row.kind === 'link' ? ' is-inert' : ''}`} role="treeitem" aria-selected={row.path===(workspaceFile?activeReveal?.path:revealedFolder)} aria-label={row.name} aria-description={description} disabled={approving&&!row.folder} aria-level={row.depth + 1} aria-posinset={siblingPositions.get(row.path)?.position} aria-setsize={siblingPositions.get(row.path)?.size} aria-expanded={row.folder ? opened.has(row.path) : undefined} key={row.path} data-tree-index={index} data-tree-path={row.path} data-spine-path={spine} data-file-location={row.missing ? 'missing' : undefined} data-file-kind={row.kind} style={indent} title={row.description ?? (row.folder || !diskMode ? row.path.startsWith('\u0000') ? row.name : row.path : [row.path, rowDescription(row)].filter(Boolean).join(' · '))} onMouseEnter={() => spine && useApp.setState({ hoveredPath: spine })} onMouseLeave={() => useApp.setState({ hoveredPath: undefined })} onClick={() => {
+          if (row.folder) {
+            if (row.path.startsWith('\u0000checkout:') && !opened.has(row.path)) setRootRefresh(value => value + 1);
+            if(opened.has(row.path)){manuallyCollapsed.current=true;pendingFile.current=undefined;}
+            folderAnchor.current = { path: row.path, offset: index * rowHeight - (treeElement.current?.scrollTop ?? 0) };
+            setOpened(prev => { const next = new Set(prev); next.has(row.path) ? next.delete(row.path) : next.add(row.path); if (next.size > 256) next.delete([...next].find(path => path !== '')!); return next; });
+            return;
+          }
+          openRow(row);
+        }} onDoubleClick={()=>openRow(row,true)}><span className="folder-disclosure" aria-hidden="true">{row.folder ? modern ? '›' : opened.has(row.path) ? '⌄' : '›' : ''}</span><FileIcon path={row.folder ? row.name : row.path} folder={row.folder} open={opened.has(row.path)} />{row.metadata?<span className="worktree-root-text" title={row.description}><FileRowName name={row.name} folder={row.folder}/><small className="muted">{row.metadata}</small></span>:<FileRowName name={row.name} folder={row.folder}/>}{row.kind==='link'&&<small className="tree-row-flag" aria-hidden="true">link</small>}{row.count!==undefined&&<small className="muted" aria-hidden="true">{row.count}</small>}<FileEvidenceMarks evidence={row.folder||!row.evidence?undefined:evidence.get(row.evidence)}/></button>;
+      })}
       {!tree.length && !antigravityWorkspaceUnavailable && (
-        isGraphLoading ? (
+        isGraphLoading || isListing ? (
           graphWait.isImmediate ? null : (
             graphWait.isLong
               ? <><FilesWaitCard /><p className="muted small" role="status">{graphWait.message}</p></>
               : <FilesWaitCard />
           )
-        ) : (
-          <p className="muted small">{query ? 'No matching files' : touchedOnly ? 'No file activity' : 'No relative paths recorded yet'}</p>
-        )
+        ) : emptyMessage ? <p className="muted small">{emptyMessage}</p> : null
       )}
       <div aria-hidden="true" style={{ height: (tree.length - lastRow) * rowHeight }} />
     </div>

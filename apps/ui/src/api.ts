@@ -198,6 +198,10 @@ export const workspaceApi = {
   githubOptIn: (enabled: boolean) => req<{ enabled: boolean; available?: boolean }>('/v1/github/optin', { method: 'POST', json: { enabled } }),
   githubItem: (url: string) => req<import('../../daemon/src/link-types.ts').GithubReply>(`/v1/github/item?url=${encodeURIComponent(url)}`),
   status: (id: string) => req<WorkspaceStatus>(`/v1/recordings/${encodeURIComponent(id)}/workspace`),
+  /** FILES (#602): one page of one folder of the approved workspace. Names and sizes only. */
+  folder: (id: string, path: string, start = 0, count = 1_000) => req<{ path: string; entries: import('./lib/folder-explorer.ts').FolderEntry[]; start: number; total: number; hasMore: boolean; ignored: boolean; truncated: boolean }>(`/v1/recordings/${encodeURIComponent(id)}/workspace/folder?${new URLSearchParams({ path, start: String(start), count: String(count) })}`),
+  findFiles: (id: string, q: string) => req<{ paths: { path: string }[]; partial: boolean; limited: boolean }>(`/v1/recordings/${encodeURIComponent(id)}/workspace/find?${new URLSearchParams({ q })}`),
+  presentPaths: (id: string, paths: string[]) => req<{ present: boolean[] }>(`/v1/recordings/${encodeURIComponent(id)}/workspace/present`, { method: 'POST', json: { paths } }),
   approve: (id: string, remember = false, expectedIdentity?: CheckoutIdentity) => req<WorkspaceStatus>(`/v1/recordings/${encodeURIComponent(id)}/workspace/approve`, { method: 'POST', json: { remember, expectedIdentity } }),
   revoke: (id:string)=>req<WorkspaceStatus>(`/v1/recordings/${encodeURIComponent(id)}/workspace/revoke`,{method:'POST',json:{}}),
   setup: (id:string)=>req<WorkspaceSetup>(`/v1/recordings/${encodeURIComponent(id)}/workspace/setup`),
