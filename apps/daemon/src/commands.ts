@@ -14,14 +14,17 @@ import { installDiagnostics } from './diagnostics.ts';
 import { errorFields, reportDiagnostic } from '@drishya/contracts';
 import { startServer } from './server.ts';
 import { storageUsage } from './storage.ts';
-import { describeStop, stopInstance } from './stop.ts';
+import { psCommand, stopCommand } from './instance-commands.ts';
 
 const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
 const HELP = `drishya ${VERSION} — see what your coding agents did.
 
   drishya serve [--port 7878] [--no-open] [--dev]   start the local app
-  drishya stop [--json]                              stop the Drishya running on this data folder
+  drishya ps [--watch] [--json]                      every running Drishya and the sessions it follows (also: status, top)
+  drishya stop [ID|PORT|HOME] [--json]               stop the Drishya on this data folder, or the one named
+  drishya stop --session ID                          stop following one session
+  drishya stop --all [--yes]                         stop every running Drishya
   drishya sources [--json]                           list Claude Code and Codex sessions on this machine
   drishya import <path> [--workspace DIR] [--live]   import one session journal (auto-detects the harness)
   drishya import --latest [claude-code|codex]        import the most recent session
@@ -48,6 +51,10 @@ export async function main() {
       workspace: { type: 'string' },
       out: { type: 'string' },
       adapter: { type: 'string' },
+      watch: { type: 'boolean' },
+      all: { type: 'boolean' },
+      yes: { type: 'boolean' },
+      session: { type: 'string' },
     },
   });
 
@@ -57,7 +64,7 @@ export async function main() {
       const other = readServeLock(lockDir);
       if (other?.alive && other.info.pid !== process.pid) {
         const port = other.info.port !== undefined ? ` on port ${other.info.port}` : '';
-        console.warn(`drishya: Drishya is already running for ${lockDir} (PID ${other.info.pid}${port}). Two processes on one data folder contend for its database. Stop the other one first: drishya stop`);
+        console.warn(`drishya: Drishya is already running for ${lockDir} (PID ${other.info.pid}${port}). Two processes on one data folder contend for its database. See what is running: drishya ps. Stop this one: drishya stop`);
       }
       const lock = acquireServeLock(lockDir);
       // #603: the local log starts before the store opens, so a failed start is on disk too.
@@ -84,7 +91,7 @@ export async function main() {
           // For scripted runs (tests, previews). Normal launches get a fresh random token.
           token: launchToken(process.env.DRISHYA_TOKEN),
           devOrigins: values.dev ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : [],
-          onShutdownRequest: () => void signals.triggerShutdown(0), // #598: `drishya stop` and Settings → About
+          onShutdownRequest: () => void signals.triggerShutdown(0), // #598: `drishya ps` and `drishya stop`
         });
       } catch (error) {
         signals.dispose();
@@ -113,13 +120,13 @@ export async function main() {
       if (!values['no-open'] && !values.dev) openBrowser(running.openUrl()); // SEC-4: a one-time code, not the token: this link is in the browser launcher's command line
       return;
     }
-    case 'stop': {
-      // No App here: stopping must not open the store the running instance is using.
-      const result = await stopInstance(dataDir());
-      console.log(values.json ? JSON.stringify(result) : describeStop(result));
-      if (result.status === 'failed') process.exitCode = 1;
-      return;
-    }
+    // #598: no App in these. They must not open the store a running instance is using.
+    case 'ps':
+    case 'status':
+    case 'top':
+      return psCommand(dataDir(), { json: values.json, watch: values.watch || cmd === 'top' });
+    case 'stop':
+      return stopCommand(dataDir(), { target: positionals[0], session: values.session, all: values.all, yes: values.yes, json: values.json });
     case 'sources': {
       const app = new App();
       const sources = await app.ingest.discover();

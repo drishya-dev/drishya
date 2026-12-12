@@ -1,42 +1,17 @@
-// `drishya stop` (#598): ends the running Drishya for one data folder. It asks first, over the loopback API, with a one-use
-// claim that only a process able to write the data folder can make. A process is ended by its PID only as a last resort, and
-// only when it is shown to be the one that wrote `serve.pid`: a PID is reused after its process exits.
+// `drishya stop` (#598): ends a running Drishya. It asks first, over the loopback API, with a one-use claim that only a
+// process able to write that instance's data folder can make. A process is ended by its PID only as a last resort, and only
+// when it is shown to be the one that listed itself or wrote `serve.pid`: a PID is reused after its process exits.
 
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { chmod, lstat, mkdir, rm, writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isPidAlive, readServeLock, serveLockPath } from './serve-lock.ts';
+import { readRegistry, removeEntry, type InstanceEntry, type InstanceKind } from './registry.ts';
+import { askInstance } from './instance-client.ts';
 
-const CLAIM_MS = 30_000;
-const claimPath = (home: string, nonce: string) => join(home, 'control', `stop-${nonce}`);
-
-/** A one-use proof, for the running instance of `home`, that the asker can write that folder. It is not a sign-in. */
-export async function createStopClaim(home: string): Promise<{ nonce: string; dispose: () => Promise<void> }> {
-  const dir = join(home, 'control');
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') await chmod(dir, 0o700);
-  const nonce = randomBytes(16).toString('hex');
-  await writeFile(claimPath(home, nonce), '', { flag: 'wx', mode: 0o600 });
-  return { nonce, dispose: () => rm(claimPath(home, nonce), { force: true }) };
-}
-
-/** True once, for a claim made under `home` in the last 30 seconds. */
-export async function consumeStopClaim(home: string, nonce: unknown, now: () => number = Date.now): Promise<boolean> {
-  if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return false;
-  try {
-    const info = await lstat(claimPath(home, nonce));
-    if (!info.isFile()) return false;
-    await rm(claimPath(home, nonce)); // without `force`: of two askers with one claim, only one removes it
-    return now() - info.mtimeMs < CLAIM_MS;
-  } catch {
-    return false;
-  }
-}
+export type { InstanceKind };
 
 /** What the operating system says about a live PID. Either field is absent when it will not say. */
 export interface ProcessFacts { startedMs?: number; program?: string }
@@ -96,19 +71,14 @@ export function ownsRecord(startedAt: string, facts: ProcessFacts | undefined, r
   return facts.program !== undefined && facts.startedMs >= recorded - START_TO_RECORD_MS ? 'owned' : 'unknown';
 }
 
-/** Asks the instance on `port` to stop. True when it accepted. */
-export function askShutdown(port: number, claim: string, timeoutMs = 5_000): Promise<boolean> {
-  return new Promise((resolve) => {
-    const body = JSON.stringify({ claim });
-    const req = request({ host: '127.0.0.1', port, path: '/v1/shutdown', method: 'POST', agent: false, timeout: timeoutMs,
-      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 202);
-    });
-    req.on('timeout', () => { req.destroy(); resolve(false); });
-    req.on('error', () => resolve(false));
-    req.end(body);
-  });
+const IDENTITY_SLACK_MS = 5_000;
+
+/** Is the process now holding a listed instance's PID the one that listed itself? Both start times are of one process. */
+export function ownsEntry(startedMs: number, facts: ProcessFacts | undefined, runtime: string = process.execPath): 'owned' | 'recycled' | 'unknown' {
+  if (!facts) return 'unknown';
+  if (facts.program !== undefined && !runsDrishya(facts.program, runtime)) return 'recycled';
+  if (facts.program === undefined || facts.startedMs === undefined) return 'unknown';
+  return Math.abs(facts.startedMs - startedMs) <= IDENTITY_SLACK_MS ? 'owned' : 'recycled';
 }
 
 /** True when nothing accepts a connection on the loopback port. */
@@ -121,8 +91,6 @@ export function isPortFree(port: number, timeoutMs = 1_000): Promise<boolean> {
     socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'ECONNREFUSED'));
   });
 }
-
-export type InstanceKind = 'serve' | 'embed-worker';
 
 export interface StopResult {
   status: 'stopped' | 'none' | 'stale' | 'failed';
@@ -152,11 +120,7 @@ export interface StopDeps {
 const defaults: StopDeps = {
   alive: (pid) => isPidAlive(pid),
   facts: (pid) => processFacts(pid),
-  ask: async (home, port) => {
-    const claim = await createStopClaim(home);
-    try { return await askShutdown(port, claim.nonce); }
-    finally { await claim.dispose().catch(() => undefined); }
-  },
+  ask: async (home, port) => (await askInstance(home, port, '/v1/shutdown'))?.status === 202,
   kill: (pid, signal) => { process.kill(pid, signal); },
   portFree: (port) => isPortFree(port),
   platform: process.platform,
@@ -180,48 +144,45 @@ function removeRecord(home: string, pid: number) {
   try { rmSync(serveLockPath(home), { force: true }); } catch { /* the next start reclaims a dead PID's record */ }
 }
 
+/** Removes both traces of a process that is gone, or that is not Drishya. */
+function forget(home: string, pid: number) {
+  removeRecord(home, pid);
+  removeEntry(pid);
+}
+
 function recordKind(home: string): InstanceKind {
-  try { return (JSON.parse(readFileSync(serveLockPath(home), 'utf8')) as { kind?: unknown }).kind === 'embed-worker' ? 'embed-worker' : 'serve'; }
+  try { return (JSON.parse(readFileSync(serveLockPath(home), 'utf8')) as { kind?: unknown }).kind === 'embed-worker' ? 'embed' : 'serve'; }
   catch { return 'serve'; }
 }
 
-export async function stopInstance(home: string, overrides: Partial<StopDeps> = {}): Promise<StopResult> {
+export interface Target {
+  home: string;
+  pid: number;
+  port?: number;
+  kind: InstanceKind;
+  /** Judges what the system says about the PID, before it may be ended. */
+  owns: (facts: ProcessFacts | undefined) => 'owned' | 'recycled' | 'unknown';
+}
+
+/** Ends one instance: asked first; its process ended only when `owns` says it is that instance. */
+export async function endInstance(target: Target, overrides: Partial<StopDeps> = {}): Promise<StopResult> {
   const deps = { ...defaults, ...overrides };
-  let record = readServeLock(home, deps.alive);
-  if (!record) {
-    if (!existsSync(serveLockPath(home))) return { status: 'none', home };
-    try { rmSync(serveLockPath(home), { force: true }); } catch { /* best effort */ }
-    return { status: 'stale', home, reason: 'unreadable' };
-  }
-  const pid = record.info.pid;
-  const kind = recordKind(home);
-  if (!record.alive) {
-    removeRecord(home, pid);
-    return { status: 'stale', home, pid, kind, reason: 'exited' };
-  }
-  // One that is still starting has no port yet; give it a moment so it can be asked rather than ended.
-  await until(() => {
-    record = readServeLock(home, deps.alive) ?? record;
-    return !record!.alive || record!.info.phase === 'listening';
-  }, deps.startMs);
-  const port = record!.info.port;
+  const { home, pid, port, kind } = target;
   const base = { home, pid, kind, ...(port === undefined ? {} : { port }) };
+  const gone = () => !deps.alive(pid);
+  const stale = (reason: 'exited' | 'recycled'): StopResult => { forget(home, pid); return { status: 'stale', ...base, reason }; };
   const stopped = async (method: 'request' | 'kill'): Promise<StopResult> => {
-    removeRecord(home, pid);
+    forget(home, pid);
     return { status: 'stopped', ...base, method, ...(port === undefined ? {} : { portFree: await deps.portFree(port) }) };
   };
-  const gone = () => !deps.alive(pid);
-
+  if (gone()) return stale('exited');
   if (port !== undefined && await deps.ask(home, port).catch(() => false) && await until(gone, deps.exitMs)) return stopped('request');
-  if (gone()) { removeRecord(home, pid); return { status: 'stale', ...base, reason: 'exited' }; }
+  if (gone()) return stale('exited');
 
-  const owner = ownsRecord(record!.info.startedAt, await deps.facts(pid));
+  const owner = target.owns(await deps.facts(pid));
   // It may have finished its own shutdown while the process was being looked up.
   if (gone()) return stopped('request');
-  if (owner === 'recycled') {
-    removeRecord(home, pid);
-    return { status: 'stale', ...base, reason: 'recycled' };
-  }
+  if (owner === 'recycled') return stale('recycled');
   if (owner === 'unknown') return { status: 'failed', ...base, reason: 'unverified' };
   try {
     deps.kill(pid, 'SIGTERM'); // Windows has no signals: this ends the process
@@ -235,9 +196,35 @@ export async function stopInstance(home: string, overrides: Partial<StopDeps> = 
   return gone() ? stopped('kill') : { status: 'failed', ...base, reason: 'kill-refused' };
 }
 
+/** Stops the instance that holds `home`'s record. */
+export async function stopInstance(home: string, overrides: Partial<StopDeps> = {}): Promise<StopResult> {
+  const deps = { ...defaults, ...overrides };
+  let record = readServeLock(home, deps.alive);
+  if (!record) {
+    if (!existsSync(serveLockPath(home))) return { status: 'none', home };
+    try { rmSync(serveLockPath(home), { force: true }); } catch { /* best effort */ }
+    return { status: 'stale', home, reason: 'unreadable' };
+  }
+  const pid = record.info.pid;
+  const kind = recordKind(home);
+  if (!record.alive) {
+    forget(home, pid);
+    return { status: 'stale', home, pid, kind, reason: 'exited' };
+  }
+  // One that is still starting has no port yet; give it a moment so it can be asked rather than ended.
+  await until(() => {
+    record = readServeLock(home, deps.alive) ?? record;
+    return !record!.alive || record!.info.phase === 'listening';
+  }, deps.startMs);
+  const { port, startedAt } = record!.info;
+  // Its own listing identifies it exactly; an instance from before the registry is judged by the record's time.
+  const listed: InstanceEntry | undefined = readRegistry().find((e) => e.pid === pid && resolve(e.home) === resolve(home));
+  return endInstance({ home, pid, port, kind, owns: (facts) => (listed ? ownsEntry(listed.startedMs, facts) : ownsRecord(startedAt, facts)) }, overrides);
+}
+
 export function describeStop(result: StopResult): string {
   const { home, pid, port, kind } = result;
-  const who = [kind === 'embed-worker' ? 'embed view' : 'serve', `PID ${pid}`, ...(port === undefined ? [] : [`port ${port}`])].join(', ');
+  const who = [kind ?? 'serve', `PID ${pid}`, ...(port === undefined ? [] : [`port ${port}`])].join(', ');
   if (result.status === 'none') return `No Drishya is running for ${home}.`;
   if (result.status === 'stale') {
     const why = result.reason === 'recycled' ? `PID ${pid} now belongs to another program, which was not touched`
@@ -245,7 +232,7 @@ export function describeStop(result: StopResult): string {
     return `No Drishya is running for ${home}. Removed a leftover serve.pid: ${why}.`;
   }
   if (result.status === 'failed') {
-    const why = result.reason === 'unverified' ? 'it did not answer, and it cannot be confirmed as the process that wrote serve.pid, so it was not ended'
+    const why = result.reason === 'unverified' ? 'it did not answer, and it cannot be confirmed as that Drishya, so it was not ended'
       : 'it did not answer, and the system would not end it';
     return `Could not stop Drishya (${who}) for ${home}: ${why}. End PID ${pid} yourself, then run \`drishya stop\` again.`;
   }

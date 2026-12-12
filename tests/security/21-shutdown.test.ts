@@ -1,66 +1,91 @@
-// #598: `/v1/shutdown` ends the daemon, so it takes local proof: the launch token, a signed-in session, or a one-use claim
-// that only a process able to write the data folder can make. No page on another origin can use it.
+// #598: the local control routes. `/v1/control/status` says which sessions an instance follows, `/v1/control/unfollow`
+// stops following one, and `/v1/shutdown` ends the daemon. Each takes only a one-use claim from this data folder, which no
+// page can create: not the launch token, not a signed-in page, not a remembered pane.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createStopClaim } from '../../apps/daemon/src/stop.ts';
+import { createClaim } from '../../apps/daemon/src/claim.ts';
 import { startScratch, type Scratch } from './lib/scratch.ts';
 
-describe('the shutdown request', () => {
+const ROUTES = ['/v1/shutdown', '/v1/control/status', '/v1/control/unfollow'];
+
+describe.each(ROUTES)('%s', (route) => {
   let s: Scratch;
   beforeEach(async () => { s = await startScratch(); });
   afterEach(async () => { await s.close(); });
 
-  const json = { 'content-type': 'application/json' };
   const ask = (headers: Record<string, string> = {}, body = '{}', extra: { method?: string; host?: string } = {}) =>
-    s.call('/v1/shutdown', { method: 'POST', headers: { ...json, ...headers }, body, ...extra });
+    s.call(route, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body, ...extra });
+  const claim = async (home = s.dataDir, port = s.port) => JSON.stringify({ claim: (await createClaim(home, port)).nonce, recordingId: 'rec_nothing' });
   const settled = () => new Promise((ok) => setTimeout(ok, 100));
 
-  it('is refused without proof, with a wrong token, a made-up session or claim', async () => {
-    expect((await ask()).status).toBe(401);
-    expect((await ask({ authorization: 'Bearer wrong' })).status).toBe(401);
-    expect((await ask({ cookie: `drishya_session=${'0'.repeat(48)}` })).status).toBe(401);
-    expect((await ask({ cookie: `drishya_pane=${'0'.repeat(48)}` })).status).toBe(401);
-    expect((await ask({}, JSON.stringify({ claim: '0'.repeat(32) }))).status).toBe(401);
-    await settled();
-    expect(s.stops).toBe(0);
-  });
-
-  it('is refused to another origin, another host name, a form post and another method, even signed in', async () => {
+  it('is refused without a claim: nothing, the launch token, a signed-in page, a pane or made-up proof', async () => {
     const cookie = await s.signIn();
-    expect((await ask({ cookie, origin: 'http://evil.example' })).status).toBe(403);
-    expect((await ask({ cookie, origin: `http://127.0.0.1:${s.port + 1}` })).status).toBe(403);
-    expect((await ask({ cookie }, '{}', { host: `evil.example:${s.port}` })).status).toBe(421);
-    expect((await s.call('/v1/shutdown', { method: 'POST', headers: { cookie, 'content-type': 'text/plain' }, body: '{}' })).status).toBe(415);
-    expect((await s.call('/v1/shutdown', { headers: { cookie } })).status).toBe(404);
+    for (const headers of [{}, s.bearer, { cookie }, { cookie: `drishya_pane=${'0'.repeat(48)}` }, { authorization: 'Bearer wrong' }] as Record<string, string>[])
+      expect((await ask(headers)).status).toBe(401);
+    expect((await ask({}, JSON.stringify({ claim: '0'.repeat(64) }))).status).toBe(401);
     await settled();
     expect(s.stops).toBe(0);
   });
 
-  it('stops once for the signed-in page, and says what it stopped', async () => {
-    const res = await ask({ cookie: await s.signIn(), origin: `http://127.0.0.1:${s.port}` });
+  it('refuses a claim made for another data folder or another port', async () => {
+    expect((await ask({}, await claim(s.home))).status).toBe(401);
+    expect((await ask({}, await claim(s.dataDir, s.port + 1))).status).toBe(401);
+    await settled();
+    expect(s.stops).toBe(0);
+  });
+
+  it('is refused to a page, another host name and a form post, even with a claim, and takes only a POST', async () => {
+    const body = await claim();
+    expect((await ask({ origin: 'http://evil.example' }, body)).status).toBe(403);
+    expect((await ask({ origin: `http://127.0.0.1:${s.port}` }, body)).status).toBe(403);
+    expect((await ask({}, body, { host: `evil.example:${s.port}` })).status).toBe(421);
+    expect((await s.call(route, { method: 'POST', headers: { 'content-type': 'text/plain' }, body })).status).toBe(415);
+    expect((await s.call(route)).status).toBe(401); // nothing to read without signing in, and no route when signed in
+    expect((await s.call(route, { headers: s.bearer })).status).toBe(404);
+    await settled();
+    expect(s.stops).toBe(0);
+  });
+});
+
+describe('a claim', () => {
+  let s: Scratch;
+  beforeEach(async () => { s = await startScratch(); });
+  afterEach(async () => { await s.close(); });
+  const post = (route: string, body: object) => s.call(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const nonce = async () => (await createClaim(s.dataDir, s.port)).nonce;
+
+  it('reads the status once, and the reply carries no token', async () => {
+    const claim = await nonce();
+    const res = await post('/v1/control/status', { claim });
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ pid: process.pid, port: s.port, sessions: [] });
+    expect(res.text).not.toContain(s.token);
+    expect((await post('/v1/control/status', { claim })).status).toBe(401);
+  });
+
+  it('stops the server once, and says what it stopped', async () => {
+    const claim = await nonce();
+    const res = await post('/v1/shutdown', { claim });
     expect(res.status).toBe(202);
     expect(res.json).toEqual({ stopping: true, pid: process.pid, port: s.port });
-    await settled();
+    expect((await post('/v1/shutdown', { claim })).status).toBe(401);
+    await new Promise((ok) => setTimeout(ok, 100));
     expect(s.stops).toBe(1);
   });
 
-  it('takes the launch token, or a claim for this data folder exactly once', async () => {
-    expect((await ask(s.bearer)).status).toBe(202);
-    const claim = await createStopClaim(s.dataDir);
-    expect((await ask({}, JSON.stringify({ claim: claim.nonce }))).status).toBe(202);
-    expect((await ask({}, JSON.stringify({ claim: claim.nonce }))).status).toBe(401);
-    const elsewhere = await createStopClaim(s.home);
-    expect((await ask({}, JSON.stringify({ claim: elsewhere.nonce }))).status).toBe(401);
-    await settled();
-    expect(s.stops).toBe(2);
+  it('cannot stop following a session that is not followed', async () => {
+    expect((await post('/v1/control/unfollow', { claim: await nonce(), recordingId: 'rec_nothing' })).status).toBe(404);
+    expect((await post('/v1/control/unfollow', { claim: await nonce() })).status).toBe(404);
   });
 });
 
 describe('a server that was not started by the CLI', () => {
-  it('has no shutdown route', async () => {
+  it('has no control route', async () => {
     const s = await startScratch({ onShutdownRequest: undefined });
     try {
-      const res = await s.call('/v1/shutdown', { method: 'POST', headers: { ...s.bearer, 'content-type': 'application/json' }, body: '{}' });
-      expect(res.status).toBe(404);
+      for (const route of ROUTES) {
+        const res = await s.call(route, { method: 'POST', headers: { ...s.bearer, 'content-type': 'application/json' }, body: '{}' });
+        expect(res.status).toBe(404);
+      }
     } finally { await s.close(); }
   });
 });

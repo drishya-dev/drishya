@@ -122,15 +122,16 @@ describe('each opt-in, and exactly what it sends', () => {
 
   it('no outbound client exists in the daemon or the packages: no fetch, no http(s).request, no sockets, no DNS, no WebSocket', () => {
     const offenders: string[] = [];
-    const client = /(?<![.\w])fetch\s*\(|\bhttps?\.(?:request|get)\s*\(|from 'node:https'|from 'node:tls'|from 'node:dgram'|from 'node:dns|from 'node:net'|\bnew WebSocket\b|\bXMLHttpRequest\b|net\.connect|net\.createConnection/;
+    const client = /(?<![.\w])fetch\s*\(|\bhttps?\.(?:request|get)\s*\(|from 'node:https'|from 'node:tls'|from 'node:dgram'|from 'node:dns|from 'node:net'|\bnew WebSocket\b|\bXMLHttpRequest\b|net\.connect|net\.createConnection|import \{[^}]*\b(?:request|get)\b[^}]*\} from 'node:http'/;
     const walk = (dir: string) => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) { if (!['node_modules', 'dist', 'test'].includes(e.name)) walk(p); } else if (/\.ts$/.test(e.name) && client.test(readFileSync(p, 'utf8'))) offenders.push(p.slice(root.length + 1).replace(/\\/g, '/')); } };
     for (const dir of ['apps/daemon/src', 'packages']) walk(join(root, dir));
-    // #598: `drishya stop` talks to the Drishya already running on this computer, and checks that its port closed.
-    expect(offenders).toEqual(['apps/daemon/src/stop.ts']);
-    const stop = readFileSync(join(root, 'apps/daemon/src/stop.ts'), 'utf8');
-    const hosts = [...stop.matchAll(/\bhost:\s*([^,}]+)/g)].map((m) => m[1]!.trim());
-    expect(hosts).toEqual(["'127.0.0.1'", "'127.0.0.1'"]);
-    expect(stop).not.toMatch(/\bfetch\s*\(|https?:\/\//);
+    // #598: `drishya ps` and `drishya stop` talk to the Drishya already running on this computer, and check that its port closed.
+    expect(offenders.sort()).toEqual(['apps/daemon/src/instance-client.ts', 'apps/daemon/src/stop.ts']);
+    for (const file of offenders) {
+      const source = readFileSync(join(root, file), 'utf8');
+      expect([...source.matchAll(/\bhost:\s*([^,}]+)/g)].map((m) => m[1]!.trim()), file).toEqual(["'127.0.0.1'"]);
+      expect(source, file).not.toMatch(/\bfetch\s*\(|https?:\/\//);
+    }
   });
 });
 

@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { isPidAlive, serveLockPath } from '../src/serve-lock.ts';
 import {
-  consumeStopClaim, createStopClaim, describeStop, isPortFree, ownsRecord, parsePsFacts, parseWindowsFacts, processFacts,
-  stopInstance, type ProcessFacts, type StopDeps,
+  describeStop, isPortFree, ownsRecord, parsePsFacts, parseWindowsFacts, processFacts, stopInstance, type ProcessFacts, type StopDeps,
 } from '../src/stop.ts';
+import { claimPath, consumeClaim, createClaim } from '../src/claim.ts';
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const dirs: string[] = [];
@@ -75,24 +75,25 @@ describe('does this process own the record', () => {
   }, 20_000);
 });
 
-describe('the stop claim', () => {
-  it('works once, under its own folder, and not after it expires', async () => {
+describe('the one-use claim', () => {
+  it('works once, under its own folder and port, and not after it expires', async () => {
     const home = temp();
-    const claim = await createStopClaim(home);
-    expect(await consumeStopClaim(temp(), claim.nonce)).toBe(false);
-    expect(await consumeStopClaim(home, claim.nonce)).toBe(true);
-    expect(await consumeStopClaim(home, claim.nonce)).toBe(false);
+    const claim = await createClaim(home, 4000);
+    expect(await consumeClaim(temp(), 4000, claim.nonce)).toBe(false);
+    expect(await consumeClaim(home, 4001, claim.nonce)).toBe(false); // sent to the wrong listener, it is good for nothing else
+    expect(await consumeClaim(home, 4000, claim.nonce)).toBe(true);
+    expect(await consumeClaim(home, 4000, claim.nonce)).toBe(false);
 
-    const old = await createStopClaim(home);
+    const old = await createClaim(home, 4000);
     const past = new Date(Date.now() - 60_000);
-    utimesSync(join(home, 'control', `stop-${old.nonce}`), past, past);
-    expect(await consumeStopClaim(home, old.nonce)).toBe(false);
+    utimesSync(claimPath(home, 4000, old.nonce), past, past);
+    expect(await consumeClaim(home, 4000, old.nonce)).toBe(false);
   });
 
-  it('refuses anything that is not a claim name', async () => {
+  it('refuses anything that is not a claim secret', async () => {
     const home = temp();
     writeFileSync(join(home, 'target'), '');
-    for (const nonce of [undefined, 7, '', '../target', 'a'.repeat(31), 'A'.repeat(32), 'a'.repeat(32)]) expect(await consumeStopClaim(home, nonce)).toBe(false);
+    for (const nonce of [undefined, 7, '', '../target', 'a'.repeat(63), 'A'.repeat(64), 'a'.repeat(64)]) expect(await consumeClaim(home, 4000, nonce)).toBe(false);
     expect(existsSync(join(home, 'target'))).toBe(true);
   });
 });
@@ -148,8 +149,8 @@ describe('stopInstance', () => {
     const result = await stopInstance(home, { ask, startMs: 0 });
     await exited;
     expect(ask).toHaveBeenCalledWith(home, 1);
-    expect(result).toMatchObject({ status: 'stopped', method: 'kill', kind: 'embed-worker', pid: hung.pid, port: 1, portFree: true });
-    expect(describeStop(result)).toContain(`Stopped Drishya (embed view, PID ${hung.pid}, port 1).`);
+    expect(result).toMatchObject({ status: 'stopped', method: 'kill', kind: 'embed', pid: hung.pid, port: 1, portFree: true });
+    expect(describeStop(result)).toContain(`Stopped Drishya (embed, PID ${hung.pid}, port 1).`);
     expect(existsSync(serveLockPath(home))).toBe(false);
   }, 30_000);
 
@@ -197,7 +198,7 @@ describe('drishya stop', () => {
 
     const stopped = await run(home, 'stop', '--json');
     expect(stopped.code).toBe(0);
-    expect(JSON.parse(stopped.out)).toEqual({ status: 'stopped', home, pid: server.pid, port, kind: 'serve', method: 'request', portFree: true });
+    expect(JSON.parse(stopped.out)).toEqual([{ status: 'stopped', home, pid: server.pid, port, kind: 'serve', method: 'request', portFree: true }]);
     expect(await exited).toBe(0);
     expect(existsSync(serveLockPath(home))).toBe(false);
     expect(await isPortFree(port)).toBe(true);

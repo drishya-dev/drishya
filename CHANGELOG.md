@@ -8,7 +8,8 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 ### Added
 
-- **`drishya stop`** ends the Drishya running on this data folder, from any terminal, and frees its port. Settings has a **Stop Drishya** button that does the same.
+- **`drishya ps`** (also `status`) lists every Drishya running for you, whichever data folder it uses, with the sessions each is following. **`drishya ps --watch`** (or `drishya top`) keeps that view open and stops the selected session or instance with a key.
+- **`drishya stop`** ends the Drishya on this data folder, one named by its ID, port or folder, or every one with `--all`, and frees the port. `drishya stop --session ID` stops following one session.
 
 ## [0.1.1] - 2026-11-18
 

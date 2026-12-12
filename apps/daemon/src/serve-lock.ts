@@ -2,6 +2,7 @@
 
 import { readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { registerInstance } from './registry.ts';
 
 export interface ServeLockInfo {
   pid: number;
@@ -71,9 +72,12 @@ export function acquireServeLock(
   pid: number = process.pid,
   aliveCheck: (pid: number) => boolean = isPidAlive,
 ): ServeLockHandle {
+  // #598: every running instance is listed for `drishya ps`, including a second one that does not own this folder's record.
+  const listed = pid === process.pid ? registerInstance(dir) : undefined;
+  const list = (patch: Partial<ServeLockInfo>) => listed?.update({ port: patch.port, kind: (patch as { kind?: unknown }).kind === 'embed-worker' ? 'embed' : undefined });
   const existing = readServeLock(dir, aliveCheck);
   if (existing?.alive && existing.info.pid !== pid) {
-    return { update: () => undefined, release: () => undefined };
+    return { update: list, release: () => listed?.remove() };
   }
   let current: ServeLockInfo = {
     pid,
@@ -88,6 +92,7 @@ export function acquireServeLock(
   }
   return {
     update(patch) {
+      list(patch);
       if (!owned) return;
       const latest = readServeLock(dir, () => true);
       if (latest && latest.info.pid !== pid) {
@@ -102,6 +107,7 @@ export function acquireServeLock(
       }
     },
     release() {
+      listed?.remove();
       if (!owned) return;
       owned = false;
       const latest = readServeLock(dir, () => true);

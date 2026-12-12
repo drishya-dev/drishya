@@ -51,7 +51,7 @@ export interface Scratch {
 }
 
 const saved = new Map<string, string | undefined>();
-const HOME_VARS = ['DRISHYA_CLAUDE_HOME', 'DRISHYA_CODEX_HOME', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'DRISHYA_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'];
+const HOME_VARS = ['DRISHYA_CLAUDE_HOME', 'DRISHYA_CODEX_HOME', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'DRISHYA_HOME', 'DRISHYA_RUNTIME_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'];
 
 /** Points every home-relative lookup at an empty directory for the life of one test file. */
 /**
@@ -74,6 +74,7 @@ export function isolateHome(home: string, keepOperatingSystemHome = false) {
   process.env.CLAUDE_CONFIG_DIR = join(home, '.claude');
   process.env.XDG_CONFIG_HOME = join(home, '.config');
   process.env.DRISHYA_HOME = join(home, '.drishya-never-used');
+  process.env.DRISHYA_RUNTIME_DIR = join(home, 'run');
   // No global or system Git configuration of the person's reaches a security test.
   process.env.GIT_CONFIG_GLOBAL = join(home, 'gitconfig');
   process.env.GIT_CONFIG_NOSYSTEM = '1';
