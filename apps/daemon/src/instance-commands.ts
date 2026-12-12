@@ -75,4 +75,9 @@ export async function stopCommand(home: string, options: StopOptions) {
   const holder = await stopInstance(home);
   const rest = await endAll(listed.filter((e) => e.pid !== holder.pid && isPidAlive(e.pid)).map((e) => ({ ...e, state: 'running' as const, sessions: [] })));
   report(holder.status === 'none' && rest.length ? rest : [holder, ...rest], options.json);
+  // Nothing here does not mean nothing anywhere: say so when another data folder has one.
+  if (holder.status === 'none' && !rest.length && !options.json) {
+    const elsewhere = readRegistry().filter((e) => isPidAlive(e.pid)).length;
+    if (elsewhere) console.log(`Running on other data folders: ${elsewhere}. See them with \`drishya ps\`.`);
+  }
 }

@@ -229,6 +229,7 @@ describe('drishya ps and stop, from the command line', () => {
     // `top` and `ps --watch` without a terminal print the table once.
     expect((await run(elsewhere, 'top')).out).toContain(String(first.port));
 
+    expect((await run(elsewhere, 'stop')).out).toContain('Running on other data folders: 2. See them with `drishya ps`.');
     const refused = await run(elsewhere, 'stop', '--all');
     expect(refused.code).toBe(1);
     expect(refused.out).toContain('--yes');
