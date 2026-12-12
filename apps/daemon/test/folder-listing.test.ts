@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -70,15 +71,40 @@ describe('listing one folder', () => {
     expect((await listFolder(root, 'gen')).ignored).toBe(true);
     expect((await listFolder(root, 'gen/deep')).entries[0]).toMatchObject({ name: 'a.ts', ignored: true });
   });
-  it('pages a large folder in order', async () => {
-    for (let i = 0; i < 2_500; i++) put(`big/f${i}.txt`);
-    const first = await listFolder(root, 'big', 0, 1_000), last = await listFolder(root, 'big', 2_000, 1_000);
-    expect(first).toMatchObject({ total: 2_500, hasMore: true, start: 0 });
+  // Creating files one by one is slow on a CI runner with a virus scanner, so the folder is made once, in one folder, with
+  // enough entries for three pages; the explicit limit only keeps a slow disk from failing a correct listing.
+  it('pages a large folder in order', { timeout: 60_000 }, async () => {
+    mkdirSync(join(root, 'big'));
+    for (let i = 0; i < 1_200; i++) writeFileSync(join(root, 'big', `f${i}.txt`), 'x');
+    const first = await listFolder(root, 'big', 0, 500), last = await listFolder(root, 'big', 1_000, 500);
+    expect(first).toMatchObject({ total: 1_200, hasMore: true, start: 0 });
     expect(first.entries[0]!.name).toBe('f0.txt');
-    expect(first.entries[999]!.name).toBe('f999.txt');
-    expect(last.entries.length).toBe(500);
+    expect(first.entries[499]!.name).toBe('f499.txt');
+    expect(last.entries.length).toBe(200);
     expect(last.hasMore).toBe(false);
-    expect(last.entries.at(-1)!.name).toBe('f2499.txt');
+    expect(last.entries.at(-1)!.name).toBe('f1199.txt');
+  });
+  it('lists a root reached through a linked parent, while a link inside it is still refused', async () => {
+    put('src/a.ts');
+    mkdirSync(join(dir, 'elsewhere')); writeFileSync(join(dir, 'elsewhere', 'secret.txt'), 'x');
+    const via = join(dir, 'via');
+    try { symlinkSync(dir, via, process.platform === 'win32' ? 'junction' : 'dir'); } catch { return; } // links unavailable here
+    const reached = join(via, 'repo'); // the macOS shape: the folder was approved as /var/…, which is really /private/var/…
+    expect((await listFolder(reached, '')).entries.map(entry => entry.name)).toEqual(['src']);
+    expect((await listFolder(reached, 'src')).entries.map(entry => entry.name)).toEqual(['a.ts']);
+    expect(await presentPaths(reached, ['src/a.ts', 'src/none.ts'])).toEqual([true, false]);
+    expect((await findFiles(reached, 'a.ts')).paths).toEqual([{ path: 'src/a.ts' }]);
+    if (link(join(dir, 'elsewhere'), 'out-link', true)) await expect(listFolder(reached, 'out-link')).rejects.toMatchObject({ status: 403 });
+  });
+  it.skipIf(process.platform !== 'win32')('lists a root given by its short Windows name, in any case', async () => {
+    // A name over eight characters gets an 8.3 short name (`A-LONG~1`) where the volume makes them, as the runner's profile does.
+    root = join(dir, 'a-long-parent-folder-name', 'repo'); mkdirSync(root, { recursive: true });
+    put('src/a.ts');
+    let short = '';
+    short = (spawnSync('cmd', ['/d', '/s', '/c', `for %I in ("${root}") do @echo %~sI`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true }).stdout ?? '').trim().replace(/^"|"$/g, '');
+    const reached = [root.toUpperCase(), ...short && short.toLowerCase() !== root.toLowerCase() ? [short] : []];
+    for (const form of reached) expect((await listFolder(form, 'src')).entries.map(entry => entry.name)).toEqual(['a.ts']);
+    expect(await presentPaths(reached.at(-1)!, ['src/a.ts'])).toEqual([true]);
   });
   it('refuses traversal, absolute paths, Git internals and protected folders', async () => {
     for (const bad of ['..', '../x', 'a/../b', './a', '/etc', 'C:/Windows', 'a\\b', 'a//b', '.git', 'src/.git', 'a:b']) expect(() => folderPath(bad), bad).toThrow();

@@ -1,4 +1,6 @@
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
+import { realpath as realpathCallback } from 'node:fs';
+import { lstat, open, opendir } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { isDeniedPath } from '@drishya/privacy';
 import { HttpError } from './app.ts';
@@ -39,6 +41,8 @@ export const MAX_PAGE = 5_000;
 const IGNORE_FILE_BYTES = 256 * 1024;
 const insensitive = process.platform === 'win32' || process.platform === 'darwin';
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+/** The operating system's own answer: long names on Windows (never `RUNNER~1`), `/private/var` for `/var` on macOS. */
+const nativeRealpath = promisify(realpathCallback.native);
 const same = (a: string, b: string) => insensitive ? a.toLowerCase() === b.toLowerCase() : a === b;
 
 /** A folder path relative to the approved root, with `/` separators. `''` is the root. Refuses everything that could leave it. */
@@ -58,6 +62,17 @@ function relativePath(value: unknown): string {
 const deniedWithin = (path: string) => { const parts = path.split('/'); return parts.some((_, index) => isDeniedPath(parts.slice(0, index + 1).join('/'))); };
 
 /**
+ * The approved root, resolved once the way the system resolves it. Every later check compares resolved paths with it, so a root
+ * reached through a symlinked parent (`/var` on macOS), a short Windows name or a different case still lists, while a link
+ * inside it that leaves it is still refused. The person approved this folder; what lies beyond a link in it was not.
+ */
+async function resolvedRoot(root: string): Promise<string> {
+  const real = await nativeRealpath(root).catch(() => undefined);
+  if (!real) throw new HttpError(404, 'This folder is no longer on disk.');
+  return real;
+}
+
+/**
  * The folder's absolute path, walked one component at a time: every component must be a real folder, never a link or a
  * junction, and the resolved path must be exactly the walked one. So nothing outside the root is reachable, even through a
  * link that points back inside.
@@ -71,7 +86,7 @@ async function realFolder(root: string, path: string): Promise<string> {
     if (info.isSymbolicLink()) throw new HttpError(403, 'Linked folders are not followed.');
     if (!info.isDirectory()) throw new HttpError(404, 'This is not a folder.');
   }
-  const real = await realpath(cursor).catch(() => undefined);
+  const real = await nativeRealpath(cursor).catch(() => undefined);
   if (!real) throw new HttpError(404, 'This folder is no longer on disk.');
   if (!same(real, cursor)) throw new HttpError(403, 'Linked folders are not followed.');
   return cursor;
@@ -205,7 +220,8 @@ async function readNames(folder: string): Promise<{ names: Raw[]; truncated: boo
 }
 
 /** One page of one folder, folders first, then by name as a person reads it (numbers in order, case ignored). */
-export async function listFolder(root: string, path: string, start = 0, count = 2_000): Promise<FolderPage> {
+export async function listFolder(approved: string, path: string, start = 0, count = 2_000): Promise<FolderPage> {
+  const root = await resolvedRoot(approved);
   const folder = await realFolder(root, path);
   const rules = new IgnoreRules(root);
   const ignored = await rules.folder(path);
@@ -230,7 +246,8 @@ export async function listFolder(root: string, path: string, start = 0, count = 
  * Files whose path contains the query, walking the folder breadth first. Like an editor's quick open it skips ignored,
  * dependency and protected folders and never goes through a link; it stops at a result, entry and time budget and says so.
  */
-export async function findFiles(root: string, query: string, limit = 200, budget = { entries: 100_000, ms: 1_500 }): Promise<FindResult> {
+export async function findFiles(approved: string, query: string, limit = 200, budget = { entries: 100_000, ms: 1_500 }): Promise<FindResult> {
+  const root = await resolvedRoot(approved);
   const needle = query.trim().toLowerCase();
   const rules = new IgnoreRules(root);
   const paths: FindResult['paths'] = [];
@@ -261,7 +278,9 @@ export async function findFiles(root: string, query: string, limit = 200, budget
  * Which of these paths exist in the folder now, without following a link on the way. A path through a protected or linked
  * folder reads as absent: its presence is not something this listing may reveal.
  */
-export async function presentPaths(root: string, paths: string[]): Promise<boolean[]> {
+export async function presentPaths(approved: string, paths: string[]): Promise<boolean[]> {
+  const root = await resolvedRoot(approved).catch(() => undefined);
+  if (!root) return paths.map(() => false);
   const folders = new Map<string, Promise<boolean>>();
   const folderOk = (path: string): Promise<boolean> => {
     let result = folders.get(path);
