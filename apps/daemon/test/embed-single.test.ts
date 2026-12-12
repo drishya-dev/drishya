@@ -1,4 +1,4 @@
-import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -336,4 +336,43 @@ it('a pane belongs to the app whose launcher opened it: each app\'s switch reach
   await settle();
   expect(loose.heard).toBe(1);
   await loose.close();
+}, 120_000);
+
+it('`open --switch --link-if-none` (the hook\'s call) makes the pane link only when no pane of the app took the session, bound to that app', async () => {
+  const {home, env: base, sessionId} = await scratch('60000');
+  // The hook asks by the harness's own session id, which is found as a journal file name under the harness's home.
+  const fixtureId = (await readFile(fixture, 'utf8')).match(/"sessionId":"([^"]+)"/)![1]!;
+  const claudeHome = join(home, 'claude-home');
+  await mkdir(join(claudeHome, 'projects', 'p'), {recursive: true});
+  await copyFile(fixture, join(claudeHome, 'projects', 'p', fixtureId + '.jsonl'));
+  const env = {...base, DRISHYA_CLAUDE_HOME: claudeHome};
+  const run = (args: string[]) => {
+    const out = spawnSync(process.execPath, [entry, 'open', '--json', ...args], {env: {...env, DRISHYA_HOST: 'pane'}, encoding: 'utf8', timeout: 60_000, windowsHide: true, cwd: home});
+    return {status: out.status, json: JSON.parse(out.stdout.trim().split('\n').pop() ?? '{}') as Record<string, unknown>};
+  };
+  const args = ['--switch', '--link-if-none', '--session', fixtureId, '--harness', 'claude-code'];
+  // Nothing connected: the answer carries a one-use link for this session, made for the app named, and the plain switch result.
+  const none = run([...args, '--host', 'claude-desktop']);
+  expect(none.status).toBe(0);
+  expect(none.json).toMatchObject({switched: 0, pane: true});
+  expect(String(none.json.recordingId)).toMatch(/^rec_[a-f0-9]{8,64}$/);
+  expect(String(none.json.url)).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?embed=1&recording=rec_[a-f0-9]+#launch=[A-Za-z0-9_-]{43}$/);
+  // Without the flag no link is made; an unknown app is refused.
+  expect(run(['--switch', '--session', fixtureId, '--harness', 'claude-code', '--host', 'claude-desktop']).json.url).toBeUndefined();
+  expect(run([...args, '--host', 'somewhere-else']).json).toMatchObject({error: {code: 'INVALID_SELECTION'}});
+  // The link opens a pane of that app: once it is connected, the same call switches it and makes no link.
+  const u = new URL(String(none.json.url));
+  const exchange = await fetch(u.origin + '/v1/embed/session', {method: 'POST', headers: {'content-type': 'application/json', origin: u.origin}, body: JSON.stringify({code: new URLSearchParams(u.hash.slice(1)).get('launch')!, recordingId: none.json.recordingId})});
+  const cookie = exchange.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+  const stream = await fetch(u.origin + '/v1/changes?embed=1', {headers: {cookie}});
+  const reader = stream.body!.getReader();
+  await wait(300);
+  const same = run([...args, '--host', 'claude-desktop']);
+  expect(same.json).toMatchObject({switched: 1});
+  expect(same.json.url).toBeUndefined();
+  // The other app asking gets its own link: that pane is not its pane.
+  const other = run([...args, '--host', 'codex-app']);
+  expect(other.json).toMatchObject({switched: 0, pane: true});
+  expect(String(other.json.url)).toContain('#launch=');
+  await reader.cancel();
 }, 120_000);

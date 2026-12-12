@@ -16,6 +16,9 @@ export type RunOpenFn = (args: string[], cwd: string, timeoutMs: number) => Prom
  */
 const CODEX_TRIGGER = /^(?:[/$@]drishya|\[[$@]?drishya\]\((?:<[^<>\r\n]{1,500}>|[^()\r\n]{1,500})\))$/i;
 
+/** The harnesses whose `UserPromptSubmit` hook is known to pass `additionalContext` on to the model. */
+const CONTEXT_HARNESSES: ReadonlySet<HookHarness> = new Set<HookHarness>(['claude-code']);
+
 const NATIVE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
 
 function validCwd(value: unknown): value is string {
@@ -46,6 +49,13 @@ function whyFailed(res: HookRunResult, generic: string): string {
   } catch { /* not JSON: use the generic text */ }
   return generic;
 }
+
+/** Extra context for the prompt (the hook blocks nothing): the one-use link the skill would otherwise have to ask a command for. */
+function contextReply(pane: string): string {
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: `${PANE_LINK_LINE} ${pane}` } }) + '\n';
+}
+/** The skill looks for exactly this line start; setup writes the same words into the skill text. */
+export const PANE_LINK_LINE = 'Drishya pane link (one use, valid 60 seconds):';
 
 function blockReply(reason: string): string {
   return JSON.stringify({ decision: 'block', reason }) + '\n';
@@ -123,8 +133,12 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
     if (typeof sid !== 'string' || !NATIVE_ID.test(sid) || !validCwd(input.cwd)) return '';
     // Only a pane of this hook's own app is switched (a Claude desktop prompt never moves a tab in the ChatGPT app): say which app.
     const app = paneHostOf(host);
-    const res = await runOpen(['open', '--switch', '--session', sid, '--harness', harness, ...(app ? ['--host', app] : [])], input.cwd, 60_000);
-    return switchedPanes(res) > 0 ? blockReply('Opened in Drishya.') : '';
+    // With none connected, `--link-if-none` makes the one-use link in the same call, and the hook hands it to the model as context: the
+    // model then needs only the one browser call (no command to run first). Without a link (any trouble) the skill runs the command.
+    const res = await runOpen(['open', '--switch', ...(CONTEXT_HARNESSES.has(harness) ? ['--link-if-none'] : []), '--session', sid, '--harness', harness, ...(app ? ['--host', app] : [])], input.cwd, 60_000);
+    if (switchedPanes(res) > 0) return blockReply('Opened in Drishya.');
+    const pane = CONTEXT_HARNESSES.has(harness) ? linkFrom(res) : undefined;
+    return pane ? contextReply(pane) : '';
   }
   const sessionId = input.session_id;
   const label = harness === 'codex' ? 'Codex' : 'Claude Code';

@@ -281,7 +281,7 @@ async function openCommand(rest: string[]) {
   let json = false;
   try {
     let parsed;
-    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' }, home: { type: 'boolean' }, 'home-if-missing': { type: 'boolean' }, 'system-browser': { type: 'boolean' }, switch: { type: 'boolean' }, host: { type: 'string' } } }); }
+    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' }, home: { type: 'boolean' }, 'home-if-missing': { type: 'boolean' }, 'system-browser': { type: 'boolean' }, switch: { type: 'boolean' }, 'link-if-none': { type: 'boolean' }, host: { type: 'string' } } }); }
     catch { throw new EmbedError('INVALID_SELECTION'); }
     const { values } = parsed; json = !!values.json;
     // Inside an app that has its own pane the system browser is never started: the link is printed for the host's pane (the
@@ -310,7 +310,17 @@ async function openCommand(rest: string[]) {
       // Model-free. A pane that is open is told to show this session; a remembered pane that is not open will find it as the
       // pending focus when it comes back. With neither (no remembered pane, nothing running) nothing is started: `switched: 0,
       // grants: 0`, and the caller opens a pane another way.
-      process.stdout.write(JSON.stringify(await client.switchView(input)) + '\n');
+      const result = await client.switchView(input);
+      // `--link-if-none` (the hook): when no pane took it, make the one-use link in this same call, so the hook can hand it to the model
+      // and the model needs only the one browser call. If that fails, say nothing more: the skill route reports why.
+      if (values['link-if-none'] && result.switched === 0) {
+        try {
+          const launched = await client.open(input);
+          process.stdout.write(JSON.stringify({ ...result, url: launched.url, recordingId: launched.recordingId, port: launched.port, pane: true }) + '\n');
+          return;
+        } catch { /* fall through to the plain answer */ }
+      }
+      process.stdout.write(JSON.stringify(result) + '\n');
       return;
     }
     let launched;

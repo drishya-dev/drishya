@@ -169,6 +169,9 @@ it('the installed skill hands the link to the host\'s own pane, never to a syste
     expect(claude).toContain('--session "${CLAUDE_SESSION_ID}" --harness claude-code');
     expect(codex).toContain('--session "$CODEX_THREAD_ID" --harness codex');
     // The ChatGPT app's model is told the Browser plugin's calls for its own in-app browser, and to stop once the link is open.
+    // Only the Claude skill knows the hook may have made the link already (the Codex hook asks for none yet).
+    expect(claude).toContain('"Drishya pane link (one use, valid 60 seconds):"');
+    expect(codex).not.toContain('Drishya pane link');
     expect(codex).toContain("agent.browsers.get('iab')");
     expect(codex).toContain('t.goto(url)');
     for (const skill of [claude, codex]) {

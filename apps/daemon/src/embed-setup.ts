@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import { VERSION, dataDir } from './app.ts';
 import { PaneGrants } from './pane-grants.ts';
 import type { PaneHost } from './embed-host.ts';
-import type { HookHarness } from './embed-hook.ts';
+import { PANE_LINK_LINE, type HookHarness } from './embed-hook.ts';
 
 export interface SetupEnv {
   home?: string;
@@ -61,6 +61,8 @@ function skillContentFor(harness: HookHarness, nodePath: string, cliPath: string
     : harness === 'claude-code'
       ? "the Claude desktop app's Browser pane (its `preview_start` or `navigate` browser tool)"
       : "your own in-app browser tool";
+  // The hook (Claude Code) may have made the link already: then no command is needed and the model makes one browser call.
+  const ready = harness === 'claude-code' ? `\nIf the message already has a line starting "${PANE_LINK_LINE}", the link is made: skip the command, open that exact URL as the \`"pane":true\` item below says, and stop.\n` : '';
   const exact = harness === 'antigravity'
     ? 'Antigravity has no id variable here: this opens the newest session of the workspace you are in.'
     : harness === 'codex'
@@ -73,7 +75,7 @@ description: Open the current agent session live in Drishya, in this app's own p
 ${SKILL_MARKER}
 
 # Open this session in Drishya
-
+${ready}
 Run this once. The command itself calls no model and prints one JSON line:
 
 \`\`\`sh

@@ -220,6 +220,29 @@ it('a connected pane is switched and the hook says so; with none connected the p
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+it('with no pane connected the Claude hook hands the model a ready link as context (blocking nothing); a bad link, or another harness, gets none', async () => {
+  const { processHook, PANE_LINK_LINE } = await import('../src/embed-hook.ts');
+  const root = mkdtempSync(join(tmpdir(), 'drishya-hook-context-'));
+  try {
+    const link = `http://127.0.0.1:7878/?embed=1&recording=rec_0123456789abcdef#launch=${'A'.repeat(43)}`;
+    const calls: string[][] = [];
+    const ask = (harness: 'claude-code' | 'codex', stdout: string) => processHook(harness, JSON.stringify({ prompt: harness === 'codex' ? '$drishya' : '/drishya', session_id: 'sess-0123456789', cwd: root }), async (args) => { calls.push(args); return { status: 0, stdout }; }, false, harness === 'codex' ? { kind: 'codex-app', pane: true } : { kind: 'claude-desktop', pane: true });
+    const reply = JSON.parse(await ask('claude-code', JSON.stringify({ switched: 0, grants: 0, recordingId: 'rec_0123456789abcdef', url: link, port: 7878, pane: true })));
+    expect(reply).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: `${PANE_LINK_LINE} ${link}` } });
+    expect(reply.decision).toBeUndefined(); // nothing is blocked: the model takes the turn
+    expect(calls[0]).toContain('--link-if-none');
+    // A connected pane wins, with no link in the answer's reach; a link that is not a loopback launch link is never passed on.
+    expect(JSON.parse(await ask('claude-code', JSON.stringify({ switched: 1, url: link }))).reason).toBe('Opened in Drishya.');
+    expect(await ask('claude-code', JSON.stringify({ switched: 0, url: 'https://example.com/#launch=' + 'A'.repeat(43) }))).toBe('');
+    expect(await ask('claude-code', JSON.stringify({ switched: 0 }))).toBe('');
+    expect(await ask('claude-code', 'not json')).toBe('');
+    // Codex's context reaches its model (checked), but its model has not been run on it: it keeps the skill route and asks for no link.
+    calls.length = 0;
+    expect(await ask('codex', JSON.stringify({ switched: 0, url: link }))).toBe('');
+    expect(calls[0]).not.toContain('--link-if-none');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 it('in the Codex app, as its hooks see it, the hook takes the pane route; the Codex CLI keeps the system browser', async () => {
   const { processHook } = await import('../src/embed-hook.ts');
   const { detectHost } = await import('../src/embed-host.ts');
