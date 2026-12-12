@@ -12,6 +12,7 @@ import { documentFits, documentLimitMessage } from '../lib/document-limit.ts';
 import {FileRowName} from './FileRowName.tsx';
 import {NOT_ON_DISK_GROUP, ancestorsOf, appendMissing, diskRows, evidenceLocation, evidenceView, missingItems, pathRows, placeEvidence, relativeTo, rowDescription, touchedRows, type ExplorerRow} from '../lib/folder-explorer.ts';
 import {useFolderFind, useFolderListings, usePresentPaths} from '../lib/use-folder-listing.ts';
+import {currentWorkspacePath} from '../lib/worktree-files.ts';
 import {buildCheckoutPickerModel, filterCheckoutOptions, type CheckoutPickerOption} from '../lib/checkout-picker.ts';
 import {workspaceDrafts} from '../lib/workspace-drafts.ts';
 import {rememberCurrentFileOrigin,currentFileOrigin} from '../lib/current-file-origin.ts';
@@ -617,6 +618,14 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
   const openRow=(row:ExplorerRow,pin=false)=>{
     if(row.folder||row.note||row.protected||row.kind==='link'||row.kind==='other')return;
     const state=useApp.getState();
+    // Workspace asks for access itself, so a file of this folder opens there even while the tree has not yet learnt of an
+    // approval: a click in that window must not land on the captured reader instead.
+    const unlisted=!diskMode&&!row.missing&&!row.elsewhere&&state.developerWorkspace&&row.evidence?currentWorkspacePath(row.evidence,fileRoots,workspace?.root??capturedRoot):undefined;
+    if(unlisted!==undefined){
+      if(source&&id)rememberCurrentFileOrigin(source,id,unlisted,row.evidence!);
+      if(!pin)window.dispatchEvent(new CustomEvent('drishya-open-workspace-file',{detail:unlisted}));
+      return;
+    }
     // Not on disk, or no folder to read: what the agent saw is the only material there is.
     if(row.missing||row.elsewhere||!diskMode){if(!pin)state.set({filePanel:row.evidence??row.path,currentFile:undefined,...(narrow?{foldersHidden:true}:{})});return;}
     const currentPath=row.path;
