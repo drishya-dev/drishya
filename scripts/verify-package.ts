@@ -12,7 +12,7 @@ const root = resolve(import.meta.dirname, '..');
 const scratch = mkdtempSync(join(tmpdir(), 'drishya-package-'));
 const installed = join(scratch, 'installed');
 const entry = join(installed, 'node_modules', 'drishya', 'apps', 'daemon', 'src', 'cli.mjs');
-const env = { ...process.env, DRISHYA_HOME: join(scratch, 'data'),DRISHYA_CLAUDE_HOME:join(scratch,'claude'),DRISHYA_CODEX_HOME:join(scratch,'codex'),DRISHYA_ANTIGRAVITY_HOME:join(scratch,'antigravity') };
+const env = { ...process.env, DRISHYA_HOME: join(scratch, 'data'),DRISHYA_CLAUDE_HOME:join(scratch,'claude'),DRISHYA_CODEX_HOME:join(scratch,'codex'),DRISHYA_ANTIGRAVITY_HOME:join(scratch,'antigravity'),DRISHYA_RUNTIME_DIR:join(scratch,'run') };
 // SEC-5: the packed server runs with a recorder preloaded; every network attempt it makes is checked at the end.
 const netLog = join(scratch, 'network-attempts.log');
 const serverEnv = { ...env, DRISHYA_NET_LOG: netLog, NODE_OPTIONS: `--import ${pathToFileURL(join(root, 'scripts/lib/net-recorder.mjs')).href}` };

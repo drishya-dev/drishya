@@ -15,9 +15,9 @@ import { DiscoveryService } from './discovery.ts';
 import { ComputeService } from './compute.ts';
 import { IngestPool, poolSize } from './ingest-pool.ts';
 import { workingLocations } from '../../../packages/contracts/src/working-locations.ts';
+import { VERSION } from './version.ts';
 
-declare const DRISHYA_PACKAGE_VERSION: string | undefined;
-export const VERSION = typeof DRISHYA_PACKAGE_VERSION === 'string' ? DRISHYA_PACKAGE_VERSION : '0.1.0-draft';
+export { VERSION };
 
 export function dataDir(): string {
   return resolve(process.env.DRISHYA_HOME ?? join(homedir(), '.drishya'));

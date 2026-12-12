@@ -77,7 +77,8 @@ export async function embedWorker(options: {exitWith?: number} = {}): Promise<vo
   let running: Awaited<ReturnType<typeof startServer>>;
   try {
     app = new App();
-    running = await startServer({app, port: embedPreferredPort(), portFallback: true, embedCodes: new EmbedCodes()});
+    running = await startServer({app, port: embedPreferredPort(), portFallback: true, embedCodes: new EmbedCodes(),
+      onShutdownRequest: () => void signals.triggerShutdown(0)}); // #598: `drishya ps` and `drishya stop`
   } catch (error) {
     signals.dispose(); lock.release(); await app?.close().catch(() => undefined);
     reportDiagnostic('exiting', {reason: 'start failed', ...errorFields(error)}); diagnostics.stop();

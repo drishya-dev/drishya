@@ -122,9 +122,16 @@ describe('each opt-in, and exactly what it sends', () => {
 
   it('no outbound client exists in the daemon or the packages: no fetch, no http(s).request, no sockets, no DNS, no WebSocket', () => {
     const offenders: string[] = [];
-    const client = /(?<![.\w])fetch\s*\(|\bhttps?\.(?:request|get)\s*\(|from 'node:https'|from 'node:tls'|from 'node:dgram'|from 'node:dns|from 'node:net'|\bnew WebSocket\b|\bXMLHttpRequest\b|net\.connect|net\.createConnection/;
+    const client = /(?<![.\w])fetch\s*\(|\bhttps?\.(?:request|get)\s*\(|from 'node:https'|from 'node:tls'|from 'node:dgram'|from 'node:dns|from 'node:net'|\bnew WebSocket\b|\bXMLHttpRequest\b|net\.connect|net\.createConnection|import \{[^}]*\b(?:request|get)\b[^}]*\} from 'node:http'/;
     const walk = (dir: string) => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) { if (!['node_modules', 'dist', 'test'].includes(e.name)) walk(p); } else if (/\.ts$/.test(e.name) && client.test(readFileSync(p, 'utf8'))) offenders.push(p.slice(root.length + 1).replace(/\\/g, '/')); } };
     for (const dir of ['apps/daemon/src', 'packages']) walk(join(root, dir));
+    // #598: `drishya ps` and `drishya stop` talk to the Drishya already running on this computer, and check that its port closed.
+    expect(offenders.sort()).toEqual(['apps/daemon/src/embed-instance.ts', 'apps/daemon/src/instance-client.ts', 'apps/daemon/src/stop.ts']);
+    for (const file of offenders.slice(1)) {
+      const source = readFileSync(join(root, file), 'utf8');
+      expect([...source.matchAll(/\bhost:\s*([^,}]+)/g)].map((m) => m[1]!.trim()), file).toEqual(["'127.0.0.1'"]);
+      expect(source, file).not.toMatch(/\bfetch\s*\(|https?:\/\//);
+    }
     // EMBED, reviewed: the launcher asks the Drishya on this same computer for a one-use pane link. It makes exactly two
     // node:http requests (a health probe and the open request), each with the literal host 127.0.0.1, and opens no socket,
     // listener or other client. The worker no longer wraps any pipe.
@@ -134,7 +141,6 @@ describe('each opt-in, and exactly what it sends', () => {
     expect(instance).toContain("from 'node:http'");
     expect(instance).not.toMatch(/new Socket|\.connect\(|createConnection|createServer|\blisten\(|node:https|node:net|node:dns|fetch\(/);
     expect(readFileSync(join(root, 'apps/daemon/src/embed-runtime.ts'), 'utf8')).not.toMatch(/new Socket|\.connect\(|createConnection|createServer|\blisten\(/);
-    expect(offenders).toEqual([]);
   });
 });
 

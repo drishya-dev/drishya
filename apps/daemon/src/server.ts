@@ -27,6 +27,8 @@ import { beginTask, errorFields, reportDiagnostic } from '@drishya/contracts';
 import { isBusyError, retryBusy } from '@drishya/store';
 import { logDir } from './diagnostics.ts';
 import { openFolder, type FolderOpener } from './open-folder.ts';
+import { consumeControlClaim } from './claim.ts';
+import { instanceStatus } from './instance-status.ts';
 import { App, HttpError, VERSION } from './app.ts';
 import { storageUsageReader, sessionStorageUsageReader } from './storage.ts';
 import { readPersistedOutput } from './persisted-output.ts';
@@ -100,6 +102,9 @@ export interface ServerOptions {
   gh?: GhRun;
   /** #603: opens the log folder for Settings; tests pass a recorder. The default never launches inside a test process. */
   openFolder?: FolderOpener;
+  /** #598: ends this instance, after `/v1/shutdown` has replied. Only the CLI's own servers pass it; without it there are no local
+   *  control routes (`/v1/shutdown`, `/v1/control/*`). */
+  onShutdownRequest?: () => void;
   /** Clock in ms, injectable for session-lifetime tests. */
   now?: () => number;
   /** A session unused for this long is signed out. Default 12 h. */
@@ -316,13 +321,39 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     res.setHeader('set-cookie', `drishya_session=${sid}; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; SameSite=Strict; Path=/`);
   };
 
+  // #598: the local control routes, for `drishya ps` and `drishya stop`. A sign-in does not open them: they take only a
+  // one-use claim from this data folder, which no page can create, and refuse any request a page sent (it has an Origin).
+  const claimed = async (req: IncomingMessage) => {
+    if (req.headers.origin) throw new HttpError(403, 'a local command sends no Origin');
+    if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'JSON body required');
+    const body = await readJson(req, 512);
+    if (!(await consumeControlClaim(app.store.dataDir, port, body.claim))) throw new HttpError(401, 'invalid or expired claim');
+    return body;
+  };
+  const shutdownRequest = async (req: IncomingMessage, res: ServerResponse, stop: () => void) => {
+    await claimed(req);
+    // The stop starts once the reply is out, so closing never waits on this request.
+    res.once('close', () => setImmediate(stop));
+    return json(res, { stopping: true, pid: process.pid, port }, 202);
+  };
+  const statusRequest = async (req: IncomingMessage, res: ServerResponse) => {
+    await claimed(req);
+    return json(res, await instanceStatus(app, port));
+  };
+  const unfollowRequest = async (req: IncomingMessage, res: ServerResponse) => {
+    const { recordingId } = await claimed(req);
+    if (typeof recordingId !== 'string' || !app.ingest.isLive(recordingId)) throw new HttpError(404, 'that session is not being followed');
+    await app.ingest.stopLive(recordingId); // the app's own stop-following: no journal or harness is touched
+    return json(res, { live: app.ingest.isLive(recordingId) });
+  };
+
   const inFlight = new Set<Promise<void>>();
   let lastRequestAt = Date.now();
   let openBusy = 0;
   let running: RunningServer | undefined;
   const url_ = () => `http://127.0.0.1:${port}`;
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
-    lastRequestAt = Date.now();
+    if (!req.url?.startsWith('/v1/control/')) lastRequestAt = Date.now();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     try {
       // DNS-rebinding and cross-site defences: the Host must be us, and so must any Origin.
@@ -409,6 +440,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           break;
         }
       }
+      // Ahead of the sign-in requirement: a claim is the only thing that opens these.
+      if (url.pathname === '/v1/shutdown' && req.method === 'POST' && opts.onShutdownRequest) return await shutdownRequest(req, res, opts.onShutdownRequest);
+      if (url.pathname === '/v1/control/status' && req.method === 'POST' && opts.onShutdownRequest) return await statusRequest(req, res);
+      if (url.pathname === '/v1/control/unfollow' && req.method === 'POST' && opts.onShutdownRequest) return await unfollowRequest(req, res);
       if (!auth) throw new HttpError(401, 'not signed in to this Drishya launch — open the link printed by `drishya serve`');
       // Sign-out. A cross-site form cannot send DELETE, and Origin is already checked above.
       if (url.pathname === '/v1/session' && req.method === 'DELETE') {

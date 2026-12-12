@@ -16,12 +16,17 @@ import { installDiagnostics } from './diagnostics.ts';
 import { errorFields, reportDiagnostic } from '@drishya/contracts';
 import { startServer } from './server.ts';
 import { storageUsage } from './storage.ts';
+import { psCommand, stopCommand } from './instance-commands.ts';
 
 const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
 const HELP = `drishya ${VERSION} — see what your coding agents did.
 
   drishya serve [--port 7878] [--no-open] [--dev]   start the local app
+  drishya ps [--watch] [--json]                      every running Drishya and the sessions it follows (also: status, top)
+  drishya stop [ID|PORT|HOME] [--json]               stop the Drishya on this data folder, or the one named
+  drishya stop --session ID                          stop following one session
+  drishya stop --all [--yes]                         stop every running Drishya
   drishya setup [--harness H] [--install] [--project] [--link] [--remove] [--print]   install/remove zero-LLM /drishya hooks (claude-code, codex, antigravity)
   drishya [open] [--session ID] [--harness H] [--print] [--home]   open this folder's newest session (your browser, or the app's own pane when run inside one): no agent, no model call
   drishya embed [--json] --latest --cwd DIR [--open]          open this checkout's newest session in a side pane (prints a one-use link)
@@ -94,6 +99,10 @@ export async function main() {
       workspace: { type: 'string' },
       out: { type: 'string' },
       adapter: { type: 'string' },
+      watch: { type: 'boolean' },
+      all: { type: 'boolean' },
+      yes: { type: 'boolean' },
+      session: { type: 'string' },
     },
   });
 
@@ -106,12 +115,12 @@ export async function main() {
       const other = readServeLock(lockDir);
       if (other?.alive && other.info.pid !== process.pid) {
         const port = other.info.port !== undefined ? ` on port ${other.info.port}` : '';
-        console.warn(`drishya: another Drishya (PID ${other.info.pid}${port}) is already using ${lockDir}. Two processes on one data folder contend for its database; stop the other one first.`);
+        console.warn(`drishya: Drishya is already running for ${lockDir} (PID ${other.info.pid}${port}). Two processes on one data folder contend for its database. See what is running: drishya ps. Stop this one: drishya stop`);
       }
       const lock = acquireServeLock(lockDir);
       // A starter that raced this one and won owns the record: reuse it, or say so, never run a second writer.
       if (!lock.owned && (await reuseRunning(lockDir, values, 15_000))) return;
-      if (!lock.owned) throw new Error(`another Drishya holds ${lockDir}; stop it first.`);
+      if (!lock.owned) throw new Error(`another Drishya holds ${lockDir}; see it with drishya ps, stop it with drishya stop.`);
       // #603: the local log starts before the store opens, so a failed start is on disk too.
       const diagnostics = installDiagnostics(lockDir, { version: VERSION });
       const failed = (error: unknown) => { reportDiagnostic('exiting', { reason: 'start failed', ...errorFields(error) }); diagnostics.stop(); };
@@ -137,6 +146,7 @@ export async function main() {
           token: launchToken(process.env.DRISHYA_TOKEN),
           embedCodes: new EmbedCodes(),
           devOrigins: values.dev ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : [],
+          onShutdownRequest: () => void signals.triggerShutdown(0), // #598: `drishya ps` and `drishya stop`
         });
       } catch (error) {
         signals.dispose();
@@ -165,6 +175,13 @@ export async function main() {
       if (!values['no-open'] && !values.dev) openBrowser(running.openUrl()); // SEC-4: a one-time code, not the token: this link is in the browser launcher's command line
       return;
     }
+    // #598: no App in these. They must not open the store a running instance is using.
+    case 'ps':
+    case 'status':
+    case 'top':
+      return psCommand(dataDir(), { json: values.json, watch: values.watch || cmd === 'top' });
+    case 'stop':
+      return stopCommand(dataDir(), { target: positionals[0], session: values.session, all: values.all, yes: values.yes, json: values.json });
     case 'sources': {
       const app = new App();
       const sources = await app.ingest.discover();
@@ -268,14 +285,14 @@ export async function main() {
 async function reuseRunning(home: string, values: { port?: string; dev?: boolean; 'no-open'?: boolean }, waitMs = 0): Promise<boolean> {
   const { findInstance, askInstance } = await import('./embed-instance.ts');
   const instance = await findInstance(home, waitMs).catch((error: unknown) => {
-    throw new Error(`another Drishya holds ${home} but does not answer (${error instanceof Error ? error.message : 'unknown'}). Stop it, then retry.`);
+    throw new Error(`another Drishya holds ${home} but does not answer (${error instanceof Error ? error.message : 'unknown'}). Stop it (drishya stop), then retry.`);
   });
   if (!instance) return false;
   // Only --dev conflicts: it needs its own UI server. A different --port is not a reason to refuse: a second writer on this
   // data folder is never started, so the running one is reused and the port it answers on is printed.
-  if (values.dev) throw new Error(`Drishya is already running for ${home} (pid ${instance.pid}, port ${instance.port}). Stop it first to run the dev server.`);
+  if (values.dev) throw new Error(`Drishya is already running for ${home} (pid ${instance.pid}, port ${instance.port}). Stop it first to run the dev server: drishya stop`);
   const url = String(await askInstance(instance, home, { app: true }));
-  console.log(`\n  Drishya ${VERSION} — already running (pid ${instance.pid}, port ${instance.port}); reusing it.\n`);
+  console.log(`\n  Drishya ${VERSION} — already running (pid ${instance.pid}, port ${instance.port}); reusing it.\n  See what is running: drishya ps. Stop it: drishya stop\n`);
   console.log(`  Open:  ${url}   (single-use, expires in 2 minutes)`);
   if (values.port && Number(values.port) !== instance.port) console.log(`  Note:  you asked for port ${values.port}; this data folder is served on port ${instance.port}.`);
   if (instance.kind === 'embed-worker') console.log('  This one was started by an open view and stops by itself ten minutes after the last pane closes (24 hours while a remembered pane exists).');
