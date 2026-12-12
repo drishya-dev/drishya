@@ -1,4 +1,4 @@
-import { lstat, opendir, readFile, realpath } from 'node:fs/promises';
+import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeniedPath } from '@drishya/privacy';
 import { HttpError } from './app.ts';
@@ -121,6 +121,16 @@ export function gitignoreRule(line: string): Rule | undefined {
   return { re: new RegExp(`^${anchored ? '' : '(?:.*/)?'}${re}$`, insensitive ? 'i' : ''), negate, dirOnly };
 }
 
+async function readHandle(file: string, checked: { ino: number; dev: number; size: number }): Promise<string> {
+  const handle = await open(file, 'r').catch(() => undefined);
+  if (!handle) return '';
+  try {
+    const now = await handle.stat();
+    if (!now.isFile() || now.size > IGNORE_FILE_BYTES || now.ino !== checked.ino || now.dev !== checked.dev) return '';
+    return await handle.readFile('utf8');
+  } catch { return ''; } finally { await handle.close().catch(() => undefined); }
+}
+
 const ruleCache = new Map<string, { stamp: string; rules: Rule[] }>();
 async function readRules(file: string): Promise<Rule[]> {
   const info = await lstat(file).catch(() => undefined);
@@ -129,7 +139,9 @@ async function readRules(file: string): Promise<Rule[]> {
   const stamp = `${info.size}:${info.mtimeMs}:${info.ino}`;
   const cached = ruleCache.get(file);
   if (cached?.stamp === stamp) { ruleCache.delete(file); ruleCache.set(file, cached); return cached.rules; }
-  const text = await readFile(file, 'utf8').catch(() => '');
+  // Read through one handle and confirm it is the file that was checked, so a swap between the check and the read
+  // (a link put in its place) cannot send the read elsewhere.
+  const text = await readHandle(file, info);
   const rules = text.split('\n').map(gitignoreRule).filter((rule): rule is Rule => !!rule);
   ruleCache.set(file, { stamp, rules });
   if (ruleCache.size > 512) ruleCache.delete(ruleCache.keys().next().value!);
