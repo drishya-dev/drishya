@@ -34,7 +34,53 @@ for(const kind of ['mcp','native','wrapped'] as const)test(`${kind} shared selec
 });
 test('raw Markdown is an explicit reading choice and unavailable JSON stays literal',async({page})=>{
  const sample=JSON.parse(readFileSync(resolve('apps/ui/public/demo/bundle.json'),'utf8')),op=sample.projection.operations.find((item:{kind:string})=>item.kind==='mcp');op.artifactIds=[];const raw='# Captured guide\n\nText with <img src="https://example.invalid/never">.';op.detail={kind:'mcp',server:'unknown',tool:'unknown',input:{},resultPreview:raw};
- let remote=0;await page.route('https://example.invalid/**',route=>{remote++;return route.abort();});await page.route('**/demo/bundle.json',route=>route.fulfill({json:sample}));await page.goto(new URL('/?demo&experience=modern&motion=0',server.launchUrl).href);await expect(page.locator('.history')).toBeVisible();await pointAtHistory(page);await page.mouse.wheel(0,-100000);const card=page.locator(`article[data-op-id="${op.id}"]`);await card.scrollIntoViewIfNeeded();const views=card.getByRole('group',{name:'Result views',exact:true});await views.locator('summary').click();await views.getByRole('button',{name:'Inspect documents · 1',exact:true}).click();let dialog=page.getByRole('dialog',{name:'Documents',exact:true});await expect(dialog.locator('.resource-source')).toHaveText(raw);await dialog.getByRole('button',{name:'Read as Markdown',exact:true}).click();await expect(dialog.getByRole('heading',{name:'Captured guide',exact:true})).toBeVisible();expect(remote).toBe(0);await page.keyboard.press('Escape');await views.getByRole('button',{name:'Read as JSON',exact:true}).click();dialog=page.getByRole('dialog',{name:'Data',exact:true});await expect(dialog).toContainText('Tree unavailable');await expect(dialog.locator('.data-original')).toHaveText(raw);
+ await page.addInitScript(()=>{
+  let copied='';
+  Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{copied=text;},readText:async()=>copied}});
+ });
+ let remote=0;await page.route('https://example.invalid/**',route=>{remote++;return route.abort();});await page.route('**/demo/bundle.json',route=>route.fulfill({json:sample}));await page.goto(new URL('/?demo&experience=modern&motion=0',server.launchUrl).href);await expect(page.locator('.history')).toBeVisible();await pointAtHistory(page);await page.mouse.wheel(0,-100000);const card=page.locator(`article[data-op-id="${op.id}"]`);await card.scrollIntoViewIfNeeded();const views=card.getByRole('group',{name:'Result views',exact:true});await views.locator('summary').click();await views.getByRole('button',{name:'Inspect documents · 1',exact:true}).click();let dialog=page.getByRole('dialog',{name:'Documents',exact:true});await expect(dialog.locator('.resource-source')).toHaveText(raw);await dialog.getByRole('button',{name:'Read as Markdown',exact:true}).click();await expect(dialog.getByRole('heading',{name:'Captured guide',exact:true})).toBeVisible();expect(remote).toBe(0);await page.keyboard.press('Escape');
+ await views.getByRole('button',{name:'Read as JSON',exact:true}).press('Enter');
+ dialog=page.getByRole('dialog',{name:'Data',exact:true});
+ await expect(dialog.locator('.data-reader-body > :first-child')).toHaveText('The supplied text is not valid JSON.');
+ await expect(dialog.getByText('Reader limits',{exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:'Tree',exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:'Original',exact:true})).toHaveAttribute('aria-pressed','true');
+ expect(await dialog.locator('.data-original').textContent()).toBe(raw);
+ await dialog.getByRole('button',{name:'Copy original',exact:true}).press('Enter');
+ expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(raw);
+ await page.keyboard.press('Escape');
+ await expect(views.getByRole('button',{name:'Read as JSON',exact:true})).toBeFocused();
+});
+
+test('JSON that exceeds the tree depth limit puts the reason above the exact original',async({page})=>{
+ const sample=JSON.parse(readFileSync(resolve('apps/ui/public/demo/bundle.json'),'utf8'));
+ const op=sample.projection.operations.find((item:{kind:string})=>item.kind==='mcp');
+ const raw=` ${'{"child":'.repeat(81)}null${'}'.repeat(81)}\n`;
+ op.artifactIds=[];
+ op.detail={kind:'mcp',server:'records',tool:'arbitrary',input:{},resultPreview:raw};
+ await page.route('**/demo/bundle.json',route=>route.fulfill({json:sample}));
+ await page.goto(new URL('/?demo&experience=modern&motion=0',server.launchUrl).href);
+ await expect(page.locator('.history')).toBeVisible();
+ await pointAtHistory(page);
+ await page.mouse.wheel(0,-100000);
+ const card=page.locator(`article[data-op-id="${op.id}"]`);
+ for(const width of [600,1440]){
+  await page.setViewportSize({width,height:900});
+  await card.scrollIntoViewIfNeeded();
+  await card.getByRole('button',{name:'Inspect data',exact:true}).press('Enter');
+  const dialog=page.getByRole('dialog',{name:'Data',exact:true});
+  const notice=dialog.locator('.data-reader-body > :first-child');
+  await expect(notice.getByRole('status')).toHaveText('This JSON is nested too deeply to read as a tree.');
+  const rule=notice.getByText('The JSON tree supports up to 80 levels of nesting.',{exact:true});
+  await expect(rule).toBeHidden();
+  const limits=notice.getByText('Reader limits',{exact:true});
+  await limits.press('Enter');
+  await expect(rule).toBeVisible();
+  await limits.press('Enter');
+  await expect(rule).toBeHidden();
+  expect(await dialog.locator('.data-original').textContent()).toBe(raw);
+  await page.keyboard.press('Escape');
+ }
 });
 
 
