@@ -125,7 +125,12 @@ describe('each opt-in, and exactly what it sends', () => {
     const client = /(?<![.\w])fetch\s*\(|\bhttps?\.(?:request|get)\s*\(|from 'node:https'|from 'node:tls'|from 'node:dgram'|from 'node:dns|from 'node:net'|\bnew WebSocket\b|\bXMLHttpRequest\b|net\.connect|net\.createConnection/;
     const walk = (dir: string) => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) { if (!['node_modules', 'dist', 'test'].includes(e.name)) walk(p); } else if (/\.ts$/.test(e.name) && client.test(readFileSync(p, 'utf8'))) offenders.push(p.slice(root.length + 1).replace(/\\/g, '/')); } };
     for (const dir of ['apps/daemon/src', 'packages']) walk(join(root, dir));
-    expect(offenders).toEqual([]);
+    // #598: `drishya stop` talks to the Drishya already running on this computer, and checks that its port closed.
+    expect(offenders).toEqual(['apps/daemon/src/stop.ts']);
+    const stop = readFileSync(join(root, 'apps/daemon/src/stop.ts'), 'utf8');
+    const hosts = [...stop.matchAll(/\bhost:\s*([^,}]+)/g)].map((m) => m[1]!.trim());
+    expect(hosts).toEqual(["'127.0.0.1'", "'127.0.0.1'"]);
+    expect(stop).not.toMatch(/\bfetch\s*\(|https?:\/\//);
   });
 });
 

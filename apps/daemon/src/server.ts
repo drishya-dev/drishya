@@ -257,11 +257,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 
   // #598: the one state-changing route that also takes a stop claim instead of a sign-in: `drishya stop` holds no token,
   // only write access to this data folder. The stop starts once the reply is out, so closing never waits on this request.
-  const shutdownRequest = async (req: IncomingMessage, res: ServerResponse, stop: () => void) => {
-    if (req.method !== 'POST') throw new HttpError(405, 'use POST');
+  const shutdownRequest = async (req: IncomingMessage, res: ServerResponse, signedIn: boolean, stop: () => void) => {
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'JSON body required');
     const body = await readJson(req, 256);
-    if (!(authed(req) || await consumeStopClaim(app.store.dataDir, body.claim))) throw new HttpError(401, 'not signed in to this Drishya launch');
+    if (!(signedIn || await consumeStopClaim(app.store.dataDir, body.claim))) throw new HttpError(401, 'not signed in to this Drishya launch');
     res.once('close', () => setImmediate(stop));
     return json(res, { stopping: true, pid: process.pid, port }, 202);
   };
@@ -292,8 +291,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         res.setHeader('set-cookie', `drishya_session=${sid}; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; SameSite=Strict; Path=/`);
         return json(res, { ok: true });
       }
-      if (url.pathname === '/v1/shutdown' && opts.onShutdownRequest) return await shutdownRequest(req, res, opts.onShutdownRequest);
       const auth = authed(req);
+      if (url.pathname === '/v1/shutdown' && req.method === 'POST' && opts.onShutdownRequest) return await shutdownRequest(req, res, !!auth, opts.onShutdownRequest);
       if (!auth) throw new HttpError(401, 'not signed in to this Drishya launch — open the link printed by `drishya serve`');
       // Sign-out. A cross-site form cannot send DELETE, and Origin is already checked above.
       if (url.pathname === '/v1/session' && req.method === 'DELETE') {

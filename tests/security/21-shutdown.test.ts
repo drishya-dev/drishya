@@ -6,8 +6,7 @@ import { startScratch, type Scratch } from './lib/scratch.ts';
 
 describe('the shutdown request', () => {
   let s: Scratch;
-  let stops: number;
-  beforeEach(async () => { stops = 0; s = await startScratch({ onShutdownRequest: () => { stops++; } }); });
+  beforeEach(async () => { s = await startScratch(); });
   afterEach(async () => { await s.close(); });
 
   const json = { 'content-type': 'application/json' };
@@ -22,7 +21,7 @@ describe('the shutdown request', () => {
     expect((await ask({ cookie: `drishya_pane=${'0'.repeat(48)}` })).status).toBe(401);
     expect((await ask({}, JSON.stringify({ claim: '0'.repeat(32) }))).status).toBe(401);
     await settled();
-    expect(stops).toBe(0);
+    expect(s.stops).toBe(0);
   });
 
   it('is refused to another origin, another host name, a form post and another method, even signed in', async () => {
@@ -31,9 +30,9 @@ describe('the shutdown request', () => {
     expect((await ask({ cookie, origin: `http://127.0.0.1:${s.port + 1}` })).status).toBe(403);
     expect((await ask({ cookie }, '{}', { host: `evil.example:${s.port}` })).status).toBe(421);
     expect((await s.call('/v1/shutdown', { method: 'POST', headers: { cookie, 'content-type': 'text/plain' }, body: '{}' })).status).toBe(415);
-    expect((await s.call('/v1/shutdown', { headers: { cookie } })).status).toBe(405);
+    expect((await s.call('/v1/shutdown', { headers: { cookie } })).status).toBe(404);
     await settled();
-    expect(stops).toBe(0);
+    expect(s.stops).toBe(0);
   });
 
   it('stops once for the signed-in page, and says what it stopped', async () => {
@@ -41,7 +40,7 @@ describe('the shutdown request', () => {
     expect(res.status).toBe(202);
     expect(res.json).toEqual({ stopping: true, pid: process.pid, port: s.port });
     await settled();
-    expect(stops).toBe(1);
+    expect(s.stops).toBe(1);
   });
 
   it('takes the launch token, or a claim for this data folder exactly once', async () => {
@@ -52,13 +51,13 @@ describe('the shutdown request', () => {
     const elsewhere = await createStopClaim(s.home);
     expect((await ask({}, JSON.stringify({ claim: elsewhere.nonce }))).status).toBe(401);
     await settled();
-    expect(stops).toBe(2);
+    expect(s.stops).toBe(2);
   });
 });
 
 describe('a server that was not started by the CLI', () => {
   it('has no shutdown route', async () => {
-    const s = await startScratch();
+    const s = await startScratch({ onShutdownRequest: undefined });
     try {
       const res = await s.call('/v1/shutdown', { method: 'POST', headers: { ...s.bearer, 'content-type': 'application/json' }, body: '{}' });
       expect(res.status).toBe(404);
