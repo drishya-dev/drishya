@@ -22,7 +22,7 @@ import { beginTask, errorFields, reportDiagnostic } from '@drishya/contracts';
 import { isBusyError, retryBusy } from '@drishya/store';
 import { logDir } from './diagnostics.ts';
 import { openFolder, type FolderOpener } from './open-folder.ts';
-import { consumeClaim } from './claim.ts';
+import { consumeControlClaim } from './claim.ts';
 import { instanceStatus } from './instance-status.ts';
 import { App, HttpError, VERSION } from './app.ts';
 import { storageUsageReader, sessionStorageUsageReader } from './storage.ts';
@@ -264,7 +264,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     if (req.headers.origin) throw new HttpError(403, 'a local command sends no Origin');
     if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'JSON body required');
     const body = await readJson(req, 512);
-    if (!(await consumeClaim(app.store.dataDir, port, body.claim))) throw new HttpError(401, 'invalid or expired claim');
+    if (!(await consumeControlClaim(app.store.dataDir, port, body.claim))) throw new HttpError(401, 'invalid or expired claim');
     return body;
   };
   const shutdownRequest = async (req: IncomingMessage, res: ServerResponse, stop: () => void) => {
@@ -310,10 +310,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         res.setHeader('set-cookie', `drishya_session=${sid}; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; SameSite=Strict; Path=/`);
         return json(res, { ok: true });
       }
-      const auth = authed(req);
+      // Before any sign-in: a claim is the only thing that opens these.
       if (url.pathname === '/v1/shutdown' && req.method === 'POST' && opts.onShutdownRequest) return await shutdownRequest(req, res, opts.onShutdownRequest);
       if (url.pathname === '/v1/control/status' && req.method === 'POST' && opts.onShutdownRequest) return await statusRequest(req, res);
       if (url.pathname === '/v1/control/unfollow' && req.method === 'POST' && opts.onShutdownRequest) return await unfollowRequest(req, res);
+      const auth = authed(req);
       if (!auth) throw new HttpError(401, 'not signed in to this Drishya launch — open the link printed by `drishya serve`');
       // Sign-out. A cross-site form cannot send DELETE, and Origin is already checked above.
       if (url.pathname === '/v1/session' && req.method === 'DELETE') {

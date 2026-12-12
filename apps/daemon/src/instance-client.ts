@@ -3,14 +3,14 @@
 
 import { existsSync } from 'node:fs';
 import { request } from 'node:http';
-import { createClaim } from './claim.ts';
+import { createControlClaim } from './claim.ts';
 
 export interface Reply { status: number; body: unknown }
 
 export async function askInstance(home: string, port: number, path: string, fields: Record<string, string> = {}, timeoutMs = 5_000): Promise<Reply | undefined> {
-  let claim: Awaited<ReturnType<typeof createClaim>>;
+  let claim: Awaited<ReturnType<typeof createControlClaim>>;
   if (!existsSync(home)) return undefined; // never re-create a folder someone removed
-  try { claim = await createClaim(home, port); } catch { return undefined; }
+  try { claim = await createControlClaim(home, port); } catch { return undefined; }
   try {
     const body = JSON.stringify({ ...fields, claim: claim.nonce });
     return await new Promise<Reply | undefined>((done) => {

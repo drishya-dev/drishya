@@ -11,7 +11,7 @@ import { isPidAlive, serveLockPath } from '../src/serve-lock.ts';
 import {
   describeStop, isPortFree, ownsRecord, parsePsFacts, parseWindowsFacts, processFacts, stopInstance, type ProcessFacts, type StopDeps,
 } from '../src/stop.ts';
-import { claimPath, consumeClaim, createClaim } from '../src/claim.ts';
+import { controlClaimPath, consumeControlClaim, createControlClaim } from '../src/claim.ts';
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const dirs: string[] = [];
@@ -78,22 +78,22 @@ describe('does this process own the record', () => {
 describe('the one-use claim', () => {
   it('works once, under its own folder and port, and not after it expires', async () => {
     const home = temp();
-    const claim = await createClaim(home, 4000);
-    expect(await consumeClaim(temp(), 4000, claim.nonce)).toBe(false);
-    expect(await consumeClaim(home, 4001, claim.nonce)).toBe(false); // sent to the wrong listener, it is good for nothing else
-    expect(await consumeClaim(home, 4000, claim.nonce)).toBe(true);
-    expect(await consumeClaim(home, 4000, claim.nonce)).toBe(false);
+    const claim = await createControlClaim(home, 4000);
+    expect(await consumeControlClaim(temp(), 4000, claim.nonce)).toBe(false);
+    expect(await consumeControlClaim(home, 4001, claim.nonce)).toBe(false); // sent to the wrong listener, it is good for nothing else
+    expect(await consumeControlClaim(home, 4000, claim.nonce)).toBe(true);
+    expect(await consumeControlClaim(home, 4000, claim.nonce)).toBe(false);
 
-    const old = await createClaim(home, 4000);
+    const old = await createControlClaim(home, 4000);
     const past = new Date(Date.now() - 60_000);
-    utimesSync(claimPath(home, 4000, old.nonce), past, past);
-    expect(await consumeClaim(home, 4000, old.nonce)).toBe(false);
+    utimesSync(controlClaimPath(home, 4000, old.nonce), past, past);
+    expect(await consumeControlClaim(home, 4000, old.nonce)).toBe(false);
   });
 
   it('refuses anything that is not a claim secret', async () => {
     const home = temp();
     writeFileSync(join(home, 'target'), '');
-    for (const nonce of [undefined, 7, '', '../target', 'a'.repeat(63), 'A'.repeat(64), 'a'.repeat(64)]) expect(await consumeClaim(home, 4000, nonce)).toBe(false);
+    for (const nonce of [undefined, 7, '', '../target', 'a'.repeat(63), 'A'.repeat(64), 'a'.repeat(64)]) expect(await consumeControlClaim(home, 4000, nonce)).toBe(false);
     expect(existsSync(join(home, 'target'))).toBe(true);
   });
 });
