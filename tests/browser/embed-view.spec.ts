@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -268,4 +268,32 @@ test('a pane opened at the bare address shows the newest session, or a calm line
     if (!resolve(emptyDir).startsWith(resolve(tmpdir()) + sep)) throw new Error('Unsafe temporary path');
     rmSync(emptyDir, { recursive: true, force: true });
   }
+});
+
+// FILES (#602) meets the pane: the tree lists the folder on disk in the ordinary view. A pane reads captured sessions only
+// (a returning tab is refused the listing), so it says what the session touched even when reading access is remembered.
+test('a pane lists what the session touched, never the folder on disk, even with workspace reading enabled', async ({ page }) => {
+  const root = join(dir, 'repo');
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
+  writeFileSync(join(root, 'untouched.ts'), 'export const b = 2;\n');
+  const rows = [
+    { type: 'assistant', uuid: 'a1', sessionId: 'embed-files', cwd: root, message: { content: [{ type: 'tool_use', id: 'read1', name: 'Read', input: { file_path: join(root, 'src', 'a.ts') } }] } },
+    { type: 'user', uuid: 'r1', sessionId: 'embed-files', cwd: root, message: { content: [{ type: 'tool_result', tool_use_id: 'read1', content: '     1\t// captured' }] } },
+  ];
+  const source = join(dir, 'embed-files.jsonl');
+  writeFileSync(source, rows.map((row, i) => JSON.stringify({ ...row, timestamp: new Date(Date.UTC(2026, 11, 1, 0, 0, i)).toISOString() })).join('\n') + '\n');
+  const id = (await app.ingest.importSource('claude-code', source)).recordingId;
+  await page.goto(server.launchUrl);
+  await expect(page.locator('.home')).toBeVisible();
+  expect((await page.request.post(`${server.url}/v1/recordings/${id}/workspace/approve`, { data: { remember: false } })).ok()).toBe(true);
+  await openPane(page, id, 1440);
+  const asked: string[] = [];
+  page.on('request', (r) => { if (/\/workspace\/(folder|find|present)/.test(r.url())) asked.push(r.url()); });
+  const toggle = page.getByRole('button', { name: 'Show files', exact: true });
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(page.locator('.folder-explorer .files-caption')).toHaveText('Files this session touched');
+  await expect(page.getByRole('tree', { name: 'Workspace files' }).getByRole('treeitem', { name: 'src', exact: true })).toBeVisible();
+  await expect(page.getByRole('treeitem', { name: /untouched\.ts/ })).toHaveCount(0);
+  expect(asked).toEqual([]);
 });

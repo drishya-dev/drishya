@@ -4,9 +4,9 @@ import {setImmediate as yieldTurn} from 'node:timers/promises';
 import {createHash} from 'node:crypto';
 import type {Store} from '@drishya/store';
 import type {Projection} from '@drishya/contracts';
-import {stat} from 'node:fs/promises';
-import {isAbsolute} from 'node:path';
-export interface RecordedRoot {root:string;prefix:string;recordedRoot?:string;branch?:string;fileCount?:number;lastFileSequence?:number;agents?:{id:string;label:string}[];onDisk?:'present'|'removed'|'unavailable'}
+import {lstat,stat} from 'node:fs/promises';
+import {isAbsolute,join} from 'node:path';
+export interface RecordedRoot {root:string;prefix:string;recordedRoot?:string;branch?:string;fileCount?:number;lastFileSequence?:number;agents?:{id:string;label:string}[];onDisk?:'present'|'removed'|'unavailable';checkout?:boolean}
 interface RootCache {count:number;revision:number;roots:Map<string,RecordedRoot>;truncated:boolean}
 const caches=new WeakMap<Store,Map<string,RootCache>>();
 
@@ -90,7 +90,12 @@ export function withFileRootEvidence(roots:RecordedRoot[],projection:Projection,
 export async function withFileRootDiskState(value:{roots:RecordedRoot[];truncated:boolean}) {
   const roots=await Promise.all(value.roots.map(async root=>{
     if(!isAbsolute(root.root)||isUnsafeRecordedPath(root.root)||process.platform==='win32'&&root.root.startsWith('/'))return {...root,onDisk:'unavailable' as const};
-    try{return {...root,onDisk:(await stat(root.root)).isDirectory()?'present' as const:'removed' as const};}
+    try{
+      if(!(await stat(root.root)).isDirectory())return {...root,onDisk:'removed' as const};
+      // FILES (#602): a `.git` entry makes it a checkout of its own (a worktree inside the main folder is not a subfolder of it). Never read.
+      const checkout=!!await lstat(join(root.root,'.git')).catch(()=>undefined);
+      return {...root,onDisk:'present' as const,...(checkout?{checkout}:{})};
+    }
     catch(error){return {...root,onDisk:(error as NodeJS.ErrnoException).code==='ENOENT'?'removed' as const:'unavailable' as const};}
   }));return {...value,roots};
 }

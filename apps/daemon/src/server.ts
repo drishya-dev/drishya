@@ -5,6 +5,7 @@ import { isPaneHost, type PaneHost } from './embed-host.ts';
 import { embedFailure, openEmbed, resolveEmbedRecording } from './embed-launch.ts';
 import {queuedInputChunk} from './queued-inputs.ts';
 import {recordedFileRoots,withFileRootDiskState} from './file-roots.ts';
+import { folderRoute } from './folder-listing.ts';
 import { HistoryLoading } from './history.ts';
 import {commandCursor} from '../../../packages/scene/src/commands.ts';
 // Local HTTP API. Loopback only; per-launch token exchanged for an HttpOnly session cookie;
@@ -628,6 +629,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         if(body.remember!==undefined&&typeof body.remember!=='boolean')throw new HttpError(400,'Remember must be a boolean.');
         return json(res, await workspace.approve(id, body.remember === true, body.expectedIdentity));
       }
+      // FILES (#602): the Files tree lists the approved folder; folder-listing.ts holds the rules.
+      if (sub === 'workspace' && subId === 'folder' && m === 'GET') return json(res, await folderRoute(workspace, id, 'folder', m, url, async () => ({})));
+      if (sub === 'workspace' && subId === 'find' && m === 'GET') return json(res, await folderRoute(workspace, id, 'find', m, url, async () => ({})));
+      if (sub === 'workspace' && subId === 'present' && m === 'POST') return json(res, await folderRoute(workspace, id, 'present', m, url, () => readJson(req, 2 * 1024 * 1024)));
       if (sub === 'workspace' && subId === 'file' && m === 'GET') return json(res, await workspace.read(id, url.searchParams.get('path') ?? '', intParam(url, 'start', 0, 0, Number.MAX_SAFE_INTEGER), intParam(url, 'count', 200, 1, 200)));
       if (sub === 'workspace' && subId === 'document' && m === 'GET') return json(res, await workspace.read(id, url.searchParams.get('path') ?? '', 0, Number.MAX_SAFE_INTEGER));
       if (sub === 'controller' && !subId && m === 'GET') return json(res, controller.status(id));
