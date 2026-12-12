@@ -292,7 +292,7 @@ it('--remove also forgets every remembered pane, and --print only says how many 
     for (const [k, v] of [['DRISHYA_HOME', saved.home], ['DRISHYA_CLAUDE_HOME', saved.claude], ['USERPROFILE', saved.userprofile], ['HOME', saved.homeDir]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 60_000); // remembering a pane restricts its folder with PowerShell, slow on a hosted Windows runner
 
 it('setup hands over a one-use pane link in an app with a pane (or with --pane-link), and says when the usual port was taken', async () => {
   const { setupCommand } = await import('../src/embed-setup.ts');

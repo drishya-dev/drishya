@@ -8,7 +8,7 @@ import {createServer} from 'node:net';
 import {afterEach, expect, it} from 'vitest';
 import {App} from '../src/app.ts';
 import {askInstance, embedClient, findInstance} from '../src/embed-instance.ts';
-import {createClaim} from '../src/embed-private.ts';
+import {createClaim, privateDirectory} from '../src/embed-private.ts';
 import {serveLockPath} from '../src/serve-lock.ts';
 
 // One Drishya process per data folder, whichever entry point starts it first.
@@ -18,9 +18,12 @@ const alive = (pid: number) => {try {process.kill(pid, 0); return true;} catch {
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {while (cleanups.length) await cleanups.pop()!();});
-async function scratch(idleMs = '1500') {
+// The idle stop is short only in the tests that are about it: a launcher on a slow runner must not lose its worker to it.
+async function scratch(idleMs = '60000') {
   const home = await mkdtemp(join(tmpdir(), 'drishya-embed-single-'));
   const app = new App(home); const imported = await app.ingest.importSource('claude-code', fixture); await app.close();
+  // Windows restricts the claim folder once, with PowerShell: seconds on a hosted runner. Paid here, before any worker's idle clock.
+  await privateDirectory(home);
   const env = {...process.env, DRISHYA_HOME: home, DRISHYA_EMBED_IDLE_MS: idleMs};
   cleanups.push(async () => {
     const record = JSON.parse(await readFile(serveLockPath(home), 'utf8').catch(() => 'null')) as {pid?: number} | null;
