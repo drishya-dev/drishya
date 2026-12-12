@@ -71,10 +71,12 @@ function spawnWorker(entry: string, env: NodeJS.ProcessEnv, exitWith?: number): 
 
 /** The running instance, started if none runs. `spawned` says whether this call started it (for `--attach`). */
 export async function ensureInstance(home: string, entry: string, env: NodeJS.ProcessEnv, options: {exitWith?: number; startMs?: number} = {}): Promise<Instance & {spawned: boolean}> {
-  const found = await findInstance(home, 5000);
+  // Another launcher's worker may be starting right now: wait for it as long as for one of our own.
+  const startMs = options.startMs ?? 30_000;
+  const found = await findInstance(home, startMs);
   if (found) return {...found, spawned: false};
   const worker = spawnWorker(entry, env, options.exitWith);
-  const deadline = Date.now() + (options.startMs ?? 30_000);
+  const deadline = Date.now() + startMs;
   for (;;) {
     await sleep(75);
     const record = readServeLock(home);

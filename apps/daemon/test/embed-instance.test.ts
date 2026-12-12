@@ -4,9 +4,9 @@ import {createServer, type Server} from 'node:http';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach, expect, it} from 'vitest';
-import {askInstance, findInstance} from '../src/embed-instance.ts';
+import {askInstance, ensureInstance, findInstance} from '../src/embed-instance.ts';
 import {consumeClaim, createClaim} from '../src/embed-private.ts';
-import {serveLockPath} from '../src/serve-lock.ts';
+import {readServeLock, serveLockPath} from '../src/serve-lock.ts';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {while (cleanups.length) await cleanups.pop()!();});
@@ -112,3 +112,31 @@ it('a new claim sweeps what earlier launchers and the earlier per-worker discove
   expect(left).toEqual([freshClaim, freshLegacy, 'notes.txt'].sort()); // old ones go; a fresh one may be mid-write; other files are never touched
   await claim.release();
 }, 30_000);
+
+it('a launcher that finds another launcher\'s worker still starting waits for it, not just a few seconds', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'drishya-instance-starting-'));
+  const health = createServer((_req, res) => {res.end(JSON.stringify({ok: true}));});
+  await new Promise<void>(done => health.listen(0, '127.0.0.1', () => done()));
+  const port = (health.address() as {port: number}).port;
+  record(home, {pid: process.pid, startedAt: new Date().toISOString(), phase: 'starting'});
+  // A slow machine opening a large store: longer than the 5 s such a launcher used to wait.
+  const ready = setTimeout(() => record(home, {pid: process.pid, port, startedAt: new Date().toISOString(), phase: 'listening', kind: 'embed-worker'}), 6000);
+  try {
+    expect(await ensureInstance(home, 'never-started', process.env)).toEqual({pid: process.pid, port, kind: 'embed-worker', spawned: false});
+  } finally {
+    clearTimeout(ready); health.close();
+    await rm(home, {recursive: true, force: true});
+  }
+}, 20_000); // it waits out a 6 s start
+
+it('a port outside 1-65535 in the record is not a port', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'drishya-instance-port-'));
+  try {
+    for (const port of [0, -1, 1.5, 65_536, '8080']) {
+      record(home, {pid: process.pid, port, startedAt: new Date().toISOString(), phase: 'listening'});
+      expect(readServeLock(home)?.info.port).toBeUndefined();
+    }
+    record(home, {pid: process.pid, port: 65_535, startedAt: new Date().toISOString(), phase: 'listening'});
+    expect(readServeLock(home)?.info.port).toBe(65_535);
+  } finally {await rm(home, {recursive: true, force: true});}
+});

@@ -44,7 +44,8 @@ export function readServeLock(
     if (!parsed || typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 0) return undefined;
     const info: ServeLockInfo = {
       pid: parsed.pid,
-      port: typeof parsed.port === 'number' ? parsed.port : undefined,
+      // Requests go to 127.0.0.1 at this port, so only a real port number is taken from the file.
+      port: typeof parsed.port === 'number' && Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port <= 65_535 ? parsed.port : undefined,
       startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
       phase: parsed.phase === 'listening' ? 'listening' : 'starting',
       ...(parsed.kind === 'serve' || parsed.kind === 'embed-worker' ? { kind: parsed.kind } : {}),

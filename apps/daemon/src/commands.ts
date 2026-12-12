@@ -101,7 +101,8 @@ export async function main() {
     case 'serve': {
       const lockDir = dataDir();
       // One Drishya per data folder: a running one (an embed worker, or another serve) is reused, never duplicated.
-      if (await reuseRunning(lockDir, values)) return;
+      // One that is still starting is waited for, as below.
+      if (await reuseRunning(lockDir, values, 15_000)) return;
       const other = readServeLock(lockDir);
       if (other?.alive && other.info.pid !== process.pid) {
         const port = other.info.port !== undefined ? ` on port ${other.info.port}` : '';
