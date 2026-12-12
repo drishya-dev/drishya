@@ -21,6 +21,7 @@ import { beginTask, errorFields, reportDiagnostic } from '@drishya/contracts';
 import { isBusyError, retryBusy } from '@drishya/store';
 import { logDir } from './diagnostics.ts';
 import { openFolder, type FolderOpener } from './open-folder.ts';
+import { consumeStopClaim } from './stop.ts';
 import { App, HttpError, VERSION } from './app.ts';
 import { storageUsageReader, sessionStorageUsageReader } from './storage.ts';
 import { readPersistedOutput } from './persisted-output.ts';
@@ -60,6 +61,8 @@ export interface ServerOptions {
   gh?: GhRun;
   /** #603: opens the log folder for Settings; tests pass a recorder. The default never launches inside a test process. */
   openFolder?: FolderOpener;
+  /** #598: ends this instance, after `/v1/shutdown` has replied. Only the CLI's own servers pass it; without it there is no such route. */
+  onShutdownRequest?: () => void;
   /** Clock in ms, injectable for session-lifetime tests. */
   now?: () => number;
   /** A session unused for this long is signed out. Default 12 h. */
@@ -252,6 +255,17 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     return sessionsOf(req).find((sid) => sessionValid(sid, true));
   };
 
+  // #598: the one state-changing route that also takes a stop claim instead of a sign-in: `drishya stop` holds no token,
+  // only write access to this data folder. The stop starts once the reply is out, so closing never waits on this request.
+  const shutdownRequest = async (req: IncomingMessage, res: ServerResponse, stop: () => void) => {
+    if (req.method !== 'POST') throw new HttpError(405, 'use POST');
+    if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'JSON body required');
+    const body = await readJson(req, 256);
+    if (!(authed(req) || await consumeStopClaim(app.store.dataDir, body.claim))) throw new HttpError(401, 'not signed in to this Drishya launch');
+    res.once('close', () => setImmediate(stop));
+    return json(res, { stopping: true, pid: process.pid, port }, 202);
+  };
+
   const inFlight = new Set<Promise<void>>();
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
@@ -278,6 +292,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         res.setHeader('set-cookie', `drishya_session=${sid}; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; SameSite=Strict; Path=/`);
         return json(res, { ok: true });
       }
+      if (url.pathname === '/v1/shutdown' && opts.onShutdownRequest) return await shutdownRequest(req, res, opts.onShutdownRequest);
       const auth = authed(req);
       if (!auth) throw new HttpError(401, 'not signed in to this Drishya launch — open the link printed by `drishya serve`');
       // Sign-out. A cross-site form cannot send DELETE, and Origin is already checked above.
