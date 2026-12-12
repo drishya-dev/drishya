@@ -90,6 +90,15 @@ describe('a claim', () => {
     expect([statSync(journal).size, statSync(journal).mtimeMs]).toEqual([before.size, before.mtimeMs]);
   });
 
+  it('does not count as activity, so `ps --watch` cannot hold an embed worker open', async () => {
+    const before = s.run.activity().lastRequestAt;
+    await new Promise((ok) => setTimeout(ok, 20));
+    expect((await post('/v1/control/status', { claim: await nonce() })).status).toBe(200);
+    expect(s.run.activity().lastRequestAt).toBe(before);
+    await s.call('/v1/health');
+    expect(s.run.activity().lastRequestAt).toBeGreaterThan(before);
+  });
+
   it('cannot stop following a session that is not followed', async () => {
     expect((await post('/v1/control/unfollow', { claim: await nonce(), recordingId: 'rec_nothing' })).status).toBe(404);
     expect((await post('/v1/control/unfollow', { claim: await nonce() })).status).toBe(404);
