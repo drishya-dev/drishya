@@ -1,7 +1,7 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '@drishya/store';
 import { Ingestor } from '../src/index.ts';
 import { projectionDigest, reduce } from '@drishya/projection';
@@ -202,6 +202,50 @@ it('does not re-emit blobbed terminal task receipts after restart and stops poll
   appendFileSync(log, '\ntoo late after settle');
   expect((await ingest.sync(result.recordingId)).added).toBe(0);
   expect(count()).toBe(before);
+});
+
+describe('quiet background task logs cost one stat, not a read (#591)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const quietLog = (text: string) => {
+    writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] })) + line(row(1, 'GENERIC', 'Task ID: task-7', { status: 'RUNNING' })));
+    const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-7.log');
+    mkdirSync(join(log, '..'), { recursive: true }); writeFileSync(log, text);
+    const old = new Date(Date.now() - 3_600_000); utimesSync(log, old, old);
+    return { log, old };
+  };
+  const updates = (id: string) => store.observationsOfKinds(id, ['tool.result']).filter(o => (o.payload as any).resultUpdate).length;
+
+  it('shows a late write within one quiet interval of its file changing, and a touched file at once after that', async () => {
+    const { log } = quietLog('first line');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const result = await ingest.importSource('antigravity', journal);
+    await ingest.sync(result.recordingId); // first look reads the file once
+    const first = updates(result.recordingId);
+    expect(first).toBe(1);
+    await ingest.sync(result.recordingId); // unchanged: one stat, then an hour-old log is looked at every 15 s
+    appendFileSync(log, '\nlate line');
+    expect((await ingest.sync(result.recordingId)).added).toBe(0);
+    vi.setSystemTime(Date.now() + 16_000);
+    expect((await ingest.sync(result.recordingId)).added).toBeGreaterThan(0);
+    expect(updates(result.recordingId)).toBe(first + 1);
+    // The change put the task back in the fast tier: the next write shows on the very next turn.
+    appendFileSync(log, '\nand another');
+    expect((await ingest.sync(result.recordingId)).added).toBeGreaterThan(0);
+  });
+
+  it('reads a log only when its size or modified time moves', async () => {
+    const { log, old } = quietLog('aaaa');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const result = await ingest.importSource('antigravity', journal);
+    await ingest.sync(result.recordingId);
+    await ingest.sync(result.recordingId);
+    vi.setSystemTime(Date.now() + 16_000);
+    writeFileSync(log, 'bbbb'); utimesSync(log, old, old); // same size, same modified time: indistinguishable by stat, so not read
+    expect((await ingest.sync(result.recordingId)).added).toBe(0);
+    vi.setSystemTime(Date.now() + 16_000);
+    utimesSync(log, new Date(), new Date()); // the modified time moved: read
+    expect((await ingest.sync(result.recordingId)).added).toBeGreaterThan(0);
+  });
 });
 
 it('tracks rewriteVersion on in-place Antigravity updates and stays incremental on pure tail appends (#591)', async () => {

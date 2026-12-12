@@ -2,7 +2,7 @@ import type { Observation } from '@drishya/contracts';
 import { createHash } from 'node:crypto';
 import { sanitize } from '@drishya/privacy';
 import type { ParseContext, RawObservation, RecordParser } from '@drishya/capture-core';
-import { readOutput, outputReferences, taskId, taskInResult, taskOutputPath, taskState, type CapturedOutput } from './tasks.ts';
+import { readOutput, statOutput, outputReferences, taskId, taskInResult, taskOutputPath, taskState, type CapturedOutput } from './tasks.ts';
 import { readChildren, type ChildReference } from './subagents.ts';
 import { recordedExitCode } from './tools.ts';
 import type { Summary } from './summaries.ts';
@@ -24,8 +24,8 @@ interface Task {
   terminal?: { step: number; text: string; time?: string; error: boolean };
   emitted?: string;
   nextPollAt?: number;
-  unchangedPolls?: number;
-  pollDelayMs?: number;
+  /** Size and modified time at the last full read; a poll that sees the same key does not open the file again. */
+  readKey?: string;
   postTerminalPolls?: number;
   settled?: boolean;
   primedBlobTerminal?: boolean;
@@ -126,6 +126,22 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
     }
     return out;
   };
+  /**
+   * What a poll that found nothing new does next. A finished task gets two bounded late-flush checks, then
+   * settles. A running task is looked at by how long its file has been quiet: every turn while it is moving,
+   * every 5 s after a minute, every 15 s after ten minutes. Any change returns it to every turn at once,
+   * because the tier is read from the file's own modified time (#591).
+   */
+  const afterQuietPoll = (task: Task, now: number, mtimeMs: number | undefined, available: boolean) => {
+    if (task.terminal) {
+      task.postTerminalPolls = (task.postTerminalPolls ?? 0) + 1;
+      if (task.postTerminalPolls >= 2 || available) task.settled = true;
+      else task.nextPollAt = now + 5000;
+      return;
+    }
+    const quiet = mtimeMs === undefined ? Infinity : now - mtimeMs;
+    task.nextPollAt = quiet < 60_000 ? undefined : now + (quiet < 600_000 ? 5_000 : 15_000);
+  };
   const taskReceipt = (task: Task, output?: CapturedOutput): RawObservation | undefined => {
     if (task.call.protected) return;
     const terminal = task.terminal, available = output?.available === true;
@@ -210,13 +226,6 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
       const row = object(value), step = Number(row.step_index), content = text(row.content);
       if (Number.isSafeInteger(step) && step > lastStep) {
         lastStep = step;
-        for (const task of tasks.values()) {
-          if (!task.settled && !task.terminal) {
-            task.unchangedPolls = 0;
-            task.nextPollAt = undefined;
-            task.pollDelayMs = undefined;
-          }
-        }
       }
       const raws = parser.parse(value);
       for (const raw of raws) {
@@ -250,10 +259,9 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
             task.terminal = { step, text: content, time: raw.sourceTime, error: state === 'error' };
             task.primedBlobTerminal = false;
             task.settled = false;
-            task.unchangedPolls = 0;
+            task.readKey = undefined; // read once more now that the state is known
             task.postTerminalPolls = 0;
             task.nextPollAt = undefined;
-            task.pollDelayMs = undefined;
           }
         }
       }
@@ -265,40 +273,28 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
       if (Date.now() - childRefresh >= 5000) { children = await readChildren(root, id); childRefresh = Date.now(); }
       const out = [...childReceipts(), ...await artifactReceipts()];
       const now = Date.now();
-      // Bound each polling turn even when an old conversation contains hundreds of tasks.
-      const pending = [...tasks.values()].filter(task => !task.call.protected && !task.settled && (!task.nextPollAt || now >= task.nextPollAt));
-      const batch = pending.slice(taskOffset, taskOffset + 8); taskOffset = taskOffset + 8 >= pending.length ? 0 : taskOffset + 8;
-      for (const task of batch) {
+      // A quiet log costs one lstat, never an open: only a changed size or modified time is read, and at most
+      // 8 reads run per turn, so an old conversation with hundreds of tasks stays cheap (#591).
+      const due = [...tasks.values()].filter(task => !task.call.protected && !task.settled && (!task.nextPollAt || now >= task.nextPollAt));
+      const changed: Array<{ task: Task; path?: string; key?: string; mtimeMs?: number }> = [];
+      for (const task of due) {
         const path = taskOutputPath(root, id, task.id);
+        const seen = path ? await statOutput(root, id, path) : {};
+        if (seen.key !== undefined && seen.key === task.readKey) afterQuietPoll(task, now, seen.mtimeMs, false);
+        else changed.push({ task, path, key: seen.key, mtimeMs: seen.mtimeMs });
+      }
+      const batch = changed.slice(taskOffset, taskOffset + 8); taskOffset = taskOffset + 8 >= changed.length ? 0 : taskOffset + 8;
+      for (const { task, path, key, mtimeMs } of batch) {
         const result = path ? await readOutput(root, id, path) : undefined;
+        task.readKey = key;
         const receipt = taskReceipt(task, result);
-        if (task.terminal) {
-          if (receipt) {
-            task.postTerminalPolls = 0;
-            task.nextPollAt = now + 5000;
-          } else {
-            task.postTerminalPolls = (task.postTerminalPolls ?? 0) + 1;
-            // Allow bounded late-flush checks right after completion, then settle so idle sessions stop polling disk.
-            if (task.postTerminalPolls >= 2 || result?.available) task.settled = true;
-            else task.nextPollAt = now + 5000;
-          }
-        } else if (receipt) {
-          task.unchangedPolls = 0;
-          task.pollDelayMs = undefined;
-          task.nextPollAt = undefined;
-        } else {
-          task.unchangedPolls = (task.unchangedPolls ?? 0) + 1;
-          if (task.unchangedPolls >= 4) {
-            task.pollDelayMs = Math.min(30_000, Math.round(task.pollDelayMs ? task.pollDelayMs * 2 : 5000));
-            task.nextPollAt = now + task.pollDelayMs;
-          } else {
-            task.nextPollAt = undefined;
-          }
-        }
         if (receipt) {
+          // Output is moving: look again next turn (a finished task gets a short bounded follow-up instead).
+          task.postTerminalPolls = 0;
+          task.nextPollAt = task.terminal ? now + 5000 : undefined;
           out.push(receipt);
           if (task.terminal) out.push(matched({ ...task.call, args: task.call.input, intent: { kind: 'other' }, step: Number.parseInt(task.call.id.split(':')[1] ?? '', 10) }, { agentId }));
-        }
+        } else afterQuietPoll(task, now, mtimeMs, result?.available === true);
       }
       const meta = summary(), signature = JSON.stringify(meta);
       if (meta && signature !== metaSignature) {
