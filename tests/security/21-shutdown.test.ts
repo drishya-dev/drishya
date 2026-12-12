@@ -1,8 +1,12 @@
 // #598: the local control routes. `/v1/control/status` says which sessions an instance follows, `/v1/control/unfollow`
 // stops following one, and `/v1/shutdown` ends the daemon. Each takes only a one-use claim from this data folder, which no
 // page can create: not the launch token, not a signed-in page, not a remembered pane.
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createControlClaim } from '../../apps/daemon/src/claim.ts';
+import { readRegistry } from '../../apps/daemon/src/registry.ts';
 import { startScratch, type Scratch } from './lib/scratch.ts';
 
 const ROUTES = ['/v1/shutdown', '/v1/control/status', '/v1/control/unfollow'];
@@ -72,6 +76,19 @@ describe('a claim', () => {
     expect(s.stops).toBe(1);
   });
 
+  it('reads what is followed, and stop-following ends it without touching the journal', async () => {
+    const journal = fileURLToPath(new URL('../../fixtures/synthetic/claude/checkout-fix.jsonl', import.meta.url));
+    const before = statSync(journal);
+    const rec = (await s.run.app.ingest.importSource('claude-code', journal)).recordingId;
+    s.run.app.ingest.startLive(rec);
+    const followed = async () => (await post('/v1/control/status', { claim: await nonce() })).json.sessions as { id: string; harness: string }[];
+    expect((await followed()).map((x) => [x.id, x.harness])).toEqual([[rec, 'claude-code']]);
+    const res = await post('/v1/control/unfollow', { claim: await nonce(), recordingId: rec });
+    expect(res.json).toEqual({ live: false });
+    expect(await followed()).toEqual([]);
+    expect([statSync(journal).size, statSync(journal).mtimeMs]).toEqual([before.size, before.mtimeMs]);
+  });
+
   it('cannot stop following a session that is not followed', async () => {
     expect((await post('/v1/control/unfollow', { claim: await nonce(), recordingId: 'rec_nothing' })).status).toBe(404);
     expect((await post('/v1/control/unfollow', { claim: await nonce() })).status).toBe(404);
@@ -86,6 +103,20 @@ describe('a server that was not started by the CLI', () => {
         const res = await s.call(route, { method: 'POST', headers: { ...s.bearer, 'content-type': 'application/json' }, body: '{}' });
         expect(res.status).toBe(404);
       }
+    } finally { await s.close(); }
+  });
+});
+
+describe('the registry of running instances', () => {
+  it("does not take an entry another user could have written", async () => {
+    const s = await startScratch();
+    try {
+      const dir = join(s.home, 'run');
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(dir, '4242.json'), JSON.stringify({ id: 'abc123', pid: 4242, startedMs: 1, home: s.home, port: 4000 }), { mode: 0o600 });
+      expect(readRegistry(dir)).toHaveLength(1);
+      // Unix names the owner, so another account's folder is refused. Windows has no owner here: the folder is in the profile.
+      if (process.getuid) expect(readRegistry(dir, process.getuid() + 1)).toEqual([]);
     } finally { await s.close(); }
   });
 });
