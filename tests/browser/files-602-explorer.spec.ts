@@ -97,6 +97,8 @@ for (const width of [600, 1440]) {
     await expect(page.locator('.folder-tree .tree-note')).toHaveCount(0);
     expect(Date.now() - began).toBeLessThan(3_000);
     expect(await tree.locator('[role=treeitem]').count()).toBeLessThan(80);
+    // The folder arrives in pages; End means the end of the whole listing only once every page is in.
+    await expect.poll(() => tree.evaluate(el => el.scrollHeight)).toBeGreaterThan(10_000 * 32);
     // Numeric order, as an editor shows it.
     await page.locator('[data-tree-path="big/f0.txt"]').focus();
     for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowDown'); await expect(page.locator(`[data-tree-path="big/f${i + 1}.txt"]`)).toBeFocused(); }

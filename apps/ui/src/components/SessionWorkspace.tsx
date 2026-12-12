@@ -409,7 +409,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
       if (q) return all.filter(path => path.toLowerCase().includes(q)).sort().map(path => ({ path, name: path, depth: 0, parent: '', folder: false, kind: 'file' as const, evidence: marks.get(path) }));
       return pathRows(all.map(path => ({ path, evidence: marks.get(path) ?? '' })), opened).map(row => row.evidence === '' ? { ...row, evidence: undefined } : row);
     }
-    if (q) return placed.filter(file => file.group.onDisk === 'present' && `${file.relative} ${file.evidence}`.toLowerCase().includes(q)).map((file): ExplorerRow => ({ path: file.evidence, name: file.relative, depth: 0, parent: '', folder: false, kind: 'file', evidence: file.evidence, metadata: file.group.session ? undefined : file.group.branch ?? file.group.label })).concat(missingMatches());
+    if (q) return placed.filter(file => (file.group.session || file.group.onDisk === 'present') && `${file.relative} ${file.evidence}`.toLowerCase().includes(q)).map((file): ExplorerRow => ({ path: file.evidence, name: file.relative, depth: 0, parent: '', folder: false, kind: 'file', evidence: file.evidence, metadata: file.group.session ? undefined : file.group.branch ?? file.group.label })).concat(missingMatches());
     return touchedRows(placed, opened);
   }, [diskMode, query, touchedOnly, find, view, presentOnDisk, opened, missing, listings, isListing, developerWorkspace, draftFiles, bundleIndex, placed]);
 
@@ -668,7 +668,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
         const row = find();
         if (row) row.focus({ preventScroll: true }); else if (frames > 0) requestAnimationFrame(() => focusNext(frames - 1, find));
       };
-      requestAnimationFrame(() => focusNext(4, () => el.querySelector<HTMLElement>(`[data-tree-index="${next}"]`)));
+      requestAnimationFrame(() => focusNext(30, () => el.querySelector<HTMLElement>(`[data-tree-index="${next}"]`)));
     }}>
       <div aria-hidden="true" style={{ height: firstRow * rowHeight }} />
       {tree.slice(firstRow, lastRow).map((row, i) => {

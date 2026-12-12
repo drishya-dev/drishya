@@ -753,13 +753,13 @@ test('Modern keeps file evidence, search controls and reading position across se
   // moving scrollTop. The journey is about the anchor surviving the detour, so wait for the scroll to settle at or past 160.
   await expect.poll(async()=>{const first=await history.evaluate(el=>el.scrollTop);await page.waitForTimeout(300);return first>=160&&first===await history.evaluate(el=>el.scrollTop);}).toBe(true);
   const anchor=await history.evaluate(el=>{const node=[...el.querySelectorAll<HTMLElement>('.passage-slot')].find(node=>node.getBoundingClientRect().bottom>el.getBoundingClientRect().top+1)!;return {id:node.dataset.passageId,offset:node.getBoundingClientRect().top-el.getBoundingClientRect().top};});
-  await page.getByRole('textbox',{name:'Find repository files',exact:true}).fill('src/cart/total.ts');
-  const row = page.locator('[data-spine-path="src/cart/total.ts"]').first();
+  await page.getByRole('textbox',{name:'Find repository files',exact:true}).fill('src/cart/discount.ts');
+  const row = page.locator('[data-spine-path="src/cart/discount.ts"]').first();
   await row.click();
   // Approved workspace state can differ between isolated journeys; follow its explicit captured destination.
-  const disk = page.getByRole('dialog', {name:'src/cart/total.ts',exact:true});
+  const disk = page.getByRole('dialog', {name:'src/cart/discount.ts',exact:true});
   if(await disk.isVisible()) await disk.getByRole('button',{name:'Agent work on this file'}).click();
-  const reader=page.getByRole('dialog',{name:'Work on src/cart/total.ts',exact:true});
+  const reader=page.getByRole('dialog',{name:'Work on src/cart/discount.ts',exact:true});
   await expect(reader).toBeVisible();
   await reader.getByLabel('Filter actions on this file').fill('Read');
   await page.evaluate(id => { location.hash=`#/r/${id}`; }, ids.codex);
@@ -768,7 +768,7 @@ test('Modern keeps file evidence, search controls and reading position across se
   await page.evaluate(id => { location.hash=`#/r/${id}`; }, ids['claude-code']);
   await expect(reader).toBeVisible();
   await expect(reader.getByLabel('Filter actions on this file')).toHaveValue('Read');
-  await reader.getByRole('button',{name:'Close Work on src/cart/total.ts'}).click();
+  await reader.getByRole('button',{name:'Close Work on src/cart/discount.ts'}).click();
   await expect.poll(()=>history.evaluate((el,anchor)=>{const node=[...el.querySelectorAll<HTMLElement>('.passage-slot')].find(node=>node.dataset.passageId===anchor.id);return node?Math.abs(node.getBoundingClientRect().top-el.getBoundingClientRect().top-anchor.offset):Infinity;},anchor)).toBeLessThan(3);
   await page.getByRole('button',{name:'Workspace settings',exact:true}).click();
   await page.getByRole('button',{name:'Close Workspace settings'}).click();
