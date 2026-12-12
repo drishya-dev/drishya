@@ -310,11 +310,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         res.setHeader('set-cookie', `drishya_session=${sid}; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; SameSite=Strict; Path=/`);
         return json(res, { ok: true });
       }
-      // Before any sign-in: a claim is the only thing that opens these.
+      const auth = authed(req);
+      // Ahead of the sign-in requirement: a claim is the only thing that opens these.
       if (url.pathname === '/v1/shutdown' && req.method === 'POST' && opts.onShutdownRequest) return await shutdownRequest(req, res, opts.onShutdownRequest);
       if (url.pathname === '/v1/control/status' && req.method === 'POST' && opts.onShutdownRequest) return await statusRequest(req, res);
       if (url.pathname === '/v1/control/unfollow' && req.method === 'POST' && opts.onShutdownRequest) return await unfollowRequest(req, res);
-      const auth = authed(req);
       if (!auth) throw new HttpError(401, 'not signed in to this Drishya launch — open the link printed by `drishya serve`');
       // Sign-out. A cross-site form cannot send DELETE, and Origin is already checked above.
       if (url.pathname === '/v1/session' && req.method === 'DELETE') {
