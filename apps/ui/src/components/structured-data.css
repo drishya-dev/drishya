@@ -1,5 +1,10 @@
 .structured-data-dialog{width:min(940px,calc(100vw - 32px));max-height:calc(100dvh - 40px)}
 .data-reader-body{padding:16px;min-width:0;overflow:auto;display:grid;gap:12px}
+.data-reader-failure{display:grid;gap:4px;font:var(--text-sm)/1.5 var(--sans)}
+.data-reader-failure p{margin:0}
+.data-reader-limits{color:var(--t2);font:var(--text-xs)/1.5 var(--sans)}
+.data-reader-limits>summary{width:fit-content;cursor:pointer}
+.data-reader-limits>p{margin-block-start:4px}
 .data-reader-toolbar,.data-reader-toolbar>div,.data-selection>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .data-reader-toolbar{justify-content:space-between}.data-reader-toolbar button[aria-pressed=true]{background:var(--s2)}
 .data-reader-toolbar button,.data-selection button,.data-inspection>button{min-height:32px;padding:6px 10px;border:1px solid var(--line);border-radius:var(--round-sm);background:transparent;color:var(--t2);font:var(--text-xs)/1.5 var(--sans);cursor:pointer}
