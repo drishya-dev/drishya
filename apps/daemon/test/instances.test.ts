@@ -2,8 +2,8 @@
 // every process ended here is one this file started.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +20,10 @@ const children: ChildProcess[] = [];
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'drishya-ps-')); dirs.push(dir); return dir; };
 const runtimeBefore = process.env.DRISHYA_RUNTIME_DIR;
 beforeEach(() => { process.env.DRISHYA_RUNTIME_DIR = join(temp(), 'run'); });
-afterEach(() => { for (const child of children.splice(0)) child.kill('SIGKILL'); process.env.DRISHYA_RUNTIME_DIR = runtimeBefore; });
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill('SIGKILL');
+  if (runtimeBefore === undefined) delete process.env.DRISHYA_RUNTIME_DIR; else process.env.DRISHYA_RUNTIME_DIR = runtimeBefore;
+});
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
 
 const listed = (entry: Record<string, unknown>) => {
@@ -58,9 +61,14 @@ describe('the registry', () => {
     expect(readRegistry().map((e) => e.pid)).toEqual([4242]);
   });
 
-  it('never resolves to the real folder in a test', () => {
-    expect(registryDir({ VITEST: 'true' })).toContain(tmpdir());
-    expect(registryDir({})).toContain(join('.drishya', 'run'));
+  it('lives under the home folder, never in the shared temporary folder, and only its owner can write it', () => {
+    for (const env of [{}, { NODE_ENV: 'test' }, { VITEST: 'true' }]) expect(registryDir(env)).toBe(join(homedir(), '.drishya', 'run'));
+    registerInstance(temp()).update({ port: 4321 });
+    // Windows reports no mode; there the profile folder's permissions apply.
+    if (process.platform !== 'win32') {
+      expect(statSync(registryDir()).mode & 0o777).toBe(0o700);
+      expect(statSync(join(registryDir(), `${process.pid}.json`)).mode & 0o777).toBe(0o600);
+    }
   });
 
   it('knows its own process from a reused PID', () => {

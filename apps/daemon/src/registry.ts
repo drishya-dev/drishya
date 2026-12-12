@@ -4,10 +4,9 @@
 
 import { randomBytes } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { VERSION } from './version.ts';
-import { isTestProcess } from './open-folder.ts';
 
 export type InstanceKind = 'serve' | 'embed';
 
@@ -27,11 +26,10 @@ export interface InstanceEntry {
 /**
  * One folder for the whole user account, independent of `DRISHYA_HOME`. It is under the home folder and not under AppData,
  * which Windows redirects privately for processes started by a packaged (Store) app: those would be invisible to a terminal.
+ * It is never in the shared temporary folder, where another account could make it first. Tests name their own folder.
  */
 export function registryDir(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.DRISHYA_RUNTIME_DIR) return resolve(env.DRISHYA_RUNTIME_DIR);
-  // A test never lists itself among, or reads, the instances of whoever runs it.
-  return isTestProcess(env) ? join(tmpdir(), 'drishya-test-run') : join(homedir(), '.drishya', 'run');
+  return env.DRISHYA_RUNTIME_DIR ? resolve(env.DRISHYA_RUNTIME_DIR) : join(homedir(), '.drishya', 'run');
 }
 
 /**
