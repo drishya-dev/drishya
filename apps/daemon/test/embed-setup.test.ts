@@ -168,6 +168,14 @@ it('the installed skill hands the link to the host\'s own pane, never to a syste
     expect(claude).toContain('preview_start');
     expect(claude).toContain('--session "${CLAUDE_SESSION_ID}" --harness claude-code');
     expect(codex).toContain('--session "$CODEX_THREAD_ID" --harness codex');
+    // The ChatGPT app's model is told the Browser plugin's calls for its own in-app browser, and to stop once the link is open.
+    expect(codex).toContain("agent.browsers.get('iab')");
+    expect(codex).toContain('t.goto(url)');
+    for (const skill of [claude, codex]) {
+      expect(skill).toContain('Do not look at the page afterwards');
+      expect(skill).not.toMatch(/xdg-open|start "|Start-Process|open -a/); // no way to start a browser of its own
+      expect(skill.length).toBeLessThan(2600); // short: it is read on every /drishya that reaches the model
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -61,15 +61,13 @@ function linkFrom(res: HookRunResult): string | undefined {
   } catch { return undefined; }
 }
 
-/** What `drishya open --switch` reported: panes told to show the session, and remembered panes that can come back to it. */
-function switchResult(res: HookRunResult): {switched: number; grants: number} {
-  if (res.failed || res.timedOut || res.status !== 0) return {switched: 0, grants: 0};
+/** How many open Drishya panes `drishya open --switch` told to show the session (0 on any trouble). */
+function switchedPanes(res: HookRunResult): number {
+  if (res.failed || res.timedOut || res.status !== 0) return 0;
   try {
-    const v = JSON.parse(res.stdout ?? '') as {switched?: unknown; grants?: unknown; recordingId?: unknown};
-    const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0;
-    // The grants count only means something when the instance said which session it kept for the pane.
-    return {switched: count(v.switched), grants: typeof v.recordingId === 'string' && /^rec_[a-f0-9]{8,64}$/.test(v.recordingId) ? count(v.grants) : 0};
-  } catch { return {switched: 0, grants: 0}; }
+    const n = (JSON.parse(res.stdout ?? '') as {switched?: unknown}).switched;
+    return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0;
+  } catch { return 0; }
 }
 
 /** True only when `drishya open --json` says it really started a system-browser window. */
@@ -117,16 +115,14 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
   // In an app with its own pane the hook starts no browser and steps aside: the `drishya` skill, which is what `/drishya` names
   // when nothing intercepts it, hands the link to the app's own browser pane. `--link` instead puts the link in this message.
   if (host.pane && !link) {
-    // Model-free when a Drishya pane is already open: ask the running Drishya to switch its open panes to this session. The reply
-    // carries nothing secret. With no pane open (or any trouble) the hook steps aside and the skill opens one, a model turn.
+    // Model-free when a Drishya pane is connected: ask the running Drishya to switch its open panes to this session, and say it was
+    // done. The reply carries nothing secret. With no pane connected (closed, never opened, or any trouble) the prompt goes through:
+    // the skill has the model open a one-use link in the app's own Browser, the only case that costs a model turn. A tip to open the
+    // pane by hand was tried and read as a failure (Yash, 11 Dec).
     const sid = input.session_id;
     if (typeof sid !== 'string' || !NATIVE_ID.test(sid) || !validCwd(input.cwd)) return '';
     const res = await runOpen(['open', '--switch', '--session', sid, '--harness', harness], input.cwd, 60_000);
-    const {switched, grants} = switchResult(res);
-    if (switched > 0) return blockReply('Drishya: showing this session in the pane.');
-    // A remembered pane exists but none is open: the session waits for it, and the saved pane tab picks it up when it is shown.
-    if (grants > 0) return blockReply(host.kind === 'claude-desktop' ? 'Drishya: open the Browser pane (Ctrl+Shift+B, Cmd+Shift+B on Mac) to see this session.' : 'Drishya: open the Browser pane to see this session.');
-    return '';
+    return switchedPanes(res) > 0 ? blockReply('Opened in Drishya.') : '';
   }
   const sessionId = input.session_id;
   const label = harness === 'codex' ? 'Codex' : 'Claude Code';

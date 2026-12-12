@@ -181,7 +181,7 @@ it('with a Drishya pane already open the hook switches it with no model and no l
     const pane = { kind: 'claude-desktop', pane: true } as const;
     const ask = (stdout: string, extra: Partial<{ status: number | null; failed: boolean; timedOut: boolean }> = {}, session = 'claude-sess-1234') => processHook('claude-code', JSON.stringify({ prompt: '/drishya', session_id: session, cwd: root }), async () => ({ status: 0, stdout, ...extra }), false, pane);
     const reason = JSON.parse(await ask(JSON.stringify({ switched: 1, recordingId: 'rec_0123456789abcdef' }))).reason as string;
-    expect(reason).toBe('Drishya: showing this session in the pane.');
+    expect(reason).toBe('Opened in Drishya.');
     expect(reason).not.toMatch(/launch|http|token/); // nothing secret, no link
     expect(await ask(JSON.stringify({ switched: 0 }))).toBe(''); // no pane open: the skill opens one
     expect(await ask('not json')).toBe('');
@@ -192,22 +192,29 @@ it('with a Drishya pane already open the hook switches it with no model and no l
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-it('with a remembered pane but none open the hook tells the person to open it; with nothing remembered it steps aside', async () => {
+it('a connected pane is switched and the hook says so; with none connected the prompt goes through to the skill, on both pane hosts', async () => {
   const { processHook } = await import('../src/embed-hook.ts');
   const root = mkdtempSync(join(tmpdir(), 'drishya-hook-grant-'));
   try {
-    const ask = (stdout: string, host: { kind: 'claude-desktop' | 'codex-app'; pane: true } = { kind: 'claude-desktop', pane: true }) => processHook(host.kind === 'codex-app' ? 'codex' : 'claude-code', JSON.stringify({ prompt: host.kind === 'codex-app' ? '$drishya' : '/drishya', session_id: 'claude-sess-1234', cwd: root }), async () => ({ status: 0, stdout }), false, host);
-    const parked = JSON.stringify({ switched: 0, grants: 1, recordingId: 'rec_0123456789abcdef' });
-    const claude = JSON.parse(await ask(parked)).reason as string;
-    expect(claude).toMatch(/open the Browser pane \(Ctrl\+Shift\+B/);
-    expect(JSON.parse(await ask(parked, { kind: 'codex-app', pane: true })).reason).toBe('Drishya: open the Browser pane to see this session.');
-    for (const reply of [claude]) expect(reply).not.toMatch(/http|launch|token/); // nothing secret, no link
-    // A view that is open wins over a remembered one; no grant (or no saved focus) is the skill route, one model turn.
-    expect(JSON.parse(await ask(JSON.stringify({ switched: 1, grants: 1, recordingId: 'rec_0123456789abcdef' }))).reason).toBe('Drishya: showing this session in the pane.');
-    expect(await ask(JSON.stringify({ switched: 0, grants: 0, recordingId: 'rec_0123456789abcdef' }))).toBe('');
-    expect(await ask(JSON.stringify({ switched: 0, grants: 1 }))).toBe(''); // the instance kept no session for it
-    expect(await ask(JSON.stringify({ switched: 0, grants: 1, recordingId: '../x' }))).toBe('');
-    expect(await ask(JSON.stringify({ switched: 0, grants: 0 }))).toBe('');
+    const hosts = [
+      { harness: 'claude-code', prompt: '/drishya', host: { kind: 'claude-desktop', pane: true } },
+      { harness: 'codex', prompt: '$drishya', host: { kind: 'codex-app', pane: true } },
+      { harness: 'codex', prompt: '[$drishya](C:/Users/x/.codex/skills/drishya/SKILL.md)', host: { kind: 'codex-app', pane: true } },
+    ] as const;
+    for (const { harness, prompt, host } of hosts) {
+      const calls: string[][] = [];
+      const ask = (stdout: string) => processHook(harness, JSON.stringify({ prompt, session_id: 'sess-0123456789', cwd: root }), async (args) => { calls.push(args); return { status: 0, stdout }; }, false, host);
+      const label = host.kind + ' ' + prompt;
+      // 1. A pane is connected: it is switched, the whole message is the success line, and no model turn follows.
+      const done = JSON.parse(await ask(JSON.stringify({ switched: 1, grants: 1, recordingId: 'rec_0123456789abcdef' })));
+      expect(done, label).toEqual({ decision: 'block', reason: 'Opened in Drishya.' });
+      expect(done.reason, label).not.toMatch(/http|launch|token|Ctrl|Browser pane/); // no link, no instruction
+      // 2. None is connected (closed, never opened, remembered or not, or any trouble): nothing is blocked, the skill runs.
+      for (const reply of [{ switched: 0, grants: 1, recordingId: 'rec_0123456789abcdef' }, { switched: 0, grants: 0 }, { switched: 0 }, { switched: -1 }]) expect(await ask(JSON.stringify(reply)), label).toBe('');
+      expect(await ask('not json'), label).toBe('');
+      // Only the cheap switch call is ever made: the hook starts no browser and asks for no link.
+      expect(calls.every(a => a.includes('--switch') && !a.includes('--print')), label).toBe(true);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -220,9 +227,8 @@ it('in the Codex app, as its hooks see it, the hook takes the pane route; the Co
     const app = detectHost({ CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop', LOG_FORMAT: 'json' });
     const calls: string[][] = [];
     const ask = (stdout: string, host: typeof app) => processHook('codex', JSON.stringify({ prompt: '$drishya', session_id: 'codex-sess-1234', cwd: root }), async (args) => { calls.push(args); return { status: 0, stdout }; }, false, host);
-    expect(JSON.parse(await ask(JSON.stringify({ switched: 1, recordingId: 'rec_0123456789abcdef' }), app)).reason).toBe('Drishya: showing this session in the pane.');
-    expect(JSON.parse(await ask(JSON.stringify({ switched: 0, grants: 1, recordingId: 'rec_0123456789abcdef' }), app)).reason).toBe('Drishya: open the Browser pane to see this session.');
-    expect(await ask(JSON.stringify({ switched: 0, grants: 0 }), app)).toBe(''); // the skill opens the first pane
+    expect(JSON.parse(await ask(JSON.stringify({ switched: 1, recordingId: 'rec_0123456789abcdef' }), app)).reason).toBe('Opened in Drishya.');
+    expect(await ask(JSON.stringify({ switched: 0, grants: 1 }), app)).toBe(''); // no pane connected: the skill opens one
     expect(calls.every(a => a.includes('--switch'))).toBe(true);
     calls.length = 0;
     const cli = JSON.parse(await ask(JSON.stringify({ opened: 'system-browser' }), detectHost({ CODEX_HOME: 'x' }))).reason as string;

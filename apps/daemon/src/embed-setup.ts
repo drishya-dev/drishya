@@ -56,7 +56,7 @@ function skillContentFor(harness: HookHarness, nodePath: string, cliPath: string
       : '--session "${CLAUDE_SESSION_ID}" --harness claude-code';
   const run = openCommandHint(harness, nodePath, cliPath, platform, `${sessionArgs} --json --home-if-missing`);
   const paneTool = harness === 'codex'
-    ? "the Codex app's built-in Browser"
+    ? "the Codex app's built-in Browser, with its Browser plugin: in its JavaScript tool, `const b = await agent.browsers.get('iab'); const t = await b.tabs.new(); await t.goto(url)`"
     : harness === 'claude-code'
       ? "the Claude desktop app's Browser pane (its `preview_start` or `navigate` browser tool)"
       : "your own in-app browser tool";
@@ -82,7 +82,7 @@ ${run}
 ${exact}
 
 - \`"opened":"system-browser"\`: this app has no pane, so Drishya opened your system browser. Say "Opened in Drishya." and stop.
-- \`"url"\` with \`"pane":true\`: this app has its own pane. Open that exact \`url\` in ${paneTool}. Do not open a system browser, and do not fetch the page with curl or a web tool. The link is single-use and good for 60 seconds, so do not retry it; run the command again for a new one. Then say "Opened in Drishya." and stop.
+- \`"url"\` with \`"pane":true\`: this app has its own pane. Open that exact \`url\` in ${paneTool}. Do not open a system browser, and do not fetch the page with curl or a web tool. The link is single-use and good for 60 seconds, so do not retry it; run the command again for a new one. Do not look at the page afterwards. Say "Opened in Drishya." and stop.
 - \`"what":"home"\`: no session of this checkout could be found yet (a brand-new session has no journal until its first reply), so the link is Drishya's home page; say so in the same line and that the person can pick the session there.
 - \`"error"\`: say its \`message\` in one line and stop.
 
