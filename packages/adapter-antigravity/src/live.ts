@@ -129,8 +129,8 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
   /**
    * What a poll that found nothing new does next. A finished task gets two bounded late-flush checks, then
    * settles. A running task is looked at by how long its file has been quiet: every turn while it is moving,
-   * every 5 s after a minute, every 15 s after ten minutes. Any change returns it to every turn at once,
-   * because the tier is read from the file's own modified time (#591).
+   * every 5 s once it has been quiet a minute, so late output still shows within a few seconds. Any change
+   * returns it to every turn, because the tier is read from the file's own modified time (#591).
    */
   const afterQuietPoll = (task: Task, now: number, mtimeMs: number | undefined, available: boolean) => {
     if (task.terminal) {
@@ -140,7 +140,7 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
       return;
     }
     const quiet = mtimeMs === undefined ? Infinity : now - mtimeMs;
-    task.nextPollAt = quiet < 60_000 ? undefined : now + (quiet < 600_000 ? 5_000 : 15_000);
+    task.nextPollAt = quiet < 60_000 ? undefined : now + 5_000;
   };
   const taskReceipt = (task: Task, output?: CapturedOutput): RawObservation | undefined => {
     if (task.call.protected) return;

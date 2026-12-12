@@ -222,10 +222,10 @@ describe('quiet background task logs cost one stat, not a read (#591)', () => {
     await ingest.sync(result.recordingId); // first look reads the file once
     const first = updates(result.recordingId);
     expect(first).toBe(1);
-    await ingest.sync(result.recordingId); // unchanged: one stat, then an hour-old log is looked at every 15 s
+    await ingest.sync(result.recordingId); // unchanged: one stat, then an hour-old log is looked at every 5 s
     appendFileSync(log, '\nlate line');
     expect((await ingest.sync(result.recordingId)).added).toBe(0);
-    vi.setSystemTime(Date.now() + 16_000);
+    vi.setSystemTime(Date.now() + 6_000);
     expect((await ingest.sync(result.recordingId)).added).toBeGreaterThan(0);
     expect(updates(result.recordingId)).toBe(first + 1);
     // The change put the task back in the fast tier: the next write shows on the very next turn.
@@ -239,10 +239,10 @@ describe('quiet background task logs cost one stat, not a read (#591)', () => {
     const result = await ingest.importSource('antigravity', journal);
     await ingest.sync(result.recordingId);
     await ingest.sync(result.recordingId);
-    vi.setSystemTime(Date.now() + 16_000);
+    vi.setSystemTime(Date.now() + 6_000);
     writeFileSync(log, 'bbbb'); utimesSync(log, old, old); // same size, same modified time: indistinguishable by stat, so not read
     expect((await ingest.sync(result.recordingId)).added).toBe(0);
-    vi.setSystemTime(Date.now() + 16_000);
+    vi.setSystemTime(Date.now() + 6_000);
     utimesSync(log, new Date(), new Date()); // the modified time moved: read
     expect((await ingest.sync(result.recordingId)).added).toBeGreaterThan(0);
   });
