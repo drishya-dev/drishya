@@ -160,7 +160,9 @@ function excludeLocally(root: string, entries: string[], opts: { remove: boolean
   const gitDir = join(root, '.git');
   const path = join(gitDir, 'info', 'exclude');
   try { if (!statSync(gitDir).isDirectory()) return undefined; } catch { return undefined; }
-  const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  // Read it and accept "not there", rather than check first and then write what may have changed in between.
+  let current = '';
+  try { current = readFileSync(path, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const lines = current.split('\n');
   const block = [EXCLUDE_MARK, ...entries];
   const has = entries.every(e => lines.includes(e));

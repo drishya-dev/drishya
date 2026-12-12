@@ -51,7 +51,7 @@ describe('how the grant is issued', () => {
     expect(file.includes(createHash('sha256').update(token).digest('hex'))).toBe(true);
     if (process.platform !== 'win32') expect(statSync(paneGrantsPath(s.dataDir)).mode & 0o077).toBe(0);
     const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]);
-    const leaked = walk(s.dataDir).filter((f) => { try { return statSync(f).size < 20e6 && readFileSync(f).includes(token); } catch { return false; } });
+    const leaked = walk(s.dataDir).filter((f) => { try { const bytes = readFileSync(f); return bytes.length < 20e6 && bytes.includes(token); } catch { return false; } });
     expect(leaked).toEqual([]);
   });
   it('is never in a response body, a header other than its own Set-Cookie, a URL or the daemon log', async () => {

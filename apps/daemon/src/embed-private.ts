@@ -1,7 +1,7 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {randomBytes} from 'node:crypto';
-import {mkdir, lstat, readFile, readdir, rm, chmod, writeFile, stat} from 'node:fs/promises';
+import {mkdir, lstat, readFile, readdir, rm, chmod, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {EmbedError} from './embed-launch.ts';
 
@@ -119,7 +119,7 @@ export async function privateDirectory(home: string): Promise<string> {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new EmbedError('DISCOVERY_UNSAFE');
   if (process.platform === 'win32') {
     const marker = join(directory, '.private-v1');
-    if (!(await stat(marker).then(i => i.isFile(), () => false))) {
+    if (!(await readFile(marker).then(() => true, () => false))) {
       await restrictWindowsDirectory(directory);
       await writeFile(marker, '', {mode: 0o600});
     }

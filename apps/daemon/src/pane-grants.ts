@@ -1,5 +1,5 @@
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
-import {readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {closeSync, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {privateDirectory} from './embed-private.ts';
 import {isPaneHost, type PaneHost} from './embed-host.ts';
@@ -34,17 +34,21 @@ export class PaneGrants {
 
   private read(): Stored[] {
     const path = paneGrantsPath(this.home);
-    let key: string;
-    try {const info = statSync(path); key = `${info.mtimeMs}:${info.size}`;} catch {this.cache = undefined; return [];}
-    if (this.cache?.key === key) return this.cache.list;
+    // One open file for both the cache key and the content, so they always describe the same version.
+    let file: number;
+    try {file = openSync(path, 'r');} catch {this.cache = undefined; return [];}
+    let key = '';
     let list: Stored[] = [];
     try {
-      const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+      const info = fstatSync(file);
+      key = `${info.mtimeMs}:${info.size}`;
+      if (this.cache?.key === key) return this.cache.list;
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown;
       if (Array.isArray(raw)) list = raw.filter((r): r is Stored => !!r && typeof r === 'object'
         && /^[a-f0-9]{16}$/.test((r as Stored).id) && /^[a-f0-9]{64}$/.test((r as Stored).hash)
         && Number.isFinite((r as Stored).createdAt) && Number.isFinite((r as Stored).lastUsed))
         .map(r => (r.host !== undefined && !isPaneHost(r.host) ? (({host: _host, ...rest}) => rest)(r) : r)).slice(0, MAX_GRANTS);
-    } catch { list = []; }
+    } catch { list = []; } finally {closeSync(file);}
     this.cache = {key, list};
     return list;
   }
