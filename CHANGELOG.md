@@ -6,6 +6,10 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 ## [Unreleased]
 
+### Added
+
+- **`drishya stop`** ends the Drishya running on this data folder, from any terminal, and frees its port. Settings has a **Stop Drishya** button that does the same.
+
 ## [0.1.1] - 2026-11-18
 
 ### Fixed

@@ -185,6 +185,7 @@ npx drishya serve
 Or install it with `npm install -g drishya` and run `drishya serve`. On Windows, open a new terminal if it cannot find the command after installation.
 
 `serve` opens Drishya in your browser. **Home** lists the sessions it finds; open one to follow it live or replay it.
+To stop it, press Ctrl+C in its terminal, run `drishya stop` (`npx drishya stop`) from any terminal, or use Stop Drishya in Settings.
 No sessions yet? Open `http://127.0.0.1:7878/?demo` for a sample.
 
 <details>
@@ -224,7 +225,7 @@ Rebuild the UI (`corepack pnpm ui:build`) after updating the source.
 2. **Home** lists the sessions Drishya found. A session is imported when you first open it. If the list is empty, finish a turn in Claude Code or Codex in a Git checkout and return to Home.
 3. To let Drishya read a repository's current files, choose **Enable workspace reading** in the Files rail. It asks once per checkout and never writes to it.
 4. To send a prompt, open a Claude Code or Codex session with its native CLI installed and signed in. Expand the prompt composer if it is closed, enter a prompt, and choose **Send prompt**. When prompted, confirm the session is idle in other clients before choosing **Confirm and send**.
-5. Stop with Ctrl+C. Use `--port` if the default port (7878) is taken.
+5. Stop with Ctrl+C, `drishya stop` or Settings → Stop Drishya. Use `--port` if the default port (7878) is taken.
 
 
 </details>
@@ -252,7 +253,7 @@ With the npm install use `drishya <command>`; from a checkout use `corepack pnpm
 <summary>Uninstall</summary>
 <br>
 
-1. Stop Drishya (Ctrl+C).
+1. Stop Drishya (`drishya stop`, or Ctrl+C in its terminal).
 2. Delete its data directory: `~/.drishya` (`%USERPROFILE%\.drishya` on Windows), or wherever `DRISHYA_HOME` points.
 3. Delete your checkout, or run `npm uninstall -g drishya`.
 
