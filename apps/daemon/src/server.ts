@@ -18,6 +18,10 @@ import { fileURLToPath } from 'node:url';
 import { recordingIdFor } from '@drishya/capture-core';
 import { SourceWatch, defaultWatchRoots, type ChangeEvent, type HealthEvent, type WatchRoot } from '@drishya/ingest';
 import { redactText } from '@drishya/privacy';
+import { beginTask, errorFields, reportDiagnostic } from '@drishya/contracts';
+import { isBusyError, retryBusy } from '@drishya/store';
+import { logDir } from './diagnostics.ts';
+import { openFolder, type FolderOpener } from './open-folder.ts';
 import { App, HttpError, VERSION } from './app.ts';
 import { storageUsageReader, sessionStorageUsageReader } from './storage.ts';
 import { readPersistedOutput } from './persisted-output.ts';
@@ -55,6 +59,8 @@ export interface ServerOptions {
   app?: App;
   /** LINK-1: tests inject a fake `gh`; the default runs the person's installed GitHub CLI. */
   gh?: GhRun;
+  /** #603: opens the log folder for Settings; tests pass a recorder. The default never launches inside a test process. */
+  openFolder?: FolderOpener;
   /** Clock in ms, injectable for session-lifetime tests. */
   now?: () => number;
   /** A session unused for this long is signed out. Default 12 h. */
@@ -218,11 +224,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     readStorageUsage.invalidate(); readSessionStorageUsage.invalidate();
     broadcast(`event: change\ndata: ${JSON.stringify(ev)}\n\n`);
     // The client keeps its selected physical control id. An ancestor append still invalidates its historical view.
-    for (const recording of app.store.listRecordings()) {
-      if (recording.id === ev.recordingId || !app.store.lineageView(recording.id)?.recordingIds.includes(ev.recordingId)) continue;
-      app.store.db.prepare('UPDATE recordings SET revision=revision+1 WHERE id=?').run(recording.id);
-      broadcast(`event: change\ndata: ${JSON.stringify({ ...ev, recordingId: recording.id, revision: app.store.getRecording(recording.id)?.revision })}\n\n`);
-    }
+    // #603: this runs inside the capture that emitted the notice, so its failure is logged, never thrown into capture.
+    void retryBusy('lineage revision', () => app.store.noWait(() => {
+      for (const recording of app.store.listRecordings()) {
+        if (recording.id === ev.recordingId || !app.store.lineageView(recording.id)?.recordingIds.includes(ev.recordingId)) continue;
+        app.store.db.prepare('UPDATE recordings SET revision=revision+1 WHERE id=?').run(recording.id);
+        broadcast(`event: change\ndata: ${JSON.stringify({ ...ev, recordingId: recording.id, revision: app.store.getRecording(recording.id)?.revision })}\n\n`);
+      }
+    })).catch((error: unknown) => reportDiagnostic('task-failed', { task: 'change-notice', recordingId: ev.recordingId, ...errorFields(error) }));
   };
   // Capture state changes travel on their own event name, so viewers that only reload data on
   // `change` are not disturbed (B1, audit A05).
@@ -284,7 +293,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       await route(req, res, url, auth);
     } catch (e) {
       const { status, body } = errorBody(e);
-      if (status === 500) console.error(redactText(e instanceof Error ? (e.stack ?? e.message) : String(e)).text);
+      if (status === 500) {
+        console.error(redactText(e instanceof Error ? (e.stack ?? e.message) : String(e)).text);
+        reportDiagnostic('task-failed', { task: routeLabel(req), ...errorFields(e) });
+      }
+      if (status === 503 && 'busy' in body) { reportDiagnostic('sqlite-busy', { operation: routeLabel(req), outcome: 'request-refused' }); res.setHeader('retry-after', '1'); }
       if (!res.headersSent) json(res, body, status);
       else res.end();
     }
@@ -300,9 +313,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         try { opts.recordingsTiming!({ ...sample, finishedAtMs: performance.now(), status: res.statusCode }); } catch {}
       });
     }
-    const request = handleRequest(req, res);
+    // #603: the task label names this request in a stall report; a rejection that escapes the handler is logged, not fatal.
+    const done = beginTask(routeLabel(req));
+    const request = handleRequest(req, res).catch((error: unknown) => reportDiagnostic('task-failed', { task: routeLabel(req), ...errorFields(error) }));
     inFlight.add(request);
-    void request.finally(() => inFlight.delete(request));
+    void request.finally(() => { done(); inFlight.delete(request); });
   });
 
   const route = async (req: IncomingMessage, res: ServerResponse, url: URL, auth: string | true) => {
@@ -331,9 +346,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       return json(res, {
         version: VERSION,
         dataDir: app.store.dataDir,
+        logDir: logDir(app.store.dataDir),
         adapters: Object.values(app.ingest.descriptors),
       });
     }
+    // #603: Settings → About shows the local diagnostics log. A fixed folder of this data folder; nothing from the request names it.
+    if (a === 'diagnostics' && id === 'open-log-folder' && m === 'POST') return json(res, { opened: await (opts.openFolder ?? openFolder)(logDir(app.store.dataDir)) });
     if (a === 'changes' && m === 'GET') {
       // SEC-3: a viewer is one tab; a signed-in script could otherwise hold open streams without bound.
       if (clients.size >= MAX_STREAMS) throw new HttpError(429, 'too many open change streams');
@@ -417,6 +435,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         const recording=app.recording(id);
         if(!recording.sourcePath) return json(res,{added:0,more:false});
         return json(res,await app.ingest.sync(id,{turnBytes:16*1024*1024,acceptUnterminated:false}));
+      }
+      // #603: Retry for one session whose import, follow or read failed; the others are not involved.
+      if (sub === 'retry' && m === 'POST') {
+        if(id.includes('+')) throw new HttpError(400,'Retry one local session at a time.');
+        if(!app.recording(id).sourcePath) return json(res,{added:0,gaps:0,more:false});
+        return json(res,{...await app.ingest.retry(id),health:app.ingest.health(id)});
       }
       if (sub === 'rescan' && (m === 'GET' || m === 'POST')) {
         if (id.includes('+')) throw new HttpError(400, 'Rescan one local recording at a time.');
@@ -796,8 +820,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   if (addr && typeof addr === 'object') port = addr.port;
   const url = `http://127.0.0.1:${port}`;
   // Enrichment uses the existing passive, sealed ingest path; the server is already listening.
-  void app.ingest.rescanLegacyCodex().catch(() => undefined);
-  void app.ingest.rescanLegacyClaude().catch(() => undefined);
+  void app.ingest.rescanLegacyCodex().catch((error: unknown) => reportDiagnostic('task-failed', { task: 'codex-legacy-rescan', ...errorFields(error) }));
+  void app.ingest.rescanLegacyClaude().catch((error: unknown) => reportDiagnostic('task-failed', { task: 'claude-legacy-rescan', ...errorFields(error) }));
   return {
     url,
     token,
@@ -852,13 +876,23 @@ function serveStatic(uiDir: string, pathname: string, res: ServerResponse) {
  * The response for a failed request. Messages are redacted: an upstream error (a model endpoint,
  * a parser) can quote content, and an error body is a sink like any other (audit A02).
  */
-export function errorBody(e: unknown): { status: number; body: { error: string; loading?: true } } {
+export function errorBody(e: unknown): { status: number; body: { error: string; loading?: true; busy?: true } } {
   if (e instanceof HistoryLoading) return { status: 202, body: { error: 'loading', loading: true } };
   // SEC-4: a malformed percent-escape (`/%`, `/%zz`) makes decodeURIComponent throw. That is the caller's mistake, not a server fault.
   if (e instanceof URIError) return { status: 400, body: { error: 'malformed URL' } };
+  // #603: the request thread does not wait long for a lock; the page asks again shortly.
+  if (isBusyError(e)) return { status: 503, body: { error: 'The local database is busy. Try again in a moment.', busy: true } };
   const status = e instanceof HttpError ? e.status : 500;
   const message = e instanceof Error ? e.message : 'error';
   return { status, body: { error: redactText(message).text.slice(0, 2000) } };
+}
+
+/** A request as a diagnostics task label: the method and the route's shape, without ids, paths or queries (#603). */
+export function routeLabel(req: IncomingMessage): string {
+  const parts = (req.url ?? '/').split('?')[0]!.split('/').filter(Boolean).slice(0, 4);
+  // A lowercase word is a route name; anything else (and a recording's id) is replaced.
+  const shape = parts.map((part, index) => /^[a-z][a-z0-9-]{0,31}$/.test(part) && !(index === 2 && parts[1] === 'recordings') ? part : ':id');
+  return `${(req.method ?? 'GET').slice(0, 8)} /${shape.join('/')}`;
 }
 
 /** Every `drishya_session` value the request carries (at most 8, so a cookie flood costs nothing). */
