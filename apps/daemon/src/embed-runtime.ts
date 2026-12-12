@@ -1,6 +1,8 @@
 import {randomBytes} from 'node:crypto';
 import type {Readable} from 'node:stream';
-import {App, dataDir} from './app.ts';
+import {errorFields, reportDiagnostic} from '@drishya/contracts';
+import {App, dataDir, VERSION} from './app.ts';
+import {installDiagnostics} from './diagnostics.ts';
 import {EmbedCodes} from './embed-auth.ts';
 import {acquireServeLock, installShutdownSignals} from './serve-lock.ts';
 import {PaneGrants} from './pane-grants.ts';
@@ -68,6 +70,8 @@ export function embedKeepAliveMs(env: NodeJS.ProcessEnv = process.env): number {
 export async function embedWorker(options: {exitWith?: number} = {}): Promise<void> {
   const lock = acquireServeLock(dataDir());
   if (!lock.owned) return;
+  // #603: the worker is the Drishya most people run, so it keeps the same local log as `serve`, started before the store opens.
+  const diagnostics = installDiagnostics(dataDir(), {version: VERSION});
   const signals = installShutdownSignals({onRelease: lock.release});
   let app: App | undefined;
   let running: Awaited<ReturnType<typeof startServer>>;
@@ -76,9 +80,10 @@ export async function embedWorker(options: {exitWith?: number} = {}): Promise<vo
     running = await startServer({app, port: embedPreferredPort(), portFallback: true, embedCodes: new EmbedCodes()});
   } catch (error) {
     signals.dispose(); lock.release(); await app?.close().catch(() => undefined);
+    reportDiagnostic('exiting', {reason: 'start failed', ...errorFields(error)}); diagnostics.stop();
     throw error;
   }
-  signals.setShutdown(async () => {await running.close(); await app!.close();});
+  signals.setShutdown(async () => {await running.close(); await app!.close(); diagnostics.stop();});
   if (signals.isInterrupted()) {await signals.triggerShutdown(130); return;}
   lock.update({port: Number(new URL(running.url).port), phase: 'listening', kind: 'embed-worker', instanceId: randomBytes(16).toString('hex')});
   const idleMs = embedIdleMs();

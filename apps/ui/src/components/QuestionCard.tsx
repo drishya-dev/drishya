@@ -12,6 +12,7 @@ import {
   isQuestionStopped,
   recordQuestionStop,
 } from '../lib/ask-question.ts';
+import { QuestionShown } from '../lib/question-presence.tsx';
 import './question-card.css';
 
 interface QuestionCardProps {
@@ -141,6 +142,7 @@ export function QuestionCard({ op, liveRequest, onAnswer, onStop }: QuestionCard
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
       >
+        <QuestionShown requestId={matchingRequest.id} />
         <header className="question-card-header">
           <span className="question-status-beacon" aria-hidden="true" />
           <div className="question-card-title-group">

@@ -24,6 +24,7 @@ import {Markdown} from '../lib/markdown.tsx';
 import { acceptInvestigation } from '../lib/native-return.ts';
 import { NativeApproval } from './NativeApproval.tsx';
 import { NativeQuestions } from './NativeQuestions.tsx';
+import { useQuestionPresence } from '../lib/question-presence.tsx';
 import { useCurrentSource } from '../lib/use-current-source.ts';
 import { useWaitNotice } from '../lib/use-wait-notice.ts';
 import { FilesWaitCard, ReaderWaitCard } from './WaitCard.tsx';
@@ -742,6 +743,8 @@ export function PromptComposer() {
   const connection = useApp(s => s.connection);
   const projection = useApp(s => s.projection);
   const { workspace, controller, submitting, error: connectionError, approve, refresh, submit, inspect, acknowledged, acknowledge } = useSessionWorkspace();
+  // One question, one home: the panel below answers a request only while its history card is not on screen.
+  const questionsInHistory = useQuestionPresence(s => s.shown);
   // 'auto' collapses an idle composer to its pill so it never covers the newest work; the person's own open/close choice always wins.
   const [choice,setChoice]=useWorkspaceState<'auto'|'open'|'closed'>('composer/choice','auto');
   const now = useNowText();
@@ -1022,7 +1025,7 @@ export function PromptComposer() {
       <div className="native-turn-details">
       {(error || connectionError || controller?.error) && <p className="bad small" role="alert">{error ?? connectionError ?? controller?.error}{connectionError && <button className="btn ghost small" disabled={busy} onClick={() => void act(refresh)}>Retry native connection</button>}</p>}
       {controller?.promptRedacted && <p className="muted small">Detected secrets were removed before sending this prompt.</p>}
-      {controller?.inputRequests?.map(request=><NativeQuestions key={`${controller.runId}/${request.id}`} request={request} busy={busy||connection!=='connected'} answer={async answers=>{await workspaceApi.answer(id,controller.runId!,request.id,answers);void refresh().catch(()=>undefined);}} stop={async()=>{await workspaceApi.stop(id,controller.runId!);void refresh().catch(()=>undefined);}}/>)}
+      {controller?.inputRequests?.filter(request=>!questionsInHistory.has(request.id)).map(request=><NativeQuestions key={`${controller.runId}/${request.id}`} request={request} busy={busy||connection!=='connected'} answer={async answers=>{await workspaceApi.answer(id,controller.runId!,request.id,answers);void refresh().catch(()=>undefined);}} stop={async()=>{await workspaceApi.stop(id,controller.runId!);void refresh().catch(()=>undefined);}}/>)}
       {controller?.approvals.map(p => <NativeApproval key={p.id} request={p} busy={busy} decide={allow=>void act(()=>workspaceApi.decide(id,controller.runId!,p.id,allow))}/>)}
       </div>
   </section>;

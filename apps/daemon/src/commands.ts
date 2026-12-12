@@ -12,6 +12,8 @@ import { randomBytes } from 'node:crypto';
 import { App, dataDir, VERSION } from './app.ts';
 import { EmbedCodes } from './embed-auth.ts';
 import { acquireServeLock, installShutdownSignals, readServeLock } from './serve-lock.ts';
+import { installDiagnostics } from './diagnostics.ts';
+import { errorFields, reportDiagnostic } from '@drishya/contracts';
 import { startServer } from './server.ts';
 import { storageUsage } from './storage.ts';
 
@@ -100,10 +102,18 @@ export async function main() {
       const lockDir = dataDir();
       // One Drishya per data folder: a running one (an embed worker, or another serve) is reused, never duplicated.
       if (await reuseRunning(lockDir, values)) return;
+      const other = readServeLock(lockDir);
+      if (other?.alive && other.info.pid !== process.pid) {
+        const port = other.info.port !== undefined ? ` on port ${other.info.port}` : '';
+        console.warn(`drishya: another Drishya (PID ${other.info.pid}${port}) is already using ${lockDir}. Two processes on one data folder contend for its database; stop the other one first.`);
+      }
       const lock = acquireServeLock(lockDir);
       // A starter that raced this one and won owns the record: reuse it, or say so, never run a second writer.
       if (!lock.owned && (await reuseRunning(lockDir, values, 15_000))) return;
       if (!lock.owned) throw new Error(`another Drishya holds ${lockDir}; stop it first.`);
+      // #603: the local log starts before the store opens, so a failed start is on disk too.
+      const diagnostics = installDiagnostics(lockDir, { version: VERSION });
+      const failed = (error: unknown) => { reportDiagnostic('exiting', { reason: 'start failed', ...errorFields(error) }); diagnostics.stop(); };
       // Opening the store runs its migrations synchronously. A signal listener cannot run until that work returns, so
       // installing one first would make Ctrl+C wait for the whole migration. Before the listeners, Ctrl+C keeps Node's
       // default and ends the process at once; SQLite rolls back the open transaction, and the stale serve.pid is
@@ -112,6 +122,7 @@ export async function main() {
       try {
         app = new App();
       } catch (error) {
+        failed(error);
         lock.release();
         throw error;
       }
@@ -129,12 +140,14 @@ export async function main() {
       } catch (error) {
         signals.dispose();
         await app.close().catch(() => undefined);
+        failed(error);
         lock.release();
         throw error;
       }
       signals.setShutdown(async () => {
         await running.close();
         await running.app.close();
+        diagnostics.stop();
       });
       if (signals.isInterrupted()) {
         await signals.triggerShutdown(130);
@@ -143,7 +156,7 @@ export async function main() {
       const listeningPort = Number(new URL(running.url).port);
       lock.update({ port: Number.isFinite(listeningPort) ? listeningPort : undefined, phase: 'listening', kind: 'serve', instanceId: randomBytes(16).toString('hex') });
       // CONTENT-21: looks across the project's journals, so only the real daemon does it, not every test server.
-      void running.app.ingest.refreshClaudeLineages().catch(() => undefined);
+      void running.app.ingest.refreshClaudeLineages().catch((error: unknown) => reportDiagnostic('task-failed', { task: 'claude-lineage-pass', ...errorFields(error) }));
       console.log(`\n  Drishya ${VERSION} — local agent workspace.\n`);
       console.log(`  Open:  ${running.launchUrl}`);
       if (values.dev) console.log(`  Dev UI: http://127.0.0.1:5173/#token=${running.token}  (run \`pnpm ui:dev\`)`);

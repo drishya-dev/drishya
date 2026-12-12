@@ -28,6 +28,7 @@ describe('every place a program is started', () => {
       'apps/daemon/src/github-links.ts', //        the person's own `gh`, only after opt-in
       'apps/daemon/src/native-readiness.ts', //    `claude --version` style probes
       'apps/daemon/src/native-settings.ts', //     the explicit settings probe
+      'apps/daemon/src/open-folder.ts', //         the system file manager on Drishya's own log folder (#603)
     ]);
   });
 

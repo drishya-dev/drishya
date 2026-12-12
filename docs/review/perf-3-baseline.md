@@ -46,3 +46,5 @@ On the maintainer machine holding `.jsonl.zst` archives of two of the three refe
 | 563,751,533 | 30,634 | `--browser` 1 | 15.43 s | 3.89 s | 0.39 s | 12.95 s | 2849.6 ms | 16.8 ms | 594.6 MiB |
 | 563,751,533 | 30,634 | `--browser` 2 | 12.41 s | 3.63 s | 0.34 s | 12.63 s | 2258.7 ms | 16.8 ms | 594.1 MiB |
 | 563,751,533 | 30,634 | `--browser` 3 | 23.48 s | 8.15 s | 0.98 s | 29.32 s | 7108.2 ms | 16.8 ms | 589.8 MiB |
+
+9–10 December: main + #584 + #586 on the same two journals, with latest verdict and recommendation: [combined benchmark](perf-3-combined.md).

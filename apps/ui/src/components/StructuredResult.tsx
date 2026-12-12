@@ -2,7 +2,8 @@ import {useMemo,useState,type ReactNode} from 'react';
 import {ReadingCaption,WithOriginal} from './OriginalToggle.tsx';
 import {CapturedResultViews} from './CapturedResultViews.tsx';
 import {CapturedOutcomes} from './CapturedOutcomes.tsx';
-import { toolOutputText } from '../lib/tool-output.ts';
+import { looksLikeMarkdown, toolOutputText } from '../lib/tool-output.ts';
+import { splitRunnerHeader } from '../lib/runner-header.ts';
 import { ToolOutput } from './ToolOutput.tsx';
 import {dataLabel,isDataRecord,parseCapturedJson,structuredData} from '../lib/structured-data.ts';
 /** Render only the captured preview. React escapes every value; no remote HTML or execution. */
@@ -43,6 +44,6 @@ function structuredLayout(text: string): ReactNode | undefined {
 }
 function ResultBody({ text,decoded,envelopeText }: { text: string;decoded:boolean;envelopeText:string }) {
   if(decoded) return <ToolOutput text={envelopeText} inspect={false}/>;
-  try { parseCapturedJson(text); } catch { return <pre className="output result-prose">{text}</pre>; }
+  try { parseCapturedJson(text); } catch { return looksLikeMarkdown(text)||splitRunnerHeader(text) ? <ToolOutput text={text} inspect={false} markdown/> : <pre className="output result-prose">{text}</pre>; }
   return structuredLayout(text) ?? <pre className="output">{text}</pre>;
 }
