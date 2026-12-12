@@ -273,8 +273,10 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
       if (Date.now() - childRefresh >= 5000) { children = await readChildren(root, id); childRefresh = Date.now(); }
       const out = [...childReceipts(), ...await artifactReceipts()];
       const now = Date.now();
-      // A quiet log costs one lstat, never an open: only a changed size or modified time is read, and at most
-      // 8 reads run per turn, so an old conversation with hundreds of tasks stays cheap (#591).
+      // A quiet log costs one lstat, never an open: only a changed size or modified time is read. A turn reads at
+      // least 8 changed logs and goes on while it has spent under 150 ms, so the first look at an old conversation
+      // with hundreds of tasks lands in a few turns and its late-arriving results become a few rewrites, not
+      // dozens that each make the history fold again (#591).
       const due = [...tasks.values()].filter(task => !task.call.protected && !task.settled && (!task.nextPollAt || now >= task.nextPollAt));
       const changed: Array<{ task: Task; path?: string; key?: string; mtimeMs?: number }> = [];
       for (const task of due) {
@@ -283,8 +285,10 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
         if (seen.key !== undefined && seen.key === task.readKey) afterQuietPoll(task, now, seen.mtimeMs, false);
         else changed.push({ task, path, key: seen.key, mtimeMs: seen.mtimeMs });
       }
-      const batch = changed.slice(taskOffset, taskOffset + 8); taskOffset = taskOffset + 8 >= changed.length ? 0 : taskOffset + 8;
-      for (const { task, path, key, mtimeMs } of batch) {
+      const first = changed.length ? taskOffset % changed.length : 0, began = performance.now();
+      let looked = 0;
+      for (; looked < changed.length && (looked < 8 || performance.now() - began < 150); looked++) {
+        const { task, path, key, mtimeMs } = changed[(first + looked) % changed.length]!;
         const result = path ? await readOutput(root, id, path) : undefined;
         task.readKey = key;
         const receipt = taskReceipt(task, result);
@@ -296,6 +300,7 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
           if (task.terminal) out.push(matched({ ...task.call, args: task.call.input, intent: { kind: 'other' }, step: Number.parseInt(task.call.id.split(':')[1] ?? '', 10) }, { agentId }));
         } else afterQuietPoll(task, now, mtimeMs, result?.available === true);
       }
+      taskOffset = looked >= changed.length ? 0 : first + looked;
       const meta = summary(), signature = JSON.stringify(meta);
       if (meta && signature !== metaSignature) {
         metaSignature = signature;
