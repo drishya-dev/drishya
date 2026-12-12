@@ -237,7 +237,7 @@ export async function stopInstance(home: string, overrides: Partial<StopDeps> = 
 
 export function describeStop(result: StopResult): string {
   const { home, pid, port, kind } = result;
-  const who = [kind === 'embed-worker' ? 'embed view' : 'drishya serve', `PID ${pid}`, ...(port === undefined ? [] : [`port ${port}`])].join(', ');
+  const who = [kind === 'embed-worker' ? 'embed view' : 'serve', `PID ${pid}`, ...(port === undefined ? [] : [`port ${port}`])].join(', ');
   if (result.status === 'none') return `No Drishya is running for ${home}.`;
   if (result.status === 'stale') {
     const why = result.reason === 'recycled' ? `PID ${pid} now belongs to another program, which was not touched`
