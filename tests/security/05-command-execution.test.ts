@@ -20,12 +20,16 @@ describe('every place a program is started', () => {
     expect(importers).toEqual([
       'apps/daemon/src/commands.ts', //            opens the launch link in the default browser
       'apps/daemon/src/controller.ts', //          the native harness the person chose to continue, behind consent
+      'apps/daemon/src/embed-instance.ts', //      EMBED: this same CLI as a detached worker, only when no Drishya runs for the data folder
+      'apps/daemon/src/embed-private.ts', //       EMBED: System32 whoami/icacls plus fixed encoded PowerShell calling .NET for the private claim folder's ACL
+      'apps/daemon/src/embed-setup.ts', //         `npm install -g drishya@<this version>` (npm's own script run by this node, no shell), only on `drishya setup` from npx or `--install`
       'apps/daemon/src/git-history.ts', //         `git patch-id` on a diff Git itself produced (stdin)
       'apps/daemon/src/git-review.ts', //          the read-only Git reader
       'apps/daemon/src/github-links.ts', //        the person's own `gh`, only after opt-in
       'apps/daemon/src/native-readiness.ts', //    `claude --version` style probes
       'apps/daemon/src/native-settings.ts', //     the explicit settings probe
       'apps/daemon/src/open-folder.ts', //         the system file manager on Drishya's own log folder (#603)
+      'apps/daemon/src/stop.ts', //                when a PID started (`ps`, PowerShell), before `drishya stop` may end it (#598)
     ]);
   });
 
@@ -46,7 +50,11 @@ describe('every place a program is started', () => {
   it('the browser opener runs only the one-time launch link (SEC-4), whose characters are URL-safe', () => {
     const source = readFileSync(join(root, 'apps/daemon/src/commands.ts'), 'utf8');
     expect(source).toContain('openBrowser(running.openUrl())');
-    expect(source.match(/openBrowser\(/g)).toHaveLength(2); // the call and the definition
+    // EMBED: `drishya embed --open` opens its pane link, which carries a one-use 60-second code, never the token.
+    expect(source).toContain('openBrowser(launched.url)');
+    // `serve` reusing a running Drishya opens the one-time code that instance minted for it, never a token.
+    expect(source).toContain('openBrowser(url)');
+    expect(source.match(/openBrowser\(/g)).toHaveLength(5); // the four calls (serve, serve reusing, embed --open, open) and the definition
     expect(launchToken(undefined)).toBeUndefined();
     expect(launchToken('abcdefghijklmnopqrstuvwxyz0123456789_-ABCD')).toBeTruthy();
     for (const bad of ['short', 'a&calc.exe a&calc.exe', 'x'.repeat(16) + '&calc', 'x'.repeat(16) + '|dir', 'x'.repeat(16) + '%PATH%', 'x'.repeat(16) + '"', 'x'.repeat(16) + '^', 'x'.repeat(16) + ' ', 'x'.repeat(16) + '\n', 'x'.repeat(200), 'x'.repeat(16) + '$(id)', 'x'.repeat(16) + '`id`']) {

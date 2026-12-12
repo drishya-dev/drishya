@@ -1,4 +1,4 @@
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,sep} from 'node:path';
 import {test,expect,type Page} from '@playwright/test';
@@ -8,7 +8,10 @@ import {recordedFileRoots} from '../../apps/daemon/src/file-roots.ts';
 let dir:string,id:string,alias:string,other:string,app:App,server:RunningServer;
 const path='src/main.ts';
 test.beforeAll(async()=>{
- dir=mkdtempSync(join(tmpdir(),'drishya-main-alias-browser-'));const main=join(dir,'repo'),worker=join(dir,'worker');
+ dir=mkdtempSync(join(tmpdir(),'drishya-main-alias-browser-'));
+ // The checkout is recorded through a linked parent on every OS, as macOS records its temp folder (/var is /private/var).
+ mkdirSync(join(dir,'real'));const linked=join(dir,'linked');symlinkSync(join(dir,'real'),linked,process.platform==='win32'?'junction':'dir');
+ const main=join(linked,'repo'),worker=join(linked,'worker');
  mkdirSync(join(main,'src'),{recursive:true});mkdirSync(join(worker,'src'),{recursive:true});
  writeFileSync(join(main,path),'export const currentMain = true;\n');
  const journal=join(dir,'session.jsonl');
@@ -54,6 +57,17 @@ for(const width of [600,1440]){
   await expect(current.locator('.current-file-code')).toContainText('currentMain');
   if(width===1440){await choose(page,alias);await page.locator(`[data-spine-path="${alias}"]`).dblclick();await expect(current.locator(`[data-peek-path="${path}"]`)).not.toHaveClass(/preview/);await current.getByRole('button',{name:'Agent work on this file',exact:true}).click();await expect(captured).toContainText('captured main source');}
   expect(app.projection(id).files.map(file=>file.path)).toEqual(before);expect(before).toContain(alias);expect(before).toContain(other);
+ });
+ test(`a file chosen before the tree learns of the approval still opens in Workspace at ${width}px`,async({page})=>{
+  // The approval is held until the row has been pressed: a slow runner does the same on its own.
+  let release=()=>{};const held=new Promise<void>(resolve=>{release=resolve;});
+  await page.route('**/workspace/approve',async route=>{await held;await route.continue();});
+  await open(page,width);await page.getByRole('button',{name:'Open developer workspace',exact:true}).click();
+  const desk=page.getByRole('region',{name:'Developer workspace',exact:true});const approve=desk.getByRole('button',{name:'Approve workspace reading',exact:true});
+  await expect(approve).toBeVisible();await approve.click();
+  await choose(page,alias,true);release();
+  await expect(desk.getByRole('region',{name:`Workspace file ${path}`,exact:true}).locator('.desk-code')).toContainText('currentMain');
+  await expect(page.locator('.file-workspace')).toHaveCount(0);
  });
  test(`approved Files alias opens Workspace with Enter and outside root stays at ${width}px`,async({page})=>{
   await open(page,width);await page.getByRole('button',{name:'Open developer workspace',exact:true}).click();

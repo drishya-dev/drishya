@@ -1,4 +1,5 @@
 import {useSurfacePresence} from '../lib/surface-motion.ts';
+import {isEmbedded} from '../lib/embed.ts';
 import {setCheckoutContext} from '../api.ts'; import {plural} from '../lib/plural.ts';
 import './worktree-evidence.css';
 import {useInterfaceScale} from '../lib/interface-scale.ts';
@@ -12,6 +13,7 @@ import { documentFits, documentLimitMessage } from '../lib/document-limit.ts';
 import {FileRowName} from './FileRowName.tsx';
 import {NOT_ON_DISK_GROUP, ancestorsOf, appendMissing, diskRows, evidenceLocation, evidenceView, missingItems, pathRows, placeEvidence, relativeTo, rowDescription, touchedRows, type ExplorerRow} from '../lib/folder-explorer.ts';
 import {useFolderFind, useFolderListings, usePresentPaths} from '../lib/use-folder-listing.ts';
+import {currentWorkspacePath} from '../lib/worktree-files.ts';
 import {buildCheckoutPickerModel, filterCheckoutOptions, type CheckoutPickerOption} from '../lib/checkout-picker.ts';
 import {workspaceDrafts} from '../lib/workspace-drafts.ts';
 import {rememberCurrentFileOrigin,currentFileOrigin} from '../lib/current-file-origin.ts';
@@ -338,7 +340,8 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
 
   // The folder this tree lists: the session's checkout, or the checkout chosen in the picker.
   const browsingRoot = workspace?.root;
-  const diskMode = source?.kind === 'daemon' && !!readingId && !readingId.includes('+') && !!workspace?.approved && !!browsingRoot;
+  // An embed pane reads captured sessions only (a returning tab is refused the listing): it shows what the session touched.
+  const diskMode = source?.kind === 'daemon' && !isEmbedded() && !!readingId && !readingId.includes('+') && !!workspace?.approved && !!browsingRoot;
   const [focusRefresh,setFocusRefresh]=useState(0);
   useEffect(()=>{const focus=()=>setFocusRefresh(value=>value+1);window.addEventListener('focus',focus);return()=>window.removeEventListener('focus',focus);},[]);
   const listingRefresh=projection.observationCount+focusRefresh+rootRefresh+(accessRevision??0);
@@ -415,7 +418,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
 
   // The checkout this session worked in, when it is on disk and is not the one shown.
   const workedIn = useMemo(() => {
-    if (checkoutId || source?.kind !== 'daemon') return;
+    if (checkoutId || source?.kind !== 'daemon' || isEmbedded()) return;
     const counts = new Map<string, { files: number; group: (typeof placed)[number]['group'] }>();
     for (const file of placed) if (file.group.onDisk === 'present') counts.set(file.group.root, { files: (counts.get(file.group.root)?.files ?? 0) + 1, group: file.group });
     const own = [...counts.values()].find(item => item.group.session)?.files ?? 0;
@@ -617,6 +620,14 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
   const openRow=(row:ExplorerRow,pin=false)=>{
     if(row.folder||row.note||row.protected||row.kind==='link'||row.kind==='other')return;
     const state=useApp.getState();
+    // Workspace asks for access itself, so a file of this folder opens there even while the tree has not yet learnt of an
+    // approval: a click in that window must not land on the captured reader instead.
+    const unlisted=!diskMode&&!row.missing&&!row.elsewhere&&state.developerWorkspace&&row.evidence?currentWorkspacePath(row.evidence,fileRoots,workspace?.root??capturedRoot):undefined;
+    if(unlisted!==undefined){
+      if(source&&id)rememberCurrentFileOrigin(source,id,unlisted,row.evidence!);
+      if(!pin)window.dispatchEvent(new CustomEvent('drishya-open-workspace-file',{detail:unlisted}));
+      return;
+    }
     // Not on disk, or no folder to read: what the agent saw is the only material there is.
     if(row.missing||row.elsewhere||!diskMode){if(!pin)state.set({filePanel:row.evidence??row.path,currentFile:undefined,...(narrow?{foldersHidden:true}:{})});return;}
     const currentPath=row.path;
@@ -639,7 +650,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
         <div className="tree-evidence-filter-menu">{[{value:false,label:'All files'},{value:true,label:'Touched'}].map(option=><button key={option.label} type="button" aria-pressed={touchedOnly===option.value} onClick={event=>{setTouchedOnly(option.value);const menu=event.currentTarget.closest('details')!;menu.open=false;menu.querySelector('summary')?.focus();}}>{option.label}</button>)}<small>Activity in this session. Badges describe tool calls, not current Git status.</small></div>
       </details>
     </div>
-    {source?.kind === 'daemon' && !id?.includes('+') && workspace?.root && !workspace.approved && <div className="workspace-grant-card"><button className="workspace-grant" disabled={approving} onClick={() => {setApproving(true);void approve(document.documentElement.dataset.uiVersion==='modern'&&remember).catch(e => setError(e.message)).finally(()=>setApproving(false));}}>{approving?'Opening workspace…':'Enable workspace reading'}<small>Allow reading this folder to browse it</small></button>{document.documentElement.dataset.uiVersion==='modern'&&<RememberCheckbox checked={remember} disabled={approving} onChange={setRemember} />}</div>}
+    {source?.kind === 'daemon' && !isEmbedded() && !id?.includes('+') && workspace?.root && !workspace.approved && <div className="workspace-grant-card"><button className="workspace-grant" disabled={approving} onClick={() => {setApproving(true);void approve(document.documentElement.dataset.uiVersion==='modern'&&remember).catch(e => setError(e.message)).finally(()=>setApproving(false));}}>{approving?'Opening workspace…':'Enable workspace reading'}<small>Allow reading this folder to browse it</small></button>{document.documentElement.dataset.uiVersion==='modern'&&<RememberCheckbox checked={remember} disabled={approving} onChange={setRemember} />}</div>}
     {workedIn && <div className="files-worked-in" role="note"><span><small>This session worked in</small><strong title={workedIn.group.root}>{workedIn.group.branch ?? workedIn.group.label}</strong></span><button type="button" className="btn ghost small" disabled={switching||developerWorkspace} onClick={()=>void choose(workedIn.prefix)}>Browse it</button></div>}
     {antigravityWorkspaceUnavailable && <p className="muted small">Workspace unavailable. No workspace metadata could be read from this Antigravity recording.</p>}
     {error && <p className="bad small" role="alert">{error} <button className="btn small" onClick={() => setGraphRetry(n => n + 1)}>Retry file listing</button></p>}

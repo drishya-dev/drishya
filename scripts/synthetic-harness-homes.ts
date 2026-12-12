@@ -6,7 +6,7 @@ import {join,resolve,sep} from 'node:path';
  * Call before importing adapters: Antigravity remembers its roots at module load. */
 export function useSyntheticHarnessHomes():()=>void {
   const dir=mkdtempSync(join(tmpdir(),'drishya-synthetic-homes-'));
-  const homes={DRISHYA_CLAUDE_HOME:'claude',DRISHYA_CODEX_HOME:'codex',DRISHYA_ANTIGRAVITY_HOME:'antigravity'};
+  const homes={DRISHYA_CLAUDE_HOME:'claude',DRISHYA_CODEX_HOME:'codex',DRISHYA_ANTIGRAVITY_HOME:'antigravity',DRISHYA_RUNTIME_DIR:'run'};
   const previous=Object.fromEntries(Object.keys(homes).map(key=>[key,process.env[key]]));
   let closed=false;
   const cleanup=()=>{

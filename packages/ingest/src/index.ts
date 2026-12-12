@@ -289,7 +289,9 @@ export class Ingestor extends EventEmitter {
     return this.store.listRecordings().find(recording => recording.harness === adapter.descriptor.harness && recording.sourcePath && adapter.identity!(recording.sourcePath) === identity);
   }
 
-  async importSource(adapterId: string, mainPath: string, opts: { title?: string; lineageSeen?: Set<string>; lineageSources?: string[] } & SyncOptions = {}): Promise<ImportResult> {
+  async importSource(adapterId: string, mainPath: string, opts: { title?: string; lineageSeen?: Set<string>; lineageSources?: string[];
+    /** EMBED: `later` returns once the journal is imported and works out the earlier journal in the background; a view must not wait seconds for it. */
+    lineage?: 'wait' | 'later' } & SyncOptions = {}): Promise<ImportResult> {
     const adapter = this.adapter(adapterId);
     this.restoreAdapterCheckpoints(adapter);
     const path = this.existingNativeSource(adapter, resolve(mainPath))?.sourcePath ?? resolve(mainPath);
@@ -305,10 +307,32 @@ export class Ingestor extends EventEmitter {
       await this.write('import', () => this.store.upsertSource({ id: sourceIdFor(path), recordingId, path, role: 'main', cursor: initialCursor() }));
       const r = await this.sync(recordingId, { turnBytes: opts.turnBytes });
       if (attempt.cancelled) throw new Error('Recording import was cancelled by clearing');
-      if (adapterId === 'claude-code') await this.refreshLineage(recordingId, opts.lineageSeen ?? new Set(), opts.lineageSources);
+      if (adapterId === 'claude-code') {
+        if (opts.lineage === 'later') this.refreshLineageLater(recordingId);
+        else await this.refreshLineage(recordingId, opts.lineageSeen ?? new Set(), opts.lineageSources);
+      }
       if (attempt.cancelled) throw new Error('Recording import was cancelled by clearing');
       return { recordingId, ...r };
     } finally { this.pendingImports.delete(attempt); }
+  }
+
+  /**
+   * Looks across the project's journals for the earlier one (seconds on a large project), once per recording, off the caller's path.
+   * It uses the startup pass's marker, so a recording is not looked at again on every open, and tells viewers when a link lands.
+   */
+  private refreshLineageLater(recordingId: string): void {
+    const key = 'claude-shared-lineage-v1:' + recordingId;
+    if (this.store.db.prepare('SELECT 1 FROM meta WHERE key=?').get(key)) return;
+    void (async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (this.closed) return;
+      const before = this.store.getRecording(recordingId)?.revision;
+      await this.refreshLineage(recordingId, new Set());
+      if (this.closed) return;
+      this.store.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)').run(key, '1');
+      const after = this.store.getRecording(recordingId)?.revision;
+      if (after !== before) this.emit('change', { type: 'recording', recordingId, revision: after ?? 0, observationCount: this.store.countObservations(recordingId), added: 0, live: this.live.has(recordingId) } satisfies ChangeEvent);
+    })().catch(() => { /* a missing journal is retried by the next open or the startup pass */ });
   }
 
   /**
