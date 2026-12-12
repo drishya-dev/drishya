@@ -59,7 +59,7 @@ for(const width of [600,1440])test(`Workspace, Session review and Changes find f
   const peek=page.locator('.current-file-reader');await expect(peek.locator('.current-file-code')).toBeVisible();
   await peek.getByLabel('Reading options',{exact:true}).or(peek.getByLabel(`File reading actions for ${op.path}`,{exact:true})).press('Enter');
   await peek.getByRole('button',{name:'Show in Files',exact:true}).click();
-  await expect(page.getByRole('textbox',{name:'Find repository files',exact:true})).toHaveValue(op.path);
+  await expect(page.locator(`[data-spine-path="${op.path}"]`)).toBeVisible();
   await openSessionReview(page);const changes=page.locator('.evidence-review');await expect(changes).toBeVisible();await changes.getByLabel(`File reading actions for ${op.path}`,{exact:true}).press('Enter');await changes.getByRole('button',{name:'View what the agent saw',exact:true}).click();
   await expect(changes).toHaveCount(0);await expect(captured.locator('.file-evidence-material')).toContainText('CAPTURED_inside_write');await captured.getByRole('button',{name:/^Close Work on/}).click();
   const statusResponse=page.waitForResponse(response=>response.request().method()==='GET'&&response.url().endsWith(`/recordings/${sample.id}/git`));
@@ -108,7 +108,7 @@ for(const harness of ['claude-code','codex'])for(const width of [600,1440]){
         await expect(file.getByRole('button',{name:'Open in Workspace',exact:true})).toBeEnabled();
         if(op.location==='inside'){
           await file.getByLabel('File actions',{exact:true}).click();
-          await file.getByRole('button',{name:'Show in Files',exact:true}).click();await expect(page.getByRole('textbox',{name:'Find repository files',exact:true})).toHaveValue(op.path);
+          await file.getByRole('button',{name:'Show in Files',exact:true}).click();await expect(page.locator(`[data-spine-path="${op.path}"]`)).toBeVisible();
           await expect(page.locator(`[data-spine-path="${op.path}"]`)).toBeVisible();
         }
       }

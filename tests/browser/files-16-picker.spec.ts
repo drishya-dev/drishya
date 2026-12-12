@@ -27,12 +27,12 @@ for(const harness of ['claude-code','codex'])for(const width of [600,1440])test(
  await page.goto(`${server.url}/?motion=0#/r/${id}`);
  const show=page.getByRole('button',{name:'Show files',exact:true});if(await show.getAttribute('aria-pressed')!=='true')await show.click();const files=page.getByRole('complementary',{name:'Repository files'});await expect(files.getByLabel('Choose browsing checkout',{exact:true})).toBeVisible();
  await files.getByRole('button',{name:/Enable workspace reading/}).click();await expect(files).toHaveAttribute('data-reading-access','current');const query=files.getByRole('textbox',{name:'Find repository files'});await query.fill('shared');
- await files.getByTitle(`${main}/shared.ts`,{exact:true}).click();
+ await files.locator('[data-tree-path="shared.ts"]').click();
  await expect(page.locator('.current-file-reader')).toContainText('checkout = "main"');
  if(await show.getAttribute('aria-pressed')!=='true')await show.click();await files.getByLabel('Choose browsing checkout',{exact:true}).click();const choices=files.getByRole('group',{name:'Recorded checkouts'});await choices.getByRole('button',{name:/feature\/worker|^worker$/}).click();
  await expect(files).toHaveAttribute('data-reading-access','captured');await expect(query).toHaveValue('');const status=await page.request.get(`${server.url}/v1/recordings/${id}/workspace`);expect((await status.json()).root).toBe(main);
  await files.getByRole('button',{name:/Enable workspace reading/}).click();await expect(files).toHaveAttribute('data-reading-access','current');await expect(files.getByRole('treeitem',{name:'worker-only.ts',exact:true})).toBeVisible();
- await files.getByTitle(`${worker}/shared.ts`,{exact:true}).click();await expect(page.locator('.current-file-reader')).toContainText('checkout = "worker"');if(width===600)await page.getByLabel('Reading options',{exact:true}).click();
+ await files.locator('[data-tree-path="shared.ts"]').click();await expect(page.locator('.current-file-reader')).toContainText('checkout = "worker"');if(width===600)await page.getByLabel('Reading options',{exact:true}).click();
  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('drishya-preview-file',{detail:{path:'shared.ts',pin:true}})));
  const peekTabs=page.getByRole('tablist',{name:'Open file previews'});
  await expect(peekTabs.locator('.file-peek-tab:not(.preview)')).toHaveAttribute('data-peek-path',`${prefix}/shared.ts`);
