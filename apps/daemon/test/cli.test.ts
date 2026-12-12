@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,4 +49,33 @@ describe('drishya import --live', () => {
       await exited;
     }
   }, 30_000);
+});
+
+describe('the short form of `drishya open`', () => {
+  const shortDir = mkdtempSync(join(tmpdir(), 'drishya-short-'));
+  afterAll(async () => {
+    // An open starts a detached Drishya for this home, even when it finds no session: stop it so its files can go.
+    try { process.kill(JSON.parse(readFileSync(join(shortDir, 'home', 'serve.pid'), 'utf8')).pid); } catch { /* none running */ }
+    await new Promise((r) => setTimeout(r, 500));
+    rmSync(shortDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+  const run = (args: string[]) => new Promise<{ status: number | null; stdout: string }>((resolve) => {
+    const home = join(shortDir, 'home');
+    const cwd = join(shortDir, 'empty');
+    mkdirSync(cwd, { recursive: true });
+    const child = spawn(process.execPath, [cli, ...args], { cwd, env: { ...process.env, DRISHYA_HOME: home, HOME: dir, USERPROFILE: dir }, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let stdout = '';
+    child.stdout.on('data', (c) => { stdout += String(c); });
+    child.on('close', (status) => resolve({ status, stdout }));
+  });
+
+  it('opens for a first argument that is an open option, and prints help for --help and --version', async () => {
+    // No session exists in the empty folder, so an open says so, where the help would list the commands.
+    for (const args of [[], ['--print'], ['--session', 'abc-12345678'], ['--harness', 'codex', '--print']]) {
+      const out = await run(args);
+      expect(out.stdout, args.join(' ')).toMatch(/Drishya: /);
+      expect(out.stdout, args.join(' ')).not.toContain('drishya serve');
+    }
+    for (const args of [['--help'], ['--version']]) expect((await run(args)).stdout, args.join(' ')).toContain('drishya serve');
+  }, 60_000);
 });

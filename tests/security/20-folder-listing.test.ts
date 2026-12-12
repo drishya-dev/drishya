@@ -70,12 +70,10 @@ describe('folder listing', () => {
   });
 
   it('is closed to a remembered, read-only pane', async () => {
-    // The pane allow-list lives with the embed pane grant (#595). The listing is part of the working tree, which a pane may
-    // not reach; this checks the allow-list's own decision whenever it is present.
-    const server = await import('../../apps/daemon/src/server.ts') as { paneMayCall?: (method: string, path: string) => boolean };
-    if (!server.paneMayCall) return;
-    expect(server.paneMayCall('GET', `/v1/recordings/${rec}/workspace/folder`)).toBe(false);
-    expect(server.paneMayCall('GET', `/v1/recordings/${rec}/workspace/find`)).toBe(false);
-    expect(server.paneMayCall('POST', `/v1/recordings/${rec}/workspace/present`)).toBe(false);
+    // The listing is part of the working tree, which a remembered pane may not reach (19-pane-grant.test.ts also asks the server).
+    const { paneMayCall } = await import('../../apps/daemon/src/server.ts');
+    expect(paneMayCall('GET', `/v1/recordings/${rec}/workspace/folder`)).toBe(false);
+    expect(paneMayCall('GET', `/v1/recordings/${rec}/workspace/find`)).toBe(false);
+    expect(paneMayCall('POST', `/v1/recordings/${rec}/workspace/present`)).toBe(false);
   });
 });
