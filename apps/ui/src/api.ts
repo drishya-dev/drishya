@@ -198,6 +198,8 @@ export const workspaceApi = {
   compareEvidence: (id: string, paths: string[]) => req<import('../../daemon/src/git-compare-types.ts').CompareEvidence>(`/v1/recordings/${encodeURIComponent(id)}/compare-evidence?${new URLSearchParams(paths.map(path => ['path', path]))}`),
   /** #603: the local diagnostics log folder, in the system file manager. */
   openLogFolder: () => req<{ opened: boolean }>('/v1/diagnostics/open-log-folder', { method: 'POST', json: {} }),
+  /** #598: ends this Drishya (not a native turn: that is `stop`). */
+  shutdown: () => req<{ stopping: boolean }>('/v1/shutdown', { method: 'POST', json: {} }),
   /** #603: reads a session's journal again after its import, follow or fold failed. */
   retryCapture: (id: string) => req<{ added: number; more: boolean }>(`/v1/recordings/${encodeURIComponent(id)}/retry`, { method: 'POST', json: {} }),
   githubStatus: () => req<{ enabled: boolean; available?: boolean }>('/v1/github/status'),

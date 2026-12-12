@@ -1,0 +1,5 @@
+.stop-setting code,.stopped-notice code { font-family:var(--mono);font-size:.95em;white-space:nowrap; }
+.stop-confirm { max-width:min(440px,calc(100vw - 40px)); }
+.stop-confirm>p,.stop-confirm-actions { margin:16px 24px;overflow-wrap:anywhere; }
+.stop-confirm>p+p { margin-top:-6px; }
+.stop-confirm-actions { display:flex;justify-content:flex-end;gap:8px;padding-bottom:8px; }
