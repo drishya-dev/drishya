@@ -6,13 +6,18 @@
 /* ── whole-line clamp (lib/line-clamp.tsx) ─────────────────────────────────────────────── */
 .line-clamp { min-width: 0; max-width: 100%; }
 .line-clamp-body { display: flow-root; min-width: 0; }
+/* #587: a clamped preview scrolls at rest (wheel, trackpad, scrollbar), without hover reading. It rests on a whole line with
+   that line faded; once the reader scrolls it away from rest the fade lifts, so no line stays dimmed at the end. */
 .line-clamp[data-clamped] {
-  max-height: var(--clamp-height); overflow: hidden;
+  max-height: var(--clamp-height); overflow-x: hidden; overflow-y: auto; scrollbar-width: thin;
   -webkit-mask-image: linear-gradient(#000 calc(100% - var(--clamp-fade)), rgb(0 0 0 / .42));
   mask-image: linear-gradient(#000 calc(100% - var(--clamp-fade)), rgb(0 0 0 / .42));
 }
-/* The end of an output: the last lines show, and the fade is at the top. */
+.line-clamp[data-clamped][data-scrolled] { -webkit-mask-image: none; mask-image: none; }
+/* The end of an output: the last lines show, and the fade is at the top. Its content is already the last lines of the output
+   (TerminalPreview), placed by an offset rather than a scroll position, so it stays fixed. */
 .line-clamp[data-clamped][data-from=end] {
+  overflow: hidden;
   -webkit-mask-image: linear-gradient(to top, #000 calc(100% - var(--clamp-fade)), rgb(0 0 0 / .42));
   mask-image: linear-gradient(to top, #000 calc(100% - var(--clamp-fade)), rgb(0 0 0 / .42));
 }
@@ -61,8 +66,10 @@
 .tool-input > .captured-result-views { top: auto; bottom: 2px; }
 
 /* ── the card body ends on a whole line (components/CardBody.tsx) ──────────────────────── */
-.history .op:not(.expanded) .op-body[data-cut] {
-  overflow: hidden !important;
+/* #587: the body scrolls at rest as well. The whole-line cut shows only while it sits at its top; scrolled, the cut lifts (the mask
+   is fixed to the box, so it would otherwise hide the last lines) and any scroll-driven fade of the theme applies instead. */
+.history .op:not(.expanded) .op-body[data-cut] { overflow: auto !important; }
+.history .op:not(.expanded) .op-body[data-cut]:not([data-scrolled]) {
   -webkit-mask-image: linear-gradient(#000 calc(var(--card-cut) - var(--card-cut-fade)), rgb(0 0 0 / .42) var(--card-cut), transparent var(--card-cut)) !important;
   mask-image: linear-gradient(#000 calc(var(--card-cut) - var(--card-cut-fade)), rgb(0 0 0 / .42) var(--card-cut), transparent var(--card-cut)) !important;
 }

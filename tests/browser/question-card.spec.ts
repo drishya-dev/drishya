@@ -185,6 +185,42 @@ for (const width of [1440, 600]) {
     await page.screenshot({ path: resolve(`.local/question-card-driven-${width}.png`) });
   });
 
+  test(`a waiting question has one answer form: the history card, else the composer panel, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const timestamp = '2026-10-18T00:00:00Z', session = `one-form-${width}`, source = join(dir, session + '.jsonl');
+    const question = 'Which colour should the heading mention?';
+    const rows = [
+      { timestamp, type: 'user', uuid: 'p', cwd: root, sessionId: session, message: { role: 'user', content: 'Ask me' } },
+      { timestamp, type: 'assistant', cwd: root, sessionId: session, uuid: 'a1', message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 'ask-one', name: 'AskUserQuestion', input: { questions: [{ question, header: 'Colour', multiSelect: false, options: [{ label: 'Red', description: 'warm' }, { label: 'Green', description: 'calm' }] }] } }] } },
+    ];
+    writeFileSync(source, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    const id = (await app.ingest.importSource('claude-code', source)).recordingId;
+    const controllerState = {
+      available: true, harness: 'claude-code', state: 'approval', runId: 'run-one-form', output: '', tools: [], inventory: 'runtime', approvals: [],
+      inputRequests: [{ id: 'req-one-form', questions: [{ id: 'q0', header: 'Colour', question, multiple: false, allowText: true, options: [{ id: 'o0', label: 'Red', description: 'warm' }, { id: 'o1', label: 'Green', description: 'calm' }] }] }],
+    };
+    await page.route('**/workspace', route => route.fulfill({ json: { approved: true, root, scope: 'current-workspace' } }));
+    await page.route('**/controller', route => route.fulfill({ json: controllerState }));
+
+    await page.goto(server.launchUrl);
+    await expect(page.locator('.home')).toBeVisible();
+    await page.goto(`${server.url}/?experience=modern&motion=0#/r/${id}`);
+
+    const card = page.locator('form.question-interactive');
+    const panel = page.locator('form.native-questions');
+    await expect(card).toHaveCount(1);
+    await expect(card).toBeVisible();
+    // The card is on screen, so the composer does not repeat the same request.
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Send answer' })).toHaveCount(1);
+
+    // When the card is not on screen, the composer panel is the way to answer.
+    await card.evaluate(element => { (element as HTMLElement).style.display = 'none'; });
+    await expect(panel).toHaveCount(1);
+    await card.evaluate(element => { (element as HTMLElement).style.display = ''; });
+    await expect(panel).toHaveCount(0);
+  });
+
   test(`Deliberate stop shows Stopped by you at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const timestamp = '2026-10-18T00:00:00Z', session = `stop-q-${width}`, source = join(dir, session + '.jsonl');

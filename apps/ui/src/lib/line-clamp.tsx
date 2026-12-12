@@ -28,6 +28,15 @@ export function visualLines(root:HTMLElement,visibleOnly=false):{top:number;bott
   return lines;
 }
 
+/** #587: a bounded preview scrolls at rest. `data-scrolled` marks it while the reader has scrolled it away from its top, so the
+ * whole-line fade (drawn for the resting position) can lift. Returns the cleanup. */
+export function markScrolledFromRest(box:HTMLElement):()=>void {
+  const update=()=>box.toggleAttribute('data-scrolled',box.scrollTop>1);
+  update();
+  box.addEventListener('scroll',update,{passive:true});
+  return()=>box.removeEventListener('scroll',update);
+}
+
 /**
  * UI-46: a collapsed preview that ends on a whole line. The first `lines` visual lines show in full; if there is more, the box
  * is cut exactly at the bottom of the last of them and that line fades, so no half line ever peeks out. The height comes from
@@ -56,7 +65,8 @@ export function LineClamp({lines,tail=false,className,style,children}:{lines:num
     measure();
     const observer=new ResizeObserver(measure);
     observer.observe(content);
-    return()=>observer.disconnect();
+    const resting=tail?undefined:markScrolledFromRest(box);
+    return()=>{observer.disconnect();resting?.();};
   });
   return <div ref={outer} className={`line-clamp${className?` ${className}`:''}`} data-from={tail?'end':undefined} style={style}><div ref={inner} className="line-clamp-body">{children}</div></div>;
 }

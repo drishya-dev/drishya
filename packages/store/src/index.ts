@@ -1160,6 +1160,17 @@ export class Store {
     return (this.q('SELECT body FROM observations WHERE recording_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(recordingId, after, limit) as { body: string }[]).map((r) => JSON.parse(r.body));
   }
 
+  /** Make the sealed rows' blob references available while the history worker folds this batch. */
+  withAppendedObservations<T>(recordingId: string, after: number, limit: number, consume: (rows: Observation[]) => T): T {
+    const rows = this.q('SELECT body FROM observations WHERE recording_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(recordingId, after, limit) as { body: string }[];
+    const refs = new Set<string>();
+    for (const { body } of rows) for (const match of body.matchAll(BLOB_REF)) refs.add(match[1]!);
+    const previous = this.appendBlobScope;
+    this.appendBlobScope = { recordingId, refs };
+    try { return consume(rows.map(({ body }) => JSON.parse(body) as Observation)); }
+    finally { this.appendBlobScope = previous; }
+  }
+
   /** Observations of one native tool call, in order (uses the recording/operation index). */
   /** One observation of a recording by its id. */
   observationById(recordingId: string, id: string): Observation | undefined {
@@ -1403,6 +1414,7 @@ export class Store {
    */
   private blobScopes = new Map<string, Set<string>>();
   private blobMisses = new Set<string>();
+  private appendBlobScope?: { recordingId: string; refs: Set<string> };
   private blobScope(recordingId: string): Set<string> {
     let scope = this.blobScopes.get(recordingId);
     if (scope) return scope;
@@ -1456,6 +1468,7 @@ export class Store {
   /** Whether a stored observation of this recording references the blob (another process may have appended it). */
   recordingReferencesBlob(recordingId: string, sha: string): boolean {
     if (!/^[0-9a-f]{64}$/.test(sha)) return false;
+    if (this.appendBlobScope?.recordingId === recordingId && this.appendBlobScope.refs.has(sha)) return true;
     const scope = this.blobScope(recordingId);
     if (scope.has(sha)) return true;
     const miss = `${recordingId}|${sha}`;
