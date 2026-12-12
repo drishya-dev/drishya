@@ -31,7 +31,7 @@ function revisionsOf(recordings: RecordingSummary[]): Record<string, number> {
 export type HistoryMode = 'work' | 'conversation';
 export const HISTORY_MODE_SCOPE = '@home', HISTORY_MODE_KEY = 'history/mode';
 
-export type Screen = 'loading' | 'home' | 'viewer' | 'no-daemon' | 'signed-out' | 'stopped' | 'error';
+export type Screen = 'loading' | 'home' | 'viewer' | 'no-daemon' | 'signed-out' | 'error';
 
 interface State {
   source?: DataSource;

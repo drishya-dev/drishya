@@ -130,13 +130,6 @@ export function App() {
     if (screen === 'home') return <Home openDemo={(growing = false) => openBundle(DEMO_URL, growing).catch((e) => useApp.setState({ screen: 'error', error: e.message }))} />;
     return <Viewer />;
   };
-  // #598: the person stopped it from Settings. A calm end, with nothing left that would try to reach the server.
-  if (screen === 'stopped') return <ProductShell>
-    <div className="center notice stopped-notice" role="status">
-      <h2>Drishya has stopped</h2>
-      <p className="muted">Your sessions stay on this computer. Start it again with <code>drishya serve</code> and open the link it prints.</p>
-    </div>
-  </ProductShell>;
   return <ProductShell>{render()}<LibrarySearch/><ConnectionNotice /><WorkspaceNavigation /></ProductShell>;
 }
 
