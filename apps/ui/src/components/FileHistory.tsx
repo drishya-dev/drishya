@@ -237,7 +237,7 @@ function FileWorkspace({ path, projection,embedded=false,reason }: { path: strin
         {choices.length > 0 ? <div className={`file-evidence-columns${compare ? ' paired' : ''}`}>
           <EvidenceColumn choices={choices} value={first} choose={(key) => setLeft(choices.find((item) => item.key === key))} label="First step" path={path} requestedLine={requestedLine} diskRefused={!!reason} />
           {compare && <EvidenceColumn choices={choices} value={second} choose={(key) => setRight(choices.find((item) => item.key === key))} label="Second step" path={path} />}
-        </div> : page && (page.operations.some(op=>op.images?.length)?<div className="file-evidence-material"><span className="material-context">Image material</span>{page.operations.filter(op=>op.images?.length).map(op=><OpImages key={op.id} images={op.images!}/>)}</div>:<p className="muted">No source or patch was recorded for these actions. Open an action to see what is available.</p>)}
+        </div> : page && (page.operations.some(op=>op.images?.length)?<div className="file-evidence-material"><span className="material-context">Image material</span>{page.operations.filter(op=>op.images?.length).map(op=><OpImages key={op.id} images={op.images!}/>)}</div>:<p className="muted">{page.operations.length?'No source or patch was recorded for these actions. Open an action to see what is available.':'The agent did not read or edit this file.'}</p>)}
       </section>
     </div>
   </>;

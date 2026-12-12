@@ -111,11 +111,15 @@ for(const width of [600,1440]){
     await desk.getByRole('button',{name:'Reset layout',exact:true}).click();
     // A matching filtered leaf must not consume reveal before the full tree returns.
     await showFiles(page);
-    await page.getByRole('textbox',{name:'Find repository files',exact:true}).fill('last.ts');
-    await navigate(page,'zz/deep/last.ts');await selectedVisible(page,'zz/deep/last.ts');
+    // Folders come first, as on disk in an editor: the last of 180 files is far down a virtual tree.
+    await page.getByRole('textbox',{name:'Find repository files',exact:true}).fill('inventory-179');
+    await navigate(page,'inventory-179.ts');await selectedVisible(page,'inventory-179.ts');
     await expect(page.getByRole('textbox',{name:'Find repository files',exact:true})).toHaveValue('');
     expect(await page.locator('.folder-tree').evaluate(el=>el.scrollTop)).toBeGreaterThan(1000);
     expect(await page.locator('.folder-tree [role=treeitem]').count()).toBeLessThan(80);
+    await page.getByRole('textbox',{name:'Find repository files',exact:true}).fill('last.ts');
+    await navigate(page,'zz/deep/last.ts');await selectedVisible(page,'zz/deep/last.ts');
+    await expect(page.getByRole('textbox',{name:'Find repository files',exact:true})).toHaveValue('');
     if(width===600)await page.getByRole('button',{name:'Choose workspace file',exact:true}).click();
     const source=desk.getByRole('region',{name:'Workspace file zz/deep/last.ts',exact:true}).locator('.desk-code');
     await expect(source).toBeVisible();await source.evaluate(el=>{el.scrollTop=300;el.dispatchEvent(new Event('scroll',{bubbles:true}));});
@@ -207,37 +211,26 @@ for(const width of [600,1440]){
     await expect(filter).toHaveAttribute('data-touched','false');
   });
 
-  for(const collapse of [false,true])test(`late roots ${collapse?'respect collapse':'finish pending reveal'} at ${width}px`,async({page})=>{
+  test(`a file of another checkout is not placed in this folder's tree at ${width}px`,async({page})=>{
     let release!:()=>void;const ready=new Promise<void>(resolve=>{release=resolve;});
     await page.route('**/file-roots',async route=>{await ready;await route.continue();});
-    await open(page,width,mixedId);await navigate(page,other);await selectedVisible(page,'\u0000unplaced-paths');
-    if(collapse)await page.getByRole('treeitem',{name:'Unplaced paths',exact:true}).click();
+    await open(page,width,mixedId);await navigate(page,other);await showFiles(page);
+    await expect(page.locator('.folder-tree [aria-selected=true]')).toHaveCount(0);
     release();
-    if(collapse){
-      await expect(page.getByRole('treeitem',{name:'Other working directories',exact:true})).toHaveAttribute('aria-expanded','false');
-      await navigate(page,'src/a.ts');await selectedVisible(page,mainAlias);await navigate(page,other);
-    }
-    await selectedVisible(page,other);
-    await expect(page.locator('[data-tree-path="'+other.split('/')[0]+'"]')).toHaveAttribute('aria-expanded','true');
-    const group=page.getByRole('treeitem',{name:'Other working directories',exact:true});await group.click();await expect(group).toHaveAttribute('aria-expanded','false');
-    await page.getByRole('button',{name:'Back to agent',exact:true}).click();
-    await page.getByRole('button',{name:'Open developer workspace',exact:true}).click();await showFiles(page);
-    await expect(page.getByRole('treeitem',{name:'Other working directories',exact:true})).toHaveAttribute('aria-expanded','false');
-    await navigate(page,'src/a.ts');await selectedVisible(page,mainAlias);
-    await navigate(page,other);await selectedVisible(page,other);
+    await expect(page.locator('.folder-tree [aria-selected=true]')).toHaveCount(0);
+    await expect(page.getByRole('treeitem',{name:'Other working directories',exact:true})).toHaveCount(0);
+    await navigate(page,'src/a.ts');await selectedVisible(page,'src/a.ts');
+    await expect(page.locator('.folder-tree [aria-selected=true]')).toHaveAttribute('data-spine-path',mainAlias);
+    await navigate(page,other);await expect(page.locator('.folder-tree [aria-selected=true]')).toHaveCount(0);
   });
 
-  for(const collapse of [false,true])test(`late inventory ${collapse?'respects collapse':'finishes reveal'} at ${width}px`,async({page})=>{
+  for(const collapse of [false,true])test(`the folder listing reveals without the map index ${collapse?'and respects collapse':''} at ${width}px`,async({page})=>{
     let release!:()=>void;const ready=new Promise<void>(resolve=>{release=resolve;});
     await page.route('**/graph',async route=>{await ready;await route.continue();});
-    await open(page,width);await navigate(page,'zz/deep/last.ts');await selectedVisible(page,'\u0000unplaced-paths');
-    if(collapse){const group=page.getByRole('treeitem',{name:'Unplaced paths',exact:true});await group.click();await expect(group).toHaveAttribute('aria-expanded','false');}
+    await open(page,width);await navigate(page,'zz/deep/last.ts');await selectedVisible(page,'zz/deep/last.ts');
+    if(collapse){const folder=page.locator('[data-tree-path="zz"]');await folder.click();await expect(folder).toHaveAttribute('aria-expanded','false');}
     release();
     if(collapse){
-      // A preserved manual collapse also preserves scroll; the closed folder is
-      // below the virtual window until the user scrolls to that part of the tree.
-      await expect(page.locator('[data-tree-path="README.md"]')).toBeVisible();
-      await page.locator('.folder-tree').evaluate(el=>{el.scrollTop=el.scrollHeight;el.dispatchEvent(new Event('scroll',{bubbles:true}));});
       await expect(page.locator('[data-tree-path="zz"]')).toHaveAttribute('aria-expanded','false');
       await navigate(page,'README.md');await selectedVisible(page,'README.md');
       await navigate(page,'zz/deep/last.ts');
