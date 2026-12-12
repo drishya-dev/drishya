@@ -23,7 +23,12 @@ export const windowsNativeCliOptions = {
     spawn(process.execPath, [script, ...args], options)) as typeof spawn,
 };
 
+/** #603: "Open log folder" in a spec records the folder here instead of opening a window on the desktop. */
+export const openedFolders: string[] = [];
+const recordFolder = async (folder: string) => { openedFolders.push(folder); return true; };
+
 export function startServer(options: ServerOptions = {}) {
+  options = { openFolder: recordFolder, ...options };
   if (process.platform !== 'win32' || options.controllerFactory) return startDaemon(options);
   return startDaemon({
     ...options,

@@ -6,12 +6,14 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { Artifact, ArtifactSlice, Projection, RecordingSummary, ReplayBundle, RepoGraph } from '@drishya/contracts';
-import { buildGraph, graphFromPaths, probeGeneration } from '@drishya/indexer';
+import { graphFromPaths, probeGeneration } from '@drishya/indexer';
 import { Ingestor, defaultAdapters } from '@drishya/ingest';
 import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
-import { Store } from '@drishya/store';
+import { retryBusy, SHORT_BUSY_TIMEOUT_MS, Store } from '@drishya/store';
 import { HistoryService } from './history.ts';
 import { DiscoveryService } from './discovery.ts';
+import { ComputeService } from './compute.ts';
+import { IngestPool, poolSize } from './ingest-pool.ts';
 import { workingLocations } from '../../../packages/contracts/src/working-locations.ts';
 
 declare const DRISHYA_PACKAGE_VERSION: string | undefined;
@@ -26,6 +28,10 @@ export class App {
   readonly ingest: Ingestor;
   readonly history: HistoryService;
   private readonly discovery: DiscoveryService;
+  /** #603: the repository map is built off the request thread. */
+  readonly compute = new ComputeService();
+  /** #603: Claude Code and Codex sources are read, sealed and stored by these workers (absent for an in-memory store). */
+  readonly ingestPool?: IngestPool;
   private closeOwners=new Set<()=>Promise<void>>();
   private closing:Promise<void>|undefined;
   /** Read-only services must finish before the store and scratch checkout go away. */
@@ -76,10 +82,15 @@ export class App {
 
 
   /** `graphProbeMs`: how long a freshness probe of a map root is reused (default 15 s). */
-  constructor(dir = dataDir(), opts: { memory?: boolean; graphProbeMs?: number } = {}) {
+  /** `ingestWorkers`: how many ingest workers (default from DRISHYA_INGEST_WORKERS, else up to two; 0 reads on this thread). */
+  constructor(dir = dataDir(), opts: { memory?: boolean; graphProbeMs?: number; ingestWorkers?: number } = {}) {
     this.store = new Store(dir, opts);
+    // #603: opening may wait for a lock as before; after that the request thread never waits long synchronously.
+    this.store.setBusyTimeout(SHORT_BUSY_TIMEOUT_MS);
     this.discovery = new DiscoveryService(defaultAdapters());
     this.ingest = new Ingestor(this.store,this.discovery.adapters);
+    const workers = opts.ingestWorkers ?? poolSize();
+    if (!opts.memory && workers > 0) { this.ingestPool = new IngestPool(this.store, workers); this.ingest.useRemoteReader(this.ingestPool); }
     this.history = new HistoryService(dir, id => this.ingest.useHistoryWorker(id), id => this.fullViewReady(id));
     this.graphProbeMs = opts.graphProbeMs ?? 15_000;
   }
@@ -225,10 +236,11 @@ export class App {
     let g = this.graphs.get(root);
     if (!g || refresh) {
       const stored = !refresh ? this.store.getGraph(root) : undefined;
-      // File and directory names are read from the workspace, so they get the capture policy too.
+      // File and directory names are read from the workspace, so they get the capture policy too (in the compute worker).
       // The same deterministic redaction runs on captured paths, so node ids still line up.
-      g = stored ? (JSON.parse(stored) as RepoGraph) : sanitize(await buildGraph(root)).value;
-      if (!stored) this.store.putGraph(root, g.generation, JSON.stringify(g));
+      const built = stored ? undefined : await this.compute.graph(root);
+      g = JSON.parse(stored ?? built!) as RepoGraph;
+      if (built) await retryBusy('repository map', () => this.store.noWait(() => this.store.putGraph(root, g!.generation, built)));
       this.graphs.set(root, g);
       this.probes.set(root, { at: Date.now(), generation: g.generation });
     }
@@ -304,7 +316,9 @@ export class App {
     this.closing??=(async()=>{
       await Promise.all([...this.closeOwners].map(close=>close()));
       await this.ingest.close();
+      await this.ingestPool?.close();
       await this.discovery.close();
+      await this.compute.close();
       await this.history.close();
       this.store.close();
     })();

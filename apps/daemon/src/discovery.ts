@@ -6,6 +6,7 @@ import type {Adapter} from '../../../packages/capture-core/src/index.ts';
 import {claudeAdapter,claudeHome} from '../../../packages/adapter-claude/src/index.ts';
 import {codexAdapter,codexHome} from '../../../packages/adapter-codex/src/index.ts';
 import {sanitize} from '@drishya/privacy';
+import {errorFields,reportDiagnostic} from '@drishya/contracts';
 
 export interface DiscoveryResult {
   id:string;
@@ -55,7 +56,8 @@ export class DiscoveryService {
       }
     },error=>{for(const pending of batch.values())pending.reject(error);});
     this.running=job;
-    void job.then(()=>{this.running=undefined;this.flush();});
+    // #603: settle, then start the next batch; a failure there is logged, never left as an unhandled rejection.
+    void job.then(()=>{this.running=undefined;this.flush();}).catch((error:unknown)=>{this.running=undefined;reportDiagnostic('task-failed',{task:'discovery',...errorFields(error)});});
   }
 
   private async run(ids:string[]):Promise<DiscoveryResult[]>{
@@ -77,9 +79,11 @@ export class DiscoveryService {
     const worker=new Worker(new URL(`./discovery-worker.${extension}`,import.meta.url),{workerData:{ids:admitted}});
     try{
       const results=await new Promise<DiscoveryResult[]>((resolve,reject)=>{
-        worker.once('message',resolve);
-        worker.once('error',error=>reject(Error(sanitize(error.message).value)));
-        worker.once('exit',code=>reject(Error(`Discovery worker exited before returning sources (${code})`)));
+        // Only an end before the answer is a failure worth logging; terminate() below ends every worker.
+        let answered=false;
+        worker.once('message',value=>{answered=true;resolve(value);});
+        worker.once('error',error=>{if(answered)return;answered=true;reportDiagnostic('worker-exit',{worker:'discovery',...errorFields(error)});reject(Error(sanitize(error.message).value));});
+        worker.once('exit',code=>{if(answered)return;answered=true;reportDiagnostic('worker-exit',{worker:'discovery',code});reject(Error(`Discovery worker exited before returning sources (${code})`));});
       });
       return [...empty,...results];
     }finally{

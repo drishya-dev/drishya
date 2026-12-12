@@ -52,6 +52,8 @@ export interface DiscoveryError {
 export interface Config {
   version: string;
   adapters: { id: string; label: string; capabilities: Record<string, string> }[];
+  /** #603: where the local diagnostics log is kept. */
+  logDir?: string;
 }
 
 export interface StoredResultChunk { artifact?: import('@drishya/contracts').Artifact; available: boolean; reason?: string; fields?: ('text'|'structured')[]; field?: 'text'|'structured'; partial?: string; text?: string; start?: number; next?: number; totalBytes?: number; hasMore?: boolean }
@@ -194,6 +196,10 @@ export const workspaceApi = {
   comparePulls: (id: string) => req<import('../../daemon/src/git-compare-types.ts').ComparePulls>(`/v1/recordings/${encodeURIComponent(id)}/git/compare-pulls`),
   compareRemote: (id: string, pr: number) => req<import('../../daemon/src/git-compare-types.ts').GitCompareResult>(`/v1/recordings/${encodeURIComponent(id)}/git/compare-remote?pr=${pr}`),
   compareEvidence: (id: string, paths: string[]) => req<import('../../daemon/src/git-compare-types.ts').CompareEvidence>(`/v1/recordings/${encodeURIComponent(id)}/compare-evidence?${new URLSearchParams(paths.map(path => ['path', path]))}`),
+  /** #603: the local diagnostics log folder, in the system file manager. */
+  openLogFolder: () => req<{ opened: boolean }>('/v1/diagnostics/open-log-folder', { method: 'POST', json: {} }),
+  /** #603: reads a session's journal again after its import, follow or fold failed. */
+  retryCapture: (id: string) => req<{ added: number; more: boolean }>(`/v1/recordings/${encodeURIComponent(id)}/retry`, { method: 'POST', json: {} }),
   githubStatus: () => req<{ enabled: boolean; available?: boolean }>('/v1/github/status'),
   githubOptIn: (enabled: boolean) => req<{ enabled: boolean; available?: boolean }>('/v1/github/optin', { method: 'POST', json: { enabled } }),
   githubItem: (url: string) => req<import('../../daemon/src/link-types.ts').GithubReply>(`/v1/github/item?url=${encodeURIComponent(url)}`),
@@ -239,7 +245,7 @@ const whenWholeHistory = () => new Promise<void>((resolve) => {
 });
 
 async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
-  for (;;) {
+  for (let busy = 0; ; ) {
     const res = await fetch(path, {
       ...init,
       credentials: 'same-origin',
@@ -249,6 +255,8 @@ async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Pr
     const text = await res.text();
     const body = text ? JSON.parse(text) : {};
     if (res.status === 202 && body.loading) { await whenWholeHistory(); continue; }
+    // #603: the daemon refuses rather than freezing while its database is locked; a read asks again a few times.
+    if (res.status === 503 && body.busy && (init?.method ?? 'GET') === 'GET' && busy++ < 3) { await new Promise(resolve => setTimeout(resolve, 250 * busy)); continue; }
     if (!res.ok) throw new HttpError(res.status, body.error ?? res.statusText, body);
     return body as T;
   }
