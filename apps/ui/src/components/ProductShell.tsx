@@ -21,12 +21,16 @@ import { useNotify, setNotifications } from '../lib/notifications.ts';
 const modelessReaders: HTMLDialogElement[] = [];
 const typing = (target: EventTarget | null) => target instanceof Element && !!target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], .cm-editor');
 
-export function ReadingDialog({ title, close, children, className = '', modeless = false, style, headerIcon, resizeControl, windowId, resetWindow, floating=false, headerExtra, headerActions, heading, closing, dismissible = true }: { closing?:boolean; dismissible?:boolean; title: string; close: () => void; children: ReactNode; className?: string; modeless?: boolean; style?: CSSProperties; headerIcon?: ReactNode; resizeControl?: ReactNode; windowId?:string; resetWindow?:()=>void;floating?:boolean;headerExtra?:ReactNode;headerActions?:ReactNode;heading?:ReactNode }) {
+export function ReadingDialog({ title, close, children, className = '', modeless = false, style, headerIcon, resizeControl, windowId, resetWindow, floating=false, headerExtra, headerActions, heading, closing, dismissible = true, fallbackFocus }: { closing?:boolean; dismissible?:boolean; title: string; close: () => void; children: ReactNode; className?: string; modeless?: boolean; style?: CSSProperties; headerIcon?: ReactNode; resizeControl?: ReactNode; windowId?:string; resetWindow?:()=>void;floating?:boolean;headerExtra?:ReactNode;headerActions?:ReactNode;heading?:ReactNode; fallbackFocus?: () => HTMLElement | undefined }) {
   const ref = useRef<HTMLDialogElement>(null);
   const transition=useRef<ReturnType<typeof surfaceMotion>|undefined>(undefined),latestClose=useRef(close);
+  const latestFallback = useRef(fallbackFocus);
+  const dismissed = useRef(false);
   latestClose.current=close;
+  latestFallback.current = fallbackFocus;
+  const finishClose = () => { dismissed.current = true; latestClose.current(); };
   // Reject dismissal before exit motion can make a busy confirmation inert.
-  const requestClose=()=>{if(!dismissible)return;if(transition.current)transition.current.close(()=>latestClose.current());else latestClose.current();};
+  const requestClose=()=>{if(!dismissible)return;if(transition.current)transition.current.close(finishClose);else finishClose();};
   useLayoutEffect(()=>{if(closing)requestClose();else if(transition.current?.closing)transition.current.open();},[closing,title]);
   useEffect(()=>{const reopen=()=>{if(transition.current?.closing)transition.current.open();};if(windowId==='File reader')globalThis.window.addEventListener('drishya-preview-file',reopen);return()=>{if(windowId==='File reader')globalThis.window.removeEventListener('drishya-preview-file',reopen);};},[windowId]);
   const window=useReadingWindow(ref,windowId);
@@ -45,12 +49,15 @@ export function ReadingDialog({ title, close, children, className = '', modeless
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || modelessReaders.at(-1) !== dialog) return;
       if (typing(event.target) || document.querySelector('dialog:modal')) return;
-      event.preventDefault(); latestClose.current();
+      event.preventDefault(); finishClose();
     };
     if (modeless) { modelessReaders.push(dialog); document.addEventListener('keydown', escape); }
     return () => {
       if (modeless) { document.removeEventListener('keydown', escape); const at = modelessReaders.indexOf(dialog); if (at >= 0) modelessReaders.splice(at, 1); }
       unwatch();transition.current?.dispose();dialog.close(); if (previous?.isConnected) previous.focus({ preventScroll: true });
+      // An explicit dismissal can return to a stable control if the opener was replaced.
+      if (dismissed.current && document.activeElement === document.body) latestFallback.current?.()?.focus({ preventScroll: true });
+      dismissed.current = false;
     };
   }, [modeless]);
   return createPortal(<dialog ref={ref} style={{...style,...window.style}} className={`product-dialog ${className}${modeless&&!floating ? " map-reader" : ""}${window.enabled?' adjustable-reading-window':''}`} aria-label={heading?title:undefined} aria-labelledby={heading?undefined:titleId} onCancel={(e) => { e.preventDefault(); e.stopPropagation(); if(e.target===e.currentTarget)requestClose(); }} onKeyDown={e => { if (e.key === "Escape" && !e.defaultPrevented && (e.target as Element).closest("dialog")===e.currentTarget) { document.documentElement.removeAttribute('data-ui-press'); e.stopPropagation(); if(modeless){e.preventDefault();requestClose();} } }}>

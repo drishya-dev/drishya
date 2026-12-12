@@ -4,6 +4,7 @@ import {currentReadingTarget} from '../lib/file-reading.ts';
 import {FileReadingActions} from './FileReadingActions.tsx';
 import {OpImages} from './OpImages.tsx';
 import {rememberCurrentFileOrigin} from '../lib/current-file-origin.ts';
+import { fileTreeOrigin } from '../lib/file-tree-origin.ts';
 import {useFileRoots} from '../lib/use-file-roots.ts';
 import { fileOperationPage, type FileOperationPage, type FileStepTarget } from '../../../../packages/scene/src/file-timeline.ts';
 import './file-reader-controls.css';
@@ -199,6 +200,15 @@ function FileWorkspace({ path, projection,embedded=false,reason }: { path: strin
     if (!trailHidden && first) trail.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [trailHidden]);
   const close = () => useApp.getState().set({ filePanel: undefined, filePanelFocus: undefined, filePanelEvidence: undefined });
+  const fallbackFocus = () => {
+    const viewer = document.querySelector('.viewer');
+    if (!viewer) return;
+    const currentRow = diskPath && diskPath !== path ? fileTreeOrigin(viewer, diskPath) : undefined;
+    if (currentRow && !currentRow.matches(':disabled')) return currentRow;
+    const recordedRow = fileTreeOrigin(viewer, path);
+    if (recordedRow && !recordedRow.matches(':disabled')) return recordedRow;
+    return viewer.querySelector<HTMLElement>('[data-workspace-files-trigger]:not(:disabled)') ?? undefined;
+  };
   const readDiskAction=source?.kind === 'daemon' && workspace?.root && diskPath!==undefined && !reason && !recordingId.includes('+') && <button className="btn ghost" aria-label={workspace.approved ? 'Read file on disk' : 'Enable workspace reading'} title={`Read current file · ${workspace.root}`} onClick={() => { void (async () => { try { if (!workspace.approved) await approve(); if (useApp.getState().recordingId !== recordingId || useApp.getState().source !== source) return; rememberCurrentFileOrigin(source,recordingId,diskPath,path); useApp.getState().set({ currentFile: checkoutId?path:diskPath, filePanel: undefined }); } catch (error) { setDiskError((error as Error).message); } })(); }}>{modern ? 'Read on disk' : workspace.approved ? 'Read file on disk' : 'Enable workspace reading'}</button>;
   const content=<>
 
@@ -241,7 +251,7 @@ function FileWorkspace({ path, projection,embedded=false,reason }: { path: strin
       </section>
     </div>
   </>;
-  return embedded?<section className="file-workspace captured-file-fallback" aria-label="File fallback" style={{width:'100%',height:'100%',maxHeight:'none',minHeight:0,border:0,borderRadius:0,display:'flex',flexDirection:'column',overflow:'hidden'}}>{reason&&(modern?<div className="captured-fallback-head"><p role="status">{reason}</p><EvidenceNavigation compact hideEmpty/></div>:<p className="file-workspace-intro" role="status">{reason}</p>)}{content}</section>:<ReadingDialog title={`Work on ${recordedLocation ?? path}`} headerIcon={modern?<EvidenceNavigation compact hideEmpty/>:undefined} heading={modern?<span className="file-heading" tabIndex={-1} data-dialog-focus><strong>{fileName(path)}</strong><small title={recordedLocation ?? path}>{fileFolder(recordedLocation ?? path,4)}</small></span>:undefined} windowId={explore?undefined:'File'} resetWindow={()=>{setWindowWidth(1700);setTrailWidth(230);setTrailHidden(false);}} style={explore||document.documentElement.dataset.uiVersion!=='modern'?undefined:{width:`min(${interfaceRem(windowWidth)},calc(100vw - ${interfaceRem(28)}))`}} resizeControl={explore||document.documentElement.dataset.uiVersion!=='modern'?undefined:<ReadingResize value={windowWidth*interfaceScale} minimum={640*interfaceScale} maximum={1800*interfaceScale} change={pixels=>setWindowWidth(pixels/interfaceScale)} reset={()=>setWindowWidth(1700)} label="Resize file reading space" fromRight/>} close={close} className="file-workspace" modeless={explore}>{content}</ReadingDialog>;
+  return embedded?<section className="file-workspace captured-file-fallback" aria-label="File fallback" style={{width:'100%',height:'100%',maxHeight:'none',minHeight:0,border:0,borderRadius:0,display:'flex',flexDirection:'column',overflow:'hidden'}}>{reason&&(modern?<div className="captured-fallback-head"><p role="status">{reason}</p><EvidenceNavigation compact hideEmpty/></div>:<p className="file-workspace-intro" role="status">{reason}</p>)}{content}</section>:<ReadingDialog title={`Work on ${recordedLocation ?? path}`} headerIcon={modern?<EvidenceNavigation compact hideEmpty/>:undefined} heading={modern?<span className="file-heading" tabIndex={-1} data-dialog-focus><strong>{fileName(path)}</strong><small title={recordedLocation ?? path}>{fileFolder(recordedLocation ?? path,4)}</small></span>:undefined} windowId={explore?undefined:'File'} resetWindow={()=>{setWindowWidth(1700);setTrailWidth(230);setTrailHidden(false);}} style={explore||document.documentElement.dataset.uiVersion!=='modern'?undefined:{width:`min(${interfaceRem(windowWidth)},calc(100vw - ${interfaceRem(28)}))`}} resizeControl={explore||document.documentElement.dataset.uiVersion!=='modern'?undefined:<ReadingResize value={windowWidth*interfaceScale} minimum={640*interfaceScale} maximum={1800*interfaceScale} change={pixels=>setWindowWidth(pixels/interfaceScale)} reset={()=>setWindowWidth(1700)} label="Resize file reading space" fromRight/>} close={close} fallbackFocus={fallbackFocus} className="file-workspace" modeless={explore}>{content}</ReadingDialog>;
 }
 
 /** The file is the window's title, so a row says what this step was. */
