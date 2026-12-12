@@ -268,3 +268,51 @@ it('tracks rewriteVersion on in-place Antigravity updates and stays incremental 
   await ingest.sync(result.recordingId);
   expect(store.rewriteVersion(result.recordingId)).toBe(beforeRewrites + 1);
 });
+
+describe('a live Antigravity fold is not rebuilt by rows that change nothing before them (#591)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const rebuild = (id: string) => projectionDigest(reduce(id, [...store.orderedObservations(id)], store.blobs, { adapters: ingest.descriptors, live: true, ordered: true }));
+  const noFinalResult = (id: string) => ingest.projection(id).gaps.filter(gap => gap.detail?.includes('without a final result')).length;
+
+  it('adds the missing-result notice late and withdraws it in place when the background result arrives', async () => {
+    writeFileSync(journal, line(row(0, 'USER_INPUT', 'First question', { source: 'USER_EXPLICIT' })) + line(row(1, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] })) + line(row(2, 'GENERIC', 'Task ID: task-3', { status: 'RUNNING' })));
+    const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-3.log');
+    mkdirSync(join(log, '..'), { recursive: true }); writeFileSync(log, 'working');
+    const result = await ingest.importSource('antigravity', journal), id = result.recordingId;
+    store.updateRecordingMeta(id, { live: true });
+    await ingest.sync(id);
+    ingest.projection(id);
+    const built = ingest.foldStats.rebuilt, appends = ingest.foldStats.appended, rewrites = store.rewriteVersion(id);
+
+    // The next turn starts while the command is still running: its notice belongs to an older step.
+    appendFileSync(journal, line(row(3, 'PLANNER_RESPONSE', 'Meanwhile')) + line(row(4, 'USER_INPUT', 'Next question', { source: 'USER_EXPLICIT' })));
+    await ingest.sync(id);
+    expect(noFinalResult(id)).toBe(1);
+    expect(projectionDigest(ingest.projection(id))).toBe(rebuild(id));
+
+    appendFileSync(journal, line(row(5, 'PLANNER_RESPONSE', '', { tool_calls: [call('manage_task', { TaskId: 'task-3', Action: 'status' })] })) + line(row(6, 'GENERIC', 'Task ID: task-3\nStatus: DONE')));
+    await ingest.sync(id);
+    appendFileSync(log, '\ndone'); await ingest.sync(id);
+    expect(noFinalResult(id)).toBe(0);
+    expect(projectionDigest(ingest.projection(id))).toBe(rebuild(id));
+    expect(store.rewriteVersion(id)).toBe(rewrites);
+    expect(ingest.foldStats.rebuilt).toBe(built);
+    expect(ingest.foldStats.appended).toBeGreaterThan(appends);
+  });
+
+  it('does not rewrite the session header when only the recorded step count moves', async () => {
+    const db = new DatabaseSync(join(dir, 'conversation_summaries.db'));
+    db.exec('CREATE TABLE conversation_summaries(conversation_id TEXT,title TEXT,workspace_uris TEXT,parent_conversation_id TEXT,agent_name TEXT,step_count INTEGER)');
+    db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?)').run('parent', 'Synthetic', '[]', null, null, 1);
+    writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', 'Working')));
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const result = await ingest.importSource('antigravity', journal), id = result.recordingId;
+    await ingest.sync(id);
+    const rewrites = store.rewriteVersion(id);
+    db.exec('UPDATE conversation_summaries SET step_count = 2'); db.close();
+    vi.setSystemTime(Date.now() + 6_000); // past the summary cache
+    appendFileSync(journal, line(row(1, 'PLANNER_RESPONSE', 'Still working')));
+    await ingest.sync(id);
+    expect(store.rewriteVersion(id)).toBe(rewrites);
+  });
+});

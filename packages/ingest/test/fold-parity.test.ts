@@ -188,7 +188,7 @@ describe('the checks that send a caller back to a rebuild', () => {
     expect(fold.canAppend([obs[1]!])).toBe(false);
     expect(fold.head.reducerVersion).toBe(REDUCER_VERSION);
     const stale = JSON.parse(JSON.stringify(fold.head));
-    expect(stale.format).toBe(1);
+    expect(stale.format).toBe(2);
     expect(Object.keys(stale).sort()).toEqual(['clock', 'counts', 'format', 'generations', 'parts', 'recordingId', 'reducerVersion', 'roots', 'sequences', 'sourceClocks']);
   });
 

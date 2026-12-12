@@ -632,6 +632,7 @@ export class Ingestor extends EventEmitter {
     }
     if (!fold) fold = ProjectionFold.build([recordingId], [...this.store.orderedObservations(recordingId)], this.store.blobsFor([recordingId]), opts);
     entry = this.keepFold(recordingId, fold, appended ? (entry?.updates ?? 0) + 1 : 0, rewrites);
+    fold.settle((open) => this.store.recordedResults(recordingId, open));
     let projection = fold.snapshot(true);
     if (appended && this.foldCheckEvery && entry.updates % this.foldCheckEvery === 0) {
       // The runtime check: a full rebuild must hash the same. A mismatch is logged locally, the rebuild is served and the fold replaced.

@@ -42,3 +42,10 @@ export function antigravityRequest(text: string): string | undefined {
   }
   return undefined;
 }
+
+/** The rule behind Antigravity's "no final result" notice and the marker that replaces it once a result is recorded. */
+export const ANTIGRAVITY_UNMATCHED_CALL_RULE = 'antigravity-unmatched-call-v1';
+export const isUnmatchedCallNotice = (o: { kind: string; payload: unknown }): boolean =>
+  o.kind === 'capture.gap' && (o.payload as { derived?: unknown }).derived === ANTIGRAVITY_UNMATCHED_CALL_RULE;
+export const isResultRecordedMarker = (o: { kind: string; payload: unknown }): boolean =>
+  o.kind === 'checkpoint' && (o.payload as { derived?: unknown }).derived === ANTIGRAVITY_UNMATCHED_CALL_RULE;

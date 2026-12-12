@@ -27,10 +27,11 @@
 import { createHash } from 'node:crypto';
 import { deserialize, serialize } from 'node:v8';
 import type { Observation, Projection } from '@drishya/contracts';
+import { isResultRecordedMarker, isUnmatchedCallNotice } from '@drishya/contracts';
 import { createReducer, REDUCER_VERSION, type BlobIO, type ReduceOptions } from './reduce.ts';
 
 /** Bump when the head's shape or the meaning of a check changes; a checkpoint with another format is never resumed. */
-export const FOLD_FORMAT = 1;
+export const FOLD_FORMAT = 2;
 
 /** What a fold has consumed. Plain data, JSON-safe. */
 /** A persistable fold: its head and the reducer's state as bytes (v8-serialized, keeping shared object identity). */
@@ -178,6 +179,16 @@ export class ProjectionFold {
     return this.reducer.snapshot(live);
   }
 
+  /**
+   * Withdraws the missing-result notices the store has replaced since they were folded (#591). The replaced row keeps
+   * its place, so no append delivers it: the owner of a fold asks the store before reading the fold.
+   * `replaced` returns which of the given observation ids now hold a result-recorded marker.
+   */
+  settle(replaced: (ids: string[]) => readonly string[]): void {
+    const open = this.reducer.openNotices();
+    if (open.length) for (const id of replaced(open)) this.reducer.withdraw(id);
+  }
+
   private plan(added: readonly Observation[]): { bySequence: Observation[]; ordered: Observation[] } | undefined {
     const h = this.h;
     if (h.format !== FOLD_FORMAT || h.reducerVersion !== REDUCER_VERSION) return undefined;
@@ -200,7 +211,8 @@ export class ProjectionFold {
         if (o.kind === 'capture.gap' && (o.payload as { reason?: unknown }).reason === 'source-truncated') return undefined;
         for (const root of rootsOf(o)) if (!this.roots.has(root)) return undefined;
         const step = antigravityStep(o);
-        if (step < maxStep) return undefined;
+        // A missing-result notice and the marker replacing it take no timeline step, so their age does not matter (#591).
+        if (step < maxStep && !isUnmatchedCallNotice(o) && !isResultRecordedMarker(o)) return undefined;
         keyed.push({ o, step });
       }
       keyed.sort((a, b) => a.step - b.step || a.o.receivedSequence - b.o.receivedSequence);

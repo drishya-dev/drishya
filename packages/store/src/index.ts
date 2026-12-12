@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { antigravityRequest, ANTIGRAVITY_REQUEST_OPEN, isPersonPrompt, isBlobText } from '@drishya/contracts';
+import { antigravityRequest, ANTIGRAVITY_REQUEST_OPEN, isPersonPrompt, isBlobText, isResultRecordedMarker, isUnmatchedCallNotice } from '@drishya/contracts';
 import type { BlobText, Observation, RecordingSummary, RedactionNote, SessionLineageLink, SessionLineageView } from '@drishya/contracts';
 import { PRIVACY_POLICY_VERSION, SECRET_FIELD_MARKER, SECRET_FIELD_RULE, isSecretFieldKey, isSecretReference, redactText } from '../../privacy/src/index.ts';
 import type { LibrarySearchQuery, LibrarySearchPage, SessionSearchHit } from './search-types.ts';
@@ -1078,6 +1078,8 @@ export class Store {
       let inserted = 0;
       let removed = 0;
       let updated = 0;
+      // Updates that a running fold cannot apply by itself; a withdrawn missing-result notice is one it can (#591).
+      let rewritten = 0;
       let seq = (this.q('SELECT COALESCE(MAX(seq), -1) AS m FROM observations WHERE recording_id = ?').get(recordingId) as { m: number }).m;
       const exists = this.q('SELECT 1 FROM observations WHERE id = ?');
       const ins = this.q('INSERT INTO observations(id, recording_id, seq, kind, agent_id, operation_id, source_time, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
@@ -1110,6 +1112,7 @@ export class Store {
           if (updatedText) fts.run(updatedText, recordingId, next.id);
           this.q('DELETE FROM projections WHERE recording_id=?').run(recordingId);
           updated++;
+          if (!(isUnmatchedCallNotice(previous) && isResultRecordedMarker(next))) rewritten++;
           added.push(next);
           continue;
         }
@@ -1136,7 +1139,7 @@ export class Store {
                 last_source_time = CASE WHEN last_source_time IS NULL OR last_source_time < ? THEN ? ELSE last_source_time END
                 WHERE id = ?`).run(inserted - removed, new Date().toISOString(), times[0] ?? null, times[0] ?? null, times.at(-1) ?? null, times.at(-1) ?? null, recordingId);
       }
-      if (removed > 0 || updated > 0) {
+      if (removed > 0 || rewritten > 0) {
         this.q(`INSERT INTO meta(key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`).run(`rewrite_version:${recordingId}`);
       }
       return added;
@@ -1336,6 +1339,12 @@ export class Store {
   }
 
   /** Monotonic counter bumped whenever existing rows in SQLite are modified in place or removed (e.g. Antigravity receipt replacement). */
+  /** Which of these observations now hold the marker that replaces a missing-result notice (#591). */
+  recordedResults(recordingId: string, ids: string[]): string[] {
+    const rows = this.q("SELECT o.id AS id FROM json_each(?) j JOIN observations o ON o.id = j.value WHERE o.recording_id = ? AND o.kind = 'checkpoint'").all(JSON.stringify(ids), recordingId) as { id: string }[];
+    return rows.map((row) => row.id);
+  }
+
   rewriteVersion(recordingId: string): number {
     const row = this.q('SELECT value FROM meta WHERE key = ?').get(`rewrite_version:${recordingId}`) as { value: string } | undefined;
     return row ? Number(row.value) || 0 : 0;

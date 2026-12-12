@@ -301,10 +301,11 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
         } else afterQuietPoll(task, now, mtimeMs, result?.available === true);
       }
       taskOffset = looked >= changed.length ? 0 : first + looked;
-      const meta = summary(), signature = JSON.stringify(meta);
+      // The step count moves with every native step and nothing reads it: it must not rewrite the header row (#591).
+      const current = summary(), meta = current && { ...current, stepCount: undefined }, signature = JSON.stringify(meta);
       if (meta && signature !== metaSignature) {
         metaSignature = signature;
-        out.push({ recordId: `${id}:metadata`, part: 0, kind: 'session.meta', agentId, workspaceRoot: meta.workspaces[0], payload: { harness: 'antigravity', cwd: meta.workspaces[0], additionalRoots: meta.workspaces.slice(1), title: meta.title, parentThreadId: meta.parentSessionId, agentNickname: meta.agentName, nativeStepCount: meta.stepCount, workspaceSelection: meta.workspaces.length > 1 ? 'derived-captured-path-count' : 'captured-index' } });
+        out.push({ recordId: `${id}:metadata`, part: 0, kind: 'session.meta', agentId, workspaceRoot: meta.workspaces[0], payload: { harness: 'antigravity', cwd: meta.workspaces[0], additionalRoots: meta.workspaces.slice(1), title: meta.title, parentThreadId: meta.parentSessionId, agentNickname: meta.agentName, workspaceSelection: meta.workspaces.length > 1 ? 'derived-captured-path-count' : 'captured-index' } });
       }
       return out;
     },

@@ -127,6 +127,12 @@ function shaped(projection: Projection, ids: string[]): Projection {
   return projection;
 }
 
+/** The fold as a projection, after withdrawing the missing-result notices the store has replaced since it read them (#591). */
+function read(fold: ProjectionFold, ids: string[], live: boolean): Projection {
+  fold.settle((open) => source.recordedResults(ids.at(-1)!, open));
+  return shaped(fold.snapshot(live), ids);
+}
+
 /** Folds a whole view in this thread with no pause, or resumes the resident fold with what was stored after it. */
 function build(id: string, ids: string[], live: boolean, counts: Record<string, number>, rewrites: Record<string, number>): { projection: Projection; appended: boolean } {
   const last = ids.at(-1)!;
@@ -145,7 +151,7 @@ function build(id: string, ids: string[], live: boolean, counts: Record<string, 
       state.sequence = Math.max(state.sequence, ...added.map((o) => o.receivedSequence));
       state.rows = total;
       scheduleCheckpoint();
-      return { projection: shaped(state.fold.snapshot(live), ids), appended: true };
+      return { projection: read(state.fold, ids, live), appended: true };
     });
     if (appended) return appended;
   }
@@ -154,7 +160,7 @@ function build(id: string, ids: string[], live: boolean, counts: Record<string, 
   capturedBlobs.clear();
   const chunked = new ChunkedFold(source, ids, ioFor(ids), reduceOptions(live), (o) => rememberCapturedBlobs(o.payload));
   while (!chunked.step(2000));
-  const projection = shaped(chunked.fold.snapshot(live), ids);
+  const projection = read(chunked.fold, ids, live);
   resident = { id, ids, fold: chunked.fold, lineage: chunked.lineage, sequence: source.lastSequence(last), rows: source.countObservations(last), ancestors: ancestorRevisions(ids, counts), rewrites: rewritesKey(ids, rewrites), saved: 0 };
   scheduleCheckpoint();
   return { projection, appended: false };
@@ -365,13 +371,13 @@ function tailView(id: string, ctx: Lookup): View {
   if (tail?.id === id && tail.ids.join('+') === ctx.ids.join('+') && tail.ancestors === ancestorRevisions(ctx.ids, ctx.counts) && tail.rewrites === tailRewrites) {
     const added = source.observations(last, tail.fold.sequenceOf(last), APPEND_BATCH + 1);
     if (added.length <= APPEND_BATCH && tail.fold.append(added)) {
-      const projection = shaped(tail.fold.snapshot(ctx.live), ctx.ids);
+      const projection = read(tail.fold, ctx.ids, ctx.live);
       tail.last = projection;
       return { id, revision: ctx.revision, projection, revisions: ctx.revisions, partial: { observations: tail.observations + added.length } };
     }
   }
   const built = buildTail(source, ctx.ids, ioFor(ctx.ids), reduceOptions(ctx.live), { prompts: TAIL_PROMPT_COUNT });
-  const projection = shaped(built.fold.snapshot(ctx.live), ctx.ids);
+  const projection = read(built.fold, ctx.ids, ctx.live);
   tail = { id, ids: ctx.ids, fold: built.fold, observations: built.observations, ancestors: ancestorRevisions(ctx.ids, ctx.counts), rewrites: tailRewrites, last: projection };
   return { id, revision: ctx.revision, projection, revisions: ctx.revisions, ...(built.complete ? {} : { partial: { observations: built.observations } }) };
 }
@@ -414,7 +420,7 @@ function startBackground(id: string, ctx: Lookup): void {
       if (ancestorRevisions(from.ids, now.counts) !== ancestorRevisions(from.ids, from.counts) || rewritesKey(from.ids, now.rewrites) !== rewritesKey(from.ids, from.rewrites) || added.length > APPEND_BATCH || !chunked.fold.append(accepted)) continue;
       const lap = (label: string, since: number) => { if (process.env.DRISHYA_HISTORY_TIMING) console.error('history background', label, Math.round(performance.now() - since), 'ms'); };
       let mark = performance.now();
-      const projection = shaped(chunked.fold.snapshot(now.live), from.ids);
+      const projection = read(chunked.fold, from.ids, now.live);
       lap('snapshot', mark);
       const write = persistView(id, now.revision, projection, false, true);
       let longest = 0;
