@@ -1,6 +1,7 @@
 import type { EmbedCodes } from './embed-auth.ts';
 import { consumeClaim } from './embed-private.ts';
 import { PaneGrants, clearPaneCookie, paneCookie, paneTokensOf } from './pane-grants.ts';
+import { isPaneHost, type PaneHost } from './embed-host.ts';
 import { embedFailure, openEmbed, resolveEmbedRecording } from './embed-launch.ts';
 import {queuedInputChunk} from './queued-inputs.ts';
 import {recordedFileRoots,withFileRootDiskState} from './file-roots.ts';
@@ -193,7 +194,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const idleMs = opts.sessionIdleMs ?? 12 * 60 * 60 * 1000;
   const maxAgeMs = opts.sessionMaxAgeMs ?? 7 * 24 * 60 * 60 * 1000;
   const maxSessions = opts.maxSessions ?? 32;
-  const sessions = new Map<string, { created: number; lastSeen: number }>();
+  const sessions = new Map<string, { created: number; lastSeen: number; host?: PaneHost }>();
   const launchCodes = new Map<string, number>();
   const issueLaunchCode = (): string => {
     const t = now();
@@ -227,11 +228,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // that authenticated the request, with the same expiry and revocation as ordinary reads.
   const panes = opts.embedCodes ? new PaneGrants(app.store.dataDir) : undefined;
   /** A session a launcher asked to show while no pane was connected: the next pane to look is taken to it, once. */
-  let pendingFocus: { recordingId: string; expires: number } | undefined;
-  const clients = new Map<ServerResponse, { auth: string | true; beat: NodeJS.Timeout; embed: boolean }>();
+  const pendingFocus = new Map<string, { recordingId: string; expires: number }>();
+  const clients = new Map<ServerResponse, { auth: string | true; beat: NodeJS.Timeout; embed: boolean; host?: PaneHost }>();
   /** A stream is live while whatever signed it in is: the server token, an unexpired session, or an unrevoked remembered pane (`pane:<id>`). */
   const authLive = (auth: string | true): boolean => auth === true || (auth.startsWith('pane:') ? !!panes?.has(auth.slice(5)) : sessionValid(auth));
   let port = opts.port ?? 7878;
+  /** The app a pane belongs to: the host of the launcher whose link signed it in. A page cannot set it; none means unbound. */
+  const hostOfAuth = (auth: string | true): PaneHost | undefined => (auth === true ? undefined : auth.startsWith('pane:') ? panes?.hostOf(auth.slice(5)) : sessions.get(auth)?.host);
 
   const removeClient = (res: ServerResponse) => {
     const client = clients.get(res);
@@ -291,7 +294,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   };
 
   // Both sign-in routes share one expiry, cap and cookie policy.
-  const issueSession = (res: ServerResponse) => {
+  const issueSession = (res: ServerResponse, host?: PaneHost) => {
     const t = now();
     for (const [sid, session] of sessions) if (sessionExpired(session, t)) revokeSession(sid);
     while (sessions.size >= maxSessions) {
@@ -299,7 +302,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       revokeSession(oldest[0]);
     }
     const sid = randomBytes(24).toString('hex');
-    sessions.set(sid, { created: t, lastSeen: t });
+    sessions.set(sid, { created: t, lastSeen: t, ...(host ? { host } : {}) });
     res.setHeader('set-cookie', `drishya_session=${sid}; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; SameSite=Strict; Path=/`);
   };
 
@@ -333,14 +336,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         if (url.search || req.headers.authorization) throw new HttpError(400, 'JSON launch exchange required');
         if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'a JSON launch body is required');
         const body = await readJson(req, 2048) as Record<string, unknown> | null;
-        if (!body || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'code,recordingId'
-          || typeof body.code !== 'string' || typeof body.recordingId !== 'string'
-          || !app.store.getRecording(body.recordingId) || !opts.embedCodes.consume(body.code, body.recordingId))
-          throw new HttpError(401, 'invalid or expired launch');
-        issueSession(res);
+        const redeemed = body && !Array.isArray(body) && Object.keys(body).sort().join(',') === 'code,recordingId'
+          && typeof body.code === 'string' && typeof body.recordingId === 'string' && app.store.getRecording(body.recordingId)
+          ? opts.embedCodes.consume(body.code, body.recordingId) : undefined;
+        if (!body || !redeemed) throw new HttpError(401, 'invalid or expired launch');
+        issueSession(res, redeemed.host);
         // The pane is remembered, read-only, so a saved tab at this address signs in again after a restart. A failure to store it
         // must not fail the sign-in: the pane just has to be opened by a link again next time.
-        try { if (panes) res.appendHeader('set-cookie', paneCookie(await panes.issue())); } catch { /* not remembered */ }
+        try { if (panes) res.appendHeader('set-cookie', paneCookie(await panes.issue(redeemed.host))); } catch { /* not remembered */ }
         return json(res, { ok: true, recordingId: body.recordingId });
       }
       // EMBED: a launcher on this computer asks this running Drishya for a one-use pane link. It proves it may by quoting a
@@ -352,7 +355,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'a JSON launch body is required');
         const body = await readJson(req, 4096) as Record<string, unknown> | null;
         if (!body || Array.isArray(body) || typeof body.claim !== 'string' || !(await consumeClaim(app.store.dataDir, body.claim))) throw new HttpError(401, 'invalid or expired claim');
-        const { claim: _claim, app: wantsApp, switch: wantsSwitch, ...selector } = body;
+        const { claim: _claim, app: wantsApp, switch: wantsSwitch, host: wantsHost, ...selector } = body;
+        // The launcher says which app it runs in (it holds the claim file only this user can make). Nothing else can set a pane's host.
+        if (wantsHost !== undefined && !isPaneHost(wantsHost)) throw new HttpError(400, 'unknown pane host');
+        const paneHost = isPaneHost(wantsHost) ? wantsHost : undefined;
         openBusy++;
         res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
         // A first import of a large journal takes minutes: say so every few seconds, so the launcher knows it is not a hang.
@@ -361,19 +367,20 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           let done: unknown;
           if (wantsApp === true) done = { url: running!.openUrl() };
           else if (wantsSwitch === true) {
-            // Model-free switch: tell every open embed pane (and only those) to show this session. The event names a recording
-            // of this data folder and nothing else: no link, code or credential. No pane open: none is told, and none is made.
+            // Model-free switch: tell every open embed pane of the asking app (and only those) to show this session. The event names a
+            // recording of this data folder and nothing else: no link, code or credential. No pane open: none is told, and none is made.
+            // A pane of another app, or one opened without an app, is never told: a request without a host reaches only unbound panes.
             const recording = await resolveEmbedRecording(app, selector);
             const data = `event: embed-switch\ndata: ${JSON.stringify({ recordingId: recording.id })}\n\n`;
             let switched = 0;
             for (const [client, info] of clients) {
-              if (!info.embed || !authLive(info.auth)) continue;
+              if (!info.embed || info.host !== paneHost || !authLive(info.auth)) continue;
               if (writeEvent(client, data)) switched++; else removeClient(client);
             }
             // Nobody heard it: keep it for the next pane that looks (a saved tab coming back), for a short while.
-            if (switched === 0) pendingFocus = { recordingId: recording.id, expires: now() + PENDING_FOCUS_MS }; else pendingFocus = undefined;
-            done = { switched, recordingId: recording.id, grants: panes?.count() ?? 0 };
-          } else done = await openEmbed(app, url_(), opts.embedCodes, selector);
+            if (switched === 0) pendingFocus.set(paneHost ?? '', { recordingId: recording.id, expires: now() + PENDING_FOCUS_MS }); else pendingFocus.delete(paneHost ?? '');
+            done = { switched, recordingId: recording.id, grants: panes?.count(paneHost) ?? 0 };
+          } else done = await openEmbed(app, url_(), opts.embedCodes, selector, paneHost);
           if (!res.destroyed) res.write(JSON.stringify({ result: done }) + '\n');
         } catch (e) {
           if (!res.destroyed) res.write(JSON.stringify({ error: embedFailure(e) }) + '\n');
@@ -433,8 +440,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const [a, id, sub, subId] = parts;
     // EMBED: the session a launcher asked to show while no pane was connected, handed to the first pane that looks.
     if (a === 'embed' && id === 'focus' && !sub && m === 'GET') {
-      const pending = pendingFocus && pendingFocus.expires > now() ? pendingFocus : undefined;
-      pendingFocus = undefined;
+      // Only the pane of the same app (or an unbound one, for an unbound request) can take it.
+      const key = hostOfAuth(auth) ?? '';
+      const found = pendingFocus.get(key);
+      const pending = found && found.expires > now() ? found : undefined;
+      pendingFocus.delete(key);
       return json(res, { recordingId: pending?.recordingId ?? null });
     }
     // Remembered panes: listed and revoked from Settings. The cookie value is never stored, so it can never be listed.
@@ -480,7 +490,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       res.write(`event: sync\ndata: ${JSON.stringify({ revisions: app.store.revisions() })}\n\n`);
       const beat = setInterval(() => sendToClient(res, auth, ': beat\n\n'), 25_000);
       // An embed pane says so (`?embed=1`): only those streams can be told to switch session (see /v1/embed/open `switch`).
-      clients.set(res, { auth, beat, embed: url.searchParams.get('embed') === '1' });
+      clients.set(res, { auth, beat, embed: url.searchParams.get('embed') === '1', ...(hostOfAuth(auth) ? { host: hostOfAuth(auth)! } : {}) });
       app.ingest.setViewerPresent(true);
       sourceWatch.start();
       res.once('close', () => removeClient(res));

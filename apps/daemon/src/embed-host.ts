@@ -21,6 +21,17 @@ export interface HostInfo {
 
 const CODEX_APP_ORIGINATORS = new Set(['Codex Desktop', 'codex_work_desktop']);
 
+/**
+ * The apps whose Browser pane a Drishya tab can sit in, and so the only hosts a pane can belong to. A pane is bound to the host
+ * whose launcher issued its one-use link; a hook switches only the panes of its own host (a Claude desktop `/drishya` must never
+ * move a tab inside the ChatGPT app, or the reverse).
+ */
+export const PANE_HOSTS = ['claude-desktop', 'codex-app'] as const;
+export type PaneHost = (typeof PANE_HOSTS)[number];
+export const isPaneHost = (value: unknown): value is PaneHost => typeof value === 'string' && (PANE_HOSTS as readonly string[]).includes(value);
+/** The pane host a detected host is, or undefined for a terminal and every host that has no pane of its own. */
+export const paneHostOf = (host: HostInfo): PaneHost | undefined => (isPaneHost(host.kind) ? host.kind : undefined);
+
 export function detectHost(env: NodeJS.ProcessEnv = process.env): HostInfo {
   // An explicit override, for a host this table does not know and for tests.
   if (env.DRISHYA_HOST === 'pane') return { kind: 'terminal', pane: true };

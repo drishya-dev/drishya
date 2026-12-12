@@ -2,6 +2,7 @@ import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
 import {readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {privateDirectory} from './embed-private.ts';
+import {isPaneHost, type PaneHost} from './embed-host.ts';
 
 /**
  * EMBED remembered panes. A pane that redeemed a one-use launch code also gets `drishya_pane`: 32 random bytes in an HttpOnly,
@@ -18,7 +19,8 @@ export const PANE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RENEW_MS = 60_000;
 const MAX_GRANTS = 8;
 
-interface Stored {id: string; hash: string; createdAt: number; lastUsed: number}
+/** `host`: the app whose launcher issued the link this pane was opened with. A grant from before this field has none. */
+interface Stored {id: string; hash: string; createdAt: number; lastUsed: number; host?: PaneHost}
 export interface PaneGrantInfo {id: string; createdAt: number; lastUsed: number}
 
 export const paneGrantsPath = (home: string): string => join(home, 'embed-discovery', 'pane-grants-v1.json');
@@ -40,7 +42,8 @@ export class PaneGrants {
       const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
       if (Array.isArray(raw)) list = raw.filter((r): r is Stored => !!r && typeof r === 'object'
         && /^[a-f0-9]{16}$/.test((r as Stored).id) && /^[a-f0-9]{64}$/.test((r as Stored).hash)
-        && Number.isFinite((r as Stored).createdAt) && Number.isFinite((r as Stored).lastUsed)).slice(0, MAX_GRANTS);
+        && Number.isFinite((r as Stored).createdAt) && Number.isFinite((r as Stored).lastUsed))
+        .map(r => (r.host !== undefined && !isPaneHost(r.host) ? (({host: _host, ...rest}) => rest)(r) : r)).slice(0, MAX_GRANTS);
     } catch { list = []; }
     this.cache = {key, list};
     return list;
@@ -60,13 +63,13 @@ export class PaneGrants {
   private live(grant: Stored): boolean {return this.now() - grant.lastUsed <= PANE_TTL_MS;}
 
   /** A new grant. Returns the cookie value, which is not kept: only its hash is. */
-  async issue(): Promise<string> {
+  async issue(host?: PaneHost): Promise<string> {
     await privateDirectory(this.home); // owner-only on every platform before anything is written there
     const token = randomBytes(32).toString('hex');
     const t = this.now();
     const list = this.read().filter(g => this.live(g));
     while (list.length >= MAX_GRANTS) list.splice(list.indexOf([...list].sort((a, b) => a.lastUsed - b.lastUsed)[0]!), 1);
-    list.push({id: randomBytes(8).toString('hex'), hash: hashOf(token), createdAt: t, lastUsed: t});
+    list.push({id: randomBytes(8).toString('hex'), hash: hashOf(token), createdAt: t, lastUsed: t, ...(host ? {host} : {})});
     this.write(list);
     return token;
   }
@@ -83,7 +86,10 @@ export class PaneGrants {
     return {id: found.id, renewed: true};
   }
   has(id: string): boolean {return this.read().some(g => g.id === id && this.live(g));}
-  count(): number {return this.read().filter(g => this.live(g)).length;}
+  /** Live grants; with `host`, only those opened from that app. */
+  count(host?: PaneHost): number {return this.read().filter(g => this.live(g) && (host === undefined || g.host === host)).length;}
+  /** The app this grant's pane belongs to, if it was opened from one. */
+  hostOf(id: string): PaneHost | undefined {return this.read().find(g => g.id === id && this.live(g))?.host;}
   list(): PaneGrantInfo[] {return this.read().filter(g => this.live(g)).map(({id, createdAt, lastUsed}) => ({id, createdAt, lastUsed}));}
   revoke(id: string): boolean {
     const list = this.read();

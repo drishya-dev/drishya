@@ -274,3 +274,66 @@ it('with a remembered pane the worker outlives the idle timer (so the fixed addr
   for (let i = 0; i < 40 && alive(pidC); i++) await wait(250);
   expect(alive(pidC)).toBe(false);
 }, 120_000);
+
+it('a pane belongs to the app whose launcher opened it: each app\'s switch reaches only its own pane, and a page cannot choose its app', async () => {
+  const {home, env, sessionId} = await scratch('60000');
+  /** Opens a pane the way an app does: a link from that app's launcher, redeemed, its change stream connected. */
+  const openPane = async (host?: 'claude-desktop' | 'codex-app') => {
+    const link = await embedClient(home, entry, env, {host}).open({sessionId});
+    const u = new URL(link.url);
+    const code = new URLSearchParams(u.hash.slice(1)).get('launch')!;
+    const exchange = await fetch(u.origin + '/v1/embed/session', {method: 'POST', headers: {'content-type': 'application/json', origin: u.origin}, body: JSON.stringify({code, recordingId: link.recordingId})});
+    expect(exchange.status).toBe(200);
+    const cookie = exchange.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+    const stream = await fetch(u.origin + '/v1/changes?embed=1', {headers: {cookie}});
+    const reader = stream.body!.getReader();
+    const pane = {origin: u.origin, cookie, heard: 0, close: () => reader.cancel()};
+    void (async () => { const decoder = new TextDecoder(); let text = ''; for (;;) { const {value, done} = await reader.read().catch(() => ({value: undefined, done: true})); if (done) return; text += decoder.decode(value); pane.heard = (text.match(/event: embed-switch/g) ?? []).length; } })();
+    return pane;
+  };
+  const claude = await openPane('claude-desktop');
+  const codex = await openPane('codex-app');
+  const ask = (host?: 'claude-desktop' | 'codex-app') => embedClient(home, entry, env, {host}).switchView({sessionId});
+  const settle = () => wait(400);
+
+  // Each app's hook moves only its own pane.
+  expect(await ask('claude-desktop')).toMatchObject({switched: 1, grants: 1});
+  await settle();
+  expect([claude.heard, codex.heard]).toEqual([1, 0]);
+  expect(await ask('codex-app')).toMatchObject({switched: 1, grants: 1});
+  await settle();
+  expect([claude.heard, codex.heard]).toEqual([1, 1]);
+  // A request that names no app reaches neither: it is never "any pane".
+  expect(await ask()).toMatchObject({switched: 0});
+  await settle();
+  expect([claude.heard, codex.heard]).toEqual([1, 1]);
+
+  // An app with no connected pane switches nothing, and the other app's pane is not told in its place.
+  await codex.close(); await wait(500);
+  expect(await ask('codex-app')).toMatchObject({switched: 0});
+  await settle();
+  expect([claude.heard, codex.heard]).toEqual([1, 1]);
+  // What it left for a pane that comes back is for that app only.
+  const focus = async (pane: {origin: string; cookie: string}) => ((await (await fetch(pane.origin + '/v1/embed/focus', {headers: {cookie: pane.cookie}})).json()) as {recordingId: string | null}).recordingId;
+  expect(await focus(claude)).toBeNull();
+  expect(await focus(codex)).toBe(sessionId);
+  expect(await focus(codex)).toBeNull(); // and only once
+  await claude.close();
+
+  // The host comes from the launcher's request, never from the page: a page that adds one to its exchange is refused.
+  const link = await embedClient(home, entry, env).open({sessionId});
+  const u = new URL(link.url);
+  const code = new URLSearchParams(u.hash.slice(1)).get('launch')!;
+  const forged = await fetch(u.origin + '/v1/embed/session', {method: 'POST', headers: {'content-type': 'application/json', origin: u.origin}, body: JSON.stringify({code, recordingId: link.recordingId, host: 'claude-desktop'})});
+  expect(forged.status).toBe(401);
+  // A link opened with no app makes an unbound pane: no app's switch reaches it, only a request that names no app.
+  const loose = await openPane(undefined);
+  expect(await ask('claude-desktop')).toMatchObject({switched: 0});
+  expect(await ask('codex-app')).toMatchObject({switched: 0});
+  await settle();
+  expect(loose.heard).toBe(0);
+  expect(await ask()).toMatchObject({switched: 1});
+  await settle();
+  expect(loose.heard).toBe(1);
+  await loose.close();
+}, 120_000);

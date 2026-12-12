@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -79,4 +79,23 @@ it('reads at most four well-formed grant cookies, and sets them HttpOnly, SameSi
   expect(paneTokensOf(undefined)).toEqual([]);
   expect(paneCookie(hex(1))).toBe(`drishya_pane=${hex(1)}; Max-Age=2592000; HttpOnly; SameSite=Strict; Path=/`);
   expect(clearPaneCookie).toMatch(/Max-Age=0/);
+});
+
+it('a grant remembers the app it was opened from, and counts per app', async () => {
+  const home = scratch();
+  try {
+    const grants = new PaneGrants(home);
+    const claude = grants.check(await grants.issue('claude-desktop'))!;
+    const codex = grants.check(await grants.issue('codex-app'))!;
+    const loose = grants.check(await grants.issue())!;
+    expect([grants.hostOf(claude.id), grants.hostOf(codex.id), grants.hostOf(loose.id)]).toEqual(['claude-desktop', 'codex-app', undefined]);
+    expect([grants.count(), grants.count('claude-desktop'), grants.count('codex-app')]).toEqual([3, 1, 1]);
+    // Another process reads the same file; an unknown app name in the file is dropped, not trusted.
+    expect(new PaneGrants(home).hostOf(codex.id)).toBe('codex-app');
+    const file = JSON.parse(readFileSync(paneGrantsPath(home), 'utf8')) as {host?: string}[];
+    file[0]!.host = 'somewhere-else';
+    writeFileSync(paneGrantsPath(home), JSON.stringify(file));
+    expect(new PaneGrants(home).count('claude-desktop')).toBe(0);
+    expect(new PaneGrants(home).count()).toBe(3);
+  } finally { rmSync(home, {recursive: true, force: true}); }
 });

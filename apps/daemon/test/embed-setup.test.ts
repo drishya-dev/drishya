@@ -297,7 +297,7 @@ it('setup hands over a one-use pane link in an app with a pane (or with --pane-l
   const saved = { host: process.env.DRISHYA_HOST, claude: process.env.DRISHYA_CLAUDE_HOME, userprofile: process.env.USERPROFILE, homeDir: process.env.HOME, data: process.env.DRISHYA_HOME };
   process.env.DRISHYA_HOME = join(root, 'data'); process.env.DRISHYA_CLAUDE_HOME = join(root, '.claude'); process.env.USERPROFILE = root; process.env.HOME = root;
   const url = `http://127.0.0.1:7878/?embed=1&recording=rec_0123456789abcdef#launch=${'A'.repeat(43)}`;
-  const run = async (args: string[], link: () => Promise<{ url: string; port: number; fixedPort: boolean } | undefined>) => {
+  const run = async (args: string[], link: (host?: string) => Promise<{ url: string; port: number; fixedPort: boolean } | undefined>) => {
     const lines: string[] = [];
     const log = console.log; console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
     try { await setupCommand(args, () => ({ error: 'no install here' }), link); } finally { console.log = log; }
@@ -318,6 +318,23 @@ it('setup hands over a one-use pane link in an app with a pane (or with --pane-l
     expect(await run(['--harness', 'claude-code', '--pane-link'], async () => undefined)).toMatch(/no session to show yet/);
     // Dry runs and removal never open anything.
     expect(await run(['--harness', 'claude-code', '--print', '--pane-link'], async () => { throw new Error('must not open'); })).not.toContain('launch=');
+    // A pane belongs to one app. From a terminal, each app being set up gets its own link, made for that app; a single harness one.
+    const asked: (string | undefined)[] = [];
+    const both = await run(['--pane-link'], async (host) => { asked.push(host); return { url: url.replace('A', host === 'codex-app' ? 'C' : 'B'), port: 7878, fixedPort: true }; });
+    expect(asked).toEqual(['claude-desktop', 'codex-app']);
+    expect(both).toMatch(/once in the Claude desktop app's Browser pane/);
+    expect(both).toMatch(/once in the ChatGPT \(Codex\) app's Browser pane/);
+    asked.length = 0;
+    await run(['--harness', 'codex', '--pane-link'], async (host) => { asked.push(host); return { url, port: 7878, fixedPort: true }; });
+    expect(asked).toEqual(['codex-app']);
+    // Inside an app it is that app's link, whatever else is being set up.
+    const was = { entry: process.env.CLAUDE_CODE_ENTRYPOINT, code: process.env.CLAUDECODE };
+    process.env.DRISHYA_HOST = '';
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop'; process.env.CLAUDECODE = '1';
+    asked.length = 0;
+    await run(['--pane-link'], async (host) => { asked.push(host); return { url, port: 7878, fixedPort: true }; });
+    expect(asked).toEqual(['claude-desktop']);
+    for (const [k, v] of [['CLAUDE_CODE_ENTRYPOINT', was.entry], ['CLAUDECODE', was.code]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   } finally {
     for (const [k, v] of [['DRISHYA_HOST', saved.host], ['DRISHYA_HOME', saved.data], ['DRISHYA_CLAUDE_HOME', saved.claude], ['USERPROFILE', saved.userprofile], ['HOME', saved.homeDir]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rmSync(root, { recursive: true, force: true });

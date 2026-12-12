@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { VERSION, dataDir } from './app.ts';
 import { PaneGrants } from './pane-grants.ts';
+import type { PaneHost } from './embed-host.ts';
 import type { HookHarness } from './embed-hook.ts';
 
 export interface SetupEnv {
@@ -505,10 +506,11 @@ export function drishyaOnPath(pathVar: string | undefined, platform: NodeJS.Plat
  * model. Opening it in the app's Browser pane also remembers that pane (read-only), which is what lets `/drishya` switch it with
  * no model afterwards. It starts Drishya if none runs. Undefined when there is no session to show yet.
  */
-export async function paneLink(): Promise<{ url: string; port: number; fixedPort: boolean } | undefined> {
+export async function paneLink(host?: PaneHost): Promise<{ url: string; port: number; fixedPort: boolean } | undefined> {
   const { embedClient } = await import('./embed-instance.ts');
   const { embedPreferredPort } = await import('./embed-runtime.ts');
-  const client = embedClient(dataDir());
+  // The link is bound to the app it is for: only that app's /drishya hook will switch the pane it opens.
+  const client = embedClient(dataDir(), process.argv[1]!, process.env, { host });
   for (const wanted of [{ latest: true as const, cwd: process.cwd() }, { latest: true as const }]) {
     try {
       const launched = await client.open(wanted);
@@ -519,7 +521,7 @@ export async function paneLink(): Promise<{ url: string; port: number; fixedPort
   return undefined;
 }
 
-export async function setupCommand(rest: string[], install: (version: string) => Promise<InstallResult> | InstallResult = installGlobally, link: () => Promise<{ url: string; port: number; fixedPort: boolean } | undefined> = paneLink): Promise<void> {
+export async function setupCommand(rest: string[], install: (version: string) => Promise<InstallResult> | InstallResult = installGlobally, link: (host?: PaneHost) => Promise<{ url: string; port: number; fixedPort: boolean } | undefined> = paneLink): Promise<void> {
   const { values } = parseArgs({
     args: rest,
     allowPositionals: false,
@@ -581,14 +583,23 @@ export async function setupCommand(rest: string[], install: (version: string) =>
     console.log('');
     for (const line of usageLines(targets)) console.log(`  ${line}`);
     // In an app with its own Browser pane, hand over the first link too, so the very first open needs no model either.
-    const { detectHost } = await import('./embed-host.ts');
+    const { detectHost, paneHostOf } = await import('./embed-host.ts');
     if (values['pane-link'] || detectHost().pane) {
-      const opened = await link().catch(() => undefined);
-      if (opened) {
-        console.log(`\n  Open this once in your app's Browser pane (valid for 60 seconds, one use): ${opened.url}`);
-        console.log('  After that, /drishya switches that pane to the current session with no model call.');
+      // A pane belongs to one app, and only that app's /drishya switches it. Inside an app that is the app; from a terminal it is
+      // each app whose harness is being set up (Claude Code: the Claude desktop app; Codex: the ChatGPT app), one link each.
+      const here = paneHostOf(detectHost());
+      const hosts: PaneHost[] = here ? [here] : [...(targets.includes('claude-code') ? ['claude-desktop' as const] : []), ...(targets.includes('codex') ? ['codex-app' as const] : [])];
+      const names: Record<PaneHost, string> = { 'claude-desktop': 'the Claude desktop app', 'codex-app': 'the ChatGPT (Codex) app' };
+      let any = false;
+      for (const h of hosts.length ? hosts : [undefined]) {
+        const opened = await link(h).catch(() => undefined);
+        if (!opened) continue;
+        any = true;
+        console.log(`\n  Open this once in ${hosts.length > 1 && h ? names[h] + "'s" : "your app's"} Browser pane (valid for 60 seconds, one use): ${opened.url}`);
         if (!opened.fixedPort) console.log(`  Note: Drishya is listening on port ${opened.port} because its usual port is taken, so a saved pane tab cannot reconnect after a restart.`);
-      } else if (values['pane-link']) console.log('\n  There is no session to show yet. Run drishya setup --pane-link again after the agent has replied once.');
+      }
+      if (any) console.log('  After that, /drishya switches that pane to the current session with no model call. A pane is switched only by the app it was opened from.');
+      else if (values['pane-link']) console.log('\n  There is no session to show yet. Run drishya setup --pane-link again after the agent has replied once.');
     }
     // Codex skips a hook nobody reviewed, and then /drishya is an ordinary model turn. Say so, and what to do.
     if (targets.includes('codex')) {

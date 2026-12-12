@@ -6,6 +6,7 @@ import {claudeHome} from '../../../packages/adapter-claude/src/index.ts';
 import {codexHome} from '../../../packages/adapter-codex/src/index.ts';
 import type {App} from './app.ts';
 import type {EmbedCodes} from './embed-auth.ts';
+import type {PaneHost} from './embed-host.ts';
 
 /** A diagnostic that is safe to print: a step name and an exit or error code, never a path, argument or content. */
 export function safeDetail(value: unknown): string | undefined {
@@ -134,12 +135,12 @@ export async function resolveEmbedRecording(app: App, input: unknown): Promise<{
   app.ingest.startLive(recording.id);
   return {id: recording.id};
 }
-export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, input: unknown): Promise<EmbedLaunch> {
+export async function openEmbed(app: App, baseUrl: string, codes: EmbedCodes, input: unknown, host?: PaneHost): Promise<EmbedLaunch> {
   const recording = await resolveEmbedRecording(app, input);
   const url = new URL(baseUrl);
   url.searchParams.set('embed', '1');
   url.searchParams.set('recording', recording.id);
-  url.hash = 'launch=' + codes.mint(recording.id);
+  url.hash = 'launch=' + codes.mint(recording.id, host);
   return {url: url.href, port: Number(url.port), recordingId: recording.id, mode: 'top-level'};
 }
 export function embedFailure(error: unknown): {code: string; message: string; detail?: string} {

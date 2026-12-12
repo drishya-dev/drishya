@@ -214,6 +214,8 @@ it('a connected pane is switched and the hook says so; with none connected the p
       expect(await ask('not json'), label).toBe('');
       // Only the cheap switch call is ever made: the hook starts no browser and asks for no link.
       expect(calls.every(a => a.includes('--switch') && !a.includes('--print')), label).toBe(true);
+      // ...and it says which app it speaks for, so it can only move that app's pane (never the other app's).
+      expect(calls.every(a => a[a.indexOf('--host') + 1] === host.kind), label).toBe(true);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -281,15 +281,18 @@ async function openCommand(rest: string[]) {
   let json = false;
   try {
     let parsed;
-    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' }, home: { type: 'boolean' }, 'home-if-missing': { type: 'boolean' }, 'system-browser': { type: 'boolean' }, switch: { type: 'boolean' } } }); }
+    try { parsed = parseArgs({ args: rest, allowPositionals: false, options: { session: { type: 'string' }, harness: { type: 'string' }, print: { type: 'boolean' }, json: { type: 'boolean' }, home: { type: 'boolean' }, 'home-if-missing': { type: 'boolean' }, 'system-browser': { type: 'boolean' }, switch: { type: 'boolean' }, host: { type: 'string' } } }); }
     catch { throw new EmbedError('INVALID_SELECTION'); }
     const { values } = parsed; json = !!values.json;
     // Inside an app that has its own pane the system browser is never started: the link is printed for the host's pane (the
     // agent opens it with its browser tool, or the person clicks it). `--system-browser` forces a window, `--print` always prints.
-    const { detectHost } = await import('./embed-host.ts');
+    const { detectHost, isPaneHost, paneHostOf } = await import('./embed-host.ts');
     const host = detectHost();
+    // The app this pane belongs to: the hook says it (it has already told its app); otherwise this process's own host. The link then
+    // opens a pane only that app's hook can switch.
+    if (values.host !== undefined && !isPaneHost(values.host)) throw new EmbedError('INVALID_SELECTION');
     const print = !!values.print || (host.pane && !values['system-browser']);
-    const client = (await import('./embed-instance.ts')).embedClient(dataDir());
+    const client = (await import('./embed-instance.ts')).embedClient(dataDir(), process.argv[1]!, process.env, { host: values.host ?? paneHostOf(host) });
     const deliver = (url: string, recordingId: string | undefined, port: number | undefined, what: string) => {
       if (print) {
         // The link is single-use and expires in 60 seconds (the home link, 2 minutes): for a pane to open.
@@ -346,7 +349,8 @@ async function embedCommand(rest: string[]) {
     const input = selection({ ...(positionals[0] ? { sessionId: positionals[0] } : {}), ...(values.session !== undefined ? { nativeSessionId: values.session } : {}),
       ...(values.latest ? { latest: true } : {}), ...(values.cwd !== undefined ? { cwd: values.cwd } : {}), ...(values.harness !== undefined ? { harness: values.harness } : {}) });
     const { embedClient } = await import('./embed-instance.ts');
-    client = embedClient(dataDir(), process.argv[1]!, process.env, { attach: !!values.attach });
+    const { detectHost, paneHostOf } = await import('./embed-host.ts');
+    client = embedClient(dataDir(), process.argv[1]!, process.env, { attach: !!values.attach, host: paneHostOf(detectHost()) });
     const launched = await client.open(input);
     const cleaned = new URL(launched.url);
     cleaned.searchParams.delete('recording');

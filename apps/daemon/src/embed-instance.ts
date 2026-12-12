@@ -9,6 +9,7 @@ import type {EmbedLaunch, EmbedSelection} from './embed-launch.ts';
 import {EmbedError, safeDetail, selection} from './embed-launch.ts';
 import {createClaim} from './embed-private.ts';
 import {PaneGrants} from './pane-grants.ts';
+import type {PaneHost} from './embed-host.ts';
 import {readServeLock, serveLockPath, type ServeLockInfo} from './serve-lock.ts';
 
 export interface Instance {pid: number; port: number; kind?: ServeLockInfo['kind']}
@@ -92,7 +93,8 @@ const validLaunch = (value: unknown, port: number): value is EmbedLaunch => {
   try {const u = new URL(v.url); return u.origin === `http://127.0.0.1:${port}` && u.searchParams.get('recording') === v.recordingId && /^#launch=[A-Za-z0-9_-]{43}$/.test(u.hash);} catch {return false;}
 };
 
-export interface AskOptions {idleMs?: number; maxMs?: number; /** Tell the open panes to show this session, instead of making a link. */ switch?: boolean}
+export interface AskOptions {idleMs?: number; maxMs?: number; /** Tell the open panes to show this session, instead of making a link. */ switch?: boolean;
+  /** The app the launcher runs in. A link carries it to the pane it opens; a switch reaches only panes of this app. */ host?: PaneHost}
 /**
  * Asks the running instance to open one session, and returns its one-use pane link. The request carries a claim (see
  * embed-private.ts), never a token. The reply is a stream: the instance says it is still working every few seconds, so a
@@ -104,7 +106,7 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
   if (!('app' in wanted)) selection(wanted);
   const claim = await createClaim(home);
   try {
-    const payload = JSON.stringify({claim: claim.nonce, ...wanted, ...(options.switch ? {switch: true} : {})});
+    const payload = JSON.stringify({claim: claim.nonce, ...wanted, ...(options.switch ? {switch: true} : {}), ...(options.host && !('app' in wanted) ? {host: options.host} : {})});
     return await new Promise<unknown>((resolve, reject) => {
       let settled = false, idle: ReturnType<typeof setTimeout> | undefined;
       const finish = (error: Error | undefined, value?: unknown) => {
@@ -176,7 +178,7 @@ export function embedClient(home: string, entry = process.argv[1]!, env = proces
     },
     async switchView(value) {
       selection(value);
-      const grants = new PaneGrants(home).count();
+      const grants = new PaneGrants(home).count(options.host);
       let instance: Instance | undefined = await findInstance(home).catch(() => undefined);
       if (!instance && grants === 0) return {switched: 0, grants: 0};
       if (!instance) {started = await ensureInstance(home, entry, env, {startMs: options.startMs}); instance = started;}

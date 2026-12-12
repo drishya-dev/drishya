@@ -5,6 +5,7 @@ import {openBrowser} from './commands.ts';
 import {embedFailure, EmbedError, selection, type EmbedLaunch} from './embed-launch.ts';
 import {dataDir} from './app.ts';
 import {embedClient, type EmbedClient} from './embed-instance.ts';
+import {detectHost, paneHostOf} from './embed-host.ts';
 import {jsonLines} from './embed-runtime.ts';
 
 export const OPEN_VIEW = 'drishya.open_view';
@@ -27,7 +28,7 @@ const clean = (launched: EmbedLaunch) => {
   return cleaned.href;
 };
 export async function embedMcp(input: Readable = process.stdin, output: Writable = process.stdout,
-  factory: () => EmbedClient = () => embedClient(dataDir()), open: (url: string) => void = openBrowser): Promise<void> {
+  factory: () => EmbedClient = () => embedClient(dataDir(), process.argv[1]!, process.env, { host: paneHostOf(detectHost()) }), open: (url: string) => void = openBrowser): Promise<void> {
   let initialized = false, ready = false, privateHandoff = false, closed = false, queued = 0;
   let supervisor: EmbedClient | undefined, work = Promise.resolve();
   const send = (value: unknown) => {if (!closed) output.write(JSON.stringify(value) + '\n');};

@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute } from 'node:path';
-import { detectHost, type HostInfo } from './embed-host.ts';
+import { detectHost, paneHostOf, type HostInfo } from './embed-host.ts';
 
 export type HookHarness = 'claude-code' | 'codex' | 'antigravity';
 export type HookRunResult = { status: number | null; timedOut?: boolean; failed?: boolean; /** `drishya open --json` output, for its fixed failure message. */ stdout?: string };
@@ -121,7 +121,9 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
     // pane by hand was tried and read as a failure (Yash, 11 Dec).
     const sid = input.session_id;
     if (typeof sid !== 'string' || !NATIVE_ID.test(sid) || !validCwd(input.cwd)) return '';
-    const res = await runOpen(['open', '--switch', '--session', sid, '--harness', harness], input.cwd, 60_000);
+    // Only a pane of this hook's own app is switched (a Claude desktop prompt never moves a tab in the ChatGPT app): say which app.
+    const app = paneHostOf(host);
+    const res = await runOpen(['open', '--switch', '--session', sid, '--harness', harness, ...(app ? ['--host', app] : [])], input.cwd, 60_000);
     return switchedPanes(res) > 0 ? blockReply('Opened in Drishya.') : '';
   }
   const sessionId = input.session_id;
@@ -132,7 +134,8 @@ export async function processHook(harness: HookHarness, rawInput: string, runOpe
   if (!validCwd(input.cwd)) {
     return blockReply('Drishya needs the current checkout directory; no view was opened.');
   }
-  const res = await runOpen(['open', '--session', sessionId, '--harness', harness, ...(link ? ['--print'] : [])], input.cwd, 60_000);
+  const app = paneHostOf(host);
+  const res = await runOpen(['open', '--session', sessionId, '--harness', harness, ...(link ? ['--print'] : []), ...(link && app ? ['--host', app] : [])], input.cwd, 60_000);
   if (res.timedOut) return blockReply('Drishya took too long to open. Run drishya open with this session ID in a terminal to retry.');
   if (res.failed || res.status !== 0) return blockReply(whyFailed(res, 'Drishya could not open this session. Check the installation and retry in a terminal.'));
   if (link) {
