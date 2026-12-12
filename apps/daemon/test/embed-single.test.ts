@@ -17,7 +17,7 @@ const fixture = fileURLToPath(new URL('../../../fixtures/synthetic/claude/checko
 const alive = (pid: number) => {try {process.kill(pid, 0); return true;} catch {return false;}};
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const cleanups: (() => Promise<void> | void)[] = [];
-afterEach(async () => {while (cleanups.length) await cleanups.pop()!();});
+afterEach(async () => {while (cleanups.length) await cleanups.pop()!();}, 30_000); // may wait out a late worker's idle stop
 // The idle stop is short only in the tests that are about it: a launcher on a slow runner must not lose its worker to it.
 async function scratch(idleMs = '60000') {
   const home = await mkdtemp(join(tmpdir(), 'drishya-embed-single-'));
@@ -29,14 +29,16 @@ async function scratch(idleMs = '60000') {
     const record = JSON.parse(await readFile(serveLockPath(home), 'utf8').catch(() => 'null')) as {pid?: number} | null;
     if (record?.pid && record.pid !== process.pid && alive(record.pid)) {try {process.kill(record.pid);} catch { /* already gone */ }}
     await wait(300);
-    await rm(home, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
+    await rm(home, {recursive: true, force: true, maxRetries: 20, retryDelay: 200});
   });
   return {home, env, sessionId: imported.recordingId};
 }
 const readRecord = async (home: string) => JSON.parse(await readFile(serveLockPath(home), 'utf8')) as Record<string, unknown>;
 
 it('launchers racing on a fresh home end with one worker, one record and one port', async () => {
-  const {home, env, sessionId} = await scratch();
+  // A short idle stop: on a slow machine a losing worker can start after the cleanup has killed the winner, take the folder
+  // and hold its database until it stops by itself.
+  const {home, env, sessionId} = await scratch('5000');
   const launches = await Promise.all([1, 2, 3].map(() => embedClient(home, entry, env).open({sessionId})));
   expect(new Set(launches.map(l => l.port)).size).toBe(1);
   expect(launches[0]!.port !== 7878 && launches[0]!.port !== 5180).toBe(true);
