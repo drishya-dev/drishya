@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { lstat } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
 import { localPath, readablePath, openObservation } from './paths.ts';
 
 export const OUTPUT_LIMIT = 256 * 1024;
@@ -60,4 +61,19 @@ export async function readOutput(root: string, conversation: string, reference: 
     return { available: true, path, text, bytes: info.size, truncated: bytesRead < info.size, signature: `${info.size}:${info.mtimeMs}` };
   } catch { return { available: false, reason: 'unreadable' }; }
   finally { await handle.close(); }
+}
+
+/**
+ * A single `lstat` of a task log: no open, no read, no content. The key moves whenever the file's size or
+ * modified time does, so a caller can skip the bounded read until the file has actually changed (#591).
+ * It is only a gate: anything unusual (a link, a non-file, a path that leaves the conversation) has no key,
+ * and the caller then takes the full validated `readOutput` path exactly as before.
+ */
+export async function statOutput(root: string, conversation: string, reference: string): Promise<{ key?: string; mtimeMs?: number }> {
+  const candidate = localPath(reference);
+  if (!candidate || relative(join(root, 'brain', conversation), resolve(candidate)).split(/[\\/]/)[0] !== '.system_generated') return {};
+  try {
+    const info = await lstat(candidate);
+    return info.isFile() ? { key: `${info.size}:${info.mtimeMs}`, mtimeMs: info.mtimeMs } : {};
+  } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { key: 'removed' } : {}; }
 }

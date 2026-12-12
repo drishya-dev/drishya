@@ -93,8 +93,7 @@ describe('a fold restored from a checkpoint and appended equals a full rebuild a
   }
 });
 
-// Antigravity replaces a step's receipt in place and orders by step index, so a checkpoint of it must never be appended to:
-// each split either gives exactly the rebuild's projection or refuses (and the caller rebuilds). It never serves a different one.
+// Antigravity monotonic tail splits can resume from checkpoints cleanly; non-monotonic or rewritten steps refuse and match rebuilds.
 describe('Antigravity: a restored checkpoint is refused or equals a rebuild at any split point', () => {
   const names = ['corpus', 'native-cases'];
   const root = () => join(dir, 'ag-fixtures');
@@ -112,8 +111,8 @@ describe('Antigravity: a restored checkpoint is refused or equals a rebuild at a
       const { recordingId } = await ingest.importSource('antigravity', journalOf(name));
       for (const live of [false, true]) {
         const result = check(recordingId, live);
-        expect(result.resumed).toBe(0);
-        expect(result.refused).toBeGreaterThan(0);
+        expect(result.resumed + result.refused).toBeGreaterThan(0);
+        if (name === 'native-cases') expect(result.resumed).toBeGreaterThan(0);
       }
     });
   }

@@ -34,7 +34,7 @@ import type {
   TimelineItem,
   ItemPayload,
 } from '@drishya/contracts';
-import { antigravityRequest, ANTIGRAVITY_REQUEST_RULE, isBlobText } from '@drishya/contracts';
+import { antigravityRequest, ANTIGRAVITY_REQUEST_RULE, isBlobText, isUnmatchedCallNotice } from '@drishya/contracts';
 import type { ToolIntent, ToolOutcome } from '@drishya/capture-core';
 import { literalPatch, literalPlan, literalPlanConfirmed, parseMcpName, touchesProtectedFile } from '@drishya/capture-core';
 import { applyEdits, applyHunks, diffTexts, hunksFromStrings, parseApplyPatch, parseUnifiedHunks, resolveHunkLines } from './patch.ts';
@@ -52,7 +52,7 @@ import {legacyAgentDelivery} from './agent-delivery.ts';
 /** Longest changed-region snippet kept on a notice. */
 const NOTICE_SNIPPET = 10_000;
 
-export const REDUCER_VERSION = 'r48';
+export const REDUCER_VERSION = 'r49';
 
 /**
  * Records that lose nothing by being unread, so they are no gap in the work. Codex repeats its messages,
@@ -173,6 +173,10 @@ export function createReducer(recordingId: string, input: Iterable<Observation>,
   const timeline: TimelineItem[] = [];
   let hasResultVersions = false;
   const gaps: Projection['gaps'] = [];
+  // Antigravity calls still without a final result, by observation id. Kept apart from `gaps` because one can be withdrawn.
+  const openNotices = new Map<string, { call: string; reason: string; detail?: string }>();
+  const noticeGaps = (): Projection['gaps'] => [...openNotices].sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, n]) => ({ sequence: ops.get(n.call)?.op.startSequence ?? 0, reason: n.reason, detail: n.detail }));
   // A recording's captured base cannot be used to reconstruct another recording's edit,
   // even when both report the same workspace-relative path.
   // Keep captured bases by content hash, not every file's complete text in process memory.
@@ -961,6 +965,9 @@ export function createReducer(recordingId: string, input: Iterable<Observation>,
           break;
         }
         case 'capture.gap':
+          // #591: this notice is replaced in place once a background result arrives. It takes no timeline step (no
+          // surface draws it there) and is placed by its call, so a running fold can add it late or withdraw it.
+          if (isUnmatchedCallNotice(o)) { openNotices.set(o.id, { call: `${o.recordingId}.${o.operationId}`, reason: String(p.reason ?? 'gap'), detail: typeof p.detail === 'string' ? p.detail : undefined }); break; }
           ensureAgent(o);
           timeline.push({ type: 'gap', id: `g_${o.id}`, sequence: o.receivedSequence, agentId: agentKey(o), reason: String(p.reason ?? 'gap'), time: o.sourceTime });
           gaps.push({ sequence: step() - 1, reason: String(p.reason ?? 'gap'), detail: typeof p.detail === 'string' ? p.detail : undefined });
@@ -1085,7 +1092,7 @@ export function createReducer(recordingId: string, input: Iterable<Observation>,
       timeline: [...placed.timeline],
       passages,
       files: [...files.values()].map((f) => ({ ...f, roles: [...f.roles] })).sort((a, b) => a.firstStep - b.firstStep || a.path.localeCompare(b.path)),
-      gaps: [...gaps],
+      gaps: openNotices.size ? [...gaps, ...noticeGaps()].sort((a, b) => a.sequence - b.sequence) : [...gaps],
       capabilities: { ...capabilities },
       ...(accounting ? { usage: accounting } : {}),
       ...(turns ? { turns } : {}),
@@ -1104,7 +1111,7 @@ export function createReducer(recordingId: string, input: Iterable<Observation>,
       taskPlans, desktopPlans, usage, context, turnRecords,
       itemReceipts, agents, ops, dirtyOperations, opOrder, opGroups, prose, turnByRecording, turnByRecord, promptRecordLine,
       pendingTurnImages, unrecorded, turnMessageByRecording, checkpoints, awaitingCheckpoint, notices, availableTools, lastNotice,
-      artifacts, links, timeline, gaps, bases, harnesses, capabilities, lineageStarts,
+      artifacts, links, timeline, gaps, openNotices, bases, harnesses, capabilities, lineageStarts,
       // The first captured root of each recording: a restored reducer takes it as its root hint (it is not recomputed from input it has not got).
       rootsByRecording: Object.fromEntries(rootsByRecording),
     };
@@ -1126,7 +1133,7 @@ export function createReducer(recordingId: string, input: Iterable<Observation>,
     fill(promptRecordLine, state.promptRecordLine); fill(pendingTurnImages, state.pendingTurnImages); fill(unrecorded, state.unrecorded);
     fill(turnMessageByRecording, state.turnMessageByRecording); fill(checkpoints, state.checkpoints); fillSet(awaitingCheckpoint, state.awaitingCheckpoint);
     fillList(notices, state.notices); fill(availableTools, state.availableTools); fill(lastNotice, state.lastNotice); fill(artifacts, state.artifacts);
-    fillList(links, state.links); fillList(timeline, state.timeline); fillList(gaps, state.gaps); fill(bases, state.bases); fillSet(harnesses, state.harnesses);
+    fillList(links, state.links); fillList(timeline, state.timeline); fillList(gaps, state.gaps); fill(openNotices, state.openNotices); fill(bases, state.bases); fillSet(harnesses, state.harnesses);
     for (const key of Object.keys(capabilities)) delete capabilities[key];
     Object.assign(capabilities, state.capabilities);
     fill(lineageStarts, state.lineageStarts);
@@ -1135,7 +1142,7 @@ export function createReducer(recordingId: string, input: Iterable<Observation>,
     for (const id of ops.keys()) dirtyOperations.add(id);
   }
 
-  return { append, snapshot, exportState, importState };
+  return { append, snapshot, exportState, importState, openNotices: () => [...openNotices.keys()], withdraw: (id: string) => { openNotices.delete(id); } };
 }
 
 // ─── ordering ────────────────────────────────────────────────────────────────────────────
