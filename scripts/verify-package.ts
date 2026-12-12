@@ -95,7 +95,8 @@ try {
     const [, hash, name] = /^([0-9a-f]{64})  (.+)$/.exec(line)!;
     assert.equal(createHash('sha256').update(readFileSync(join(packageRoot, name!))).digest('hex'), hash, `installed checksum: ${name}`);
   }
-  const help = command(process.execPath, [entry]);
+  // Bare `drishya` opens a session (and can start a detached worker), so the help is asked for by name.
+  const help = command(process.execPath, [entry, '--help']);
   assert.match(help, /drishya serve/);
   const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as { version: string };
   assert.equal(help.split(' ')[1], manifest.version, 'installed CLI help version');

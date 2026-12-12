@@ -1,3 +1,4 @@
+import { isEmbedded } from './lib/embed.ts';
 import {parseThemePreference, type ThemePreference} from './lib/theme-preference.ts';
 export type {ThemePreference} from './lib/theme-preference.ts';
 import {setCheckoutContext, wholeHistoryArrived} from './api.ts';
@@ -31,7 +32,7 @@ function revisionsOf(recordings: RecordingSummary[]): Record<string, number> {
 export type HistoryMode = 'work' | 'conversation';
 export const HISTORY_MODE_SCOPE = '@home', HISTORY_MODE_KEY = 'history/mode';
 
-export type Screen = 'loading' | 'home' | 'viewer' | 'no-daemon' | 'signed-out' | 'error';
+export type Screen = 'loading' | 'home' | 'viewer' | 'no-daemon' | 'signed-out' | 'error' | 'embed-missing' | 'embed-empty';
 
 interface State {
   source?: DataSource;
@@ -162,7 +163,8 @@ export const useApp = create<State>((set, get) => ({
   speed: 1,
   held: false,
   follow: true,
-  historyMode: 'work',
+  // EMBED: a side pane opens on Conversation, the narrowest complete reading; the switch still offers Work.
+  historyMode: isEmbedded() ? 'conversation' : 'work',
   hoverReading: (() => { try { return localStorage.getItem("drishya.hoverReading") !== "0"; } catch { return true; } })(),
   documentSize: (() => { try { const value = localStorage.getItem("drishya.documentSize"); return isDocumentSize(value) ? value : "standard"; } catch { return "standard"; } })(),
   reasoningDetail: storedPresentation('reasoningDetail') === 'hidden' ? 'hidden' : storedPresentation('reasoningDetail') === 'collapsed' ? 'collapsed' : 'expanded',

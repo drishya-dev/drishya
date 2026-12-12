@@ -253,15 +253,15 @@ describe('drishya ps and stop, from the command line', () => {
     expect((await run(elsewhere, 'stop', '--all', '--yes')).out.trim()).toBe(NOTHING);
   }, 120_000);
 
-  it('a second serve on one folder is listed, told about ps and stop, and ended by stop', async () => {
+  it('a second serve on one folder reuses the first, says how to see and stop it, and stop ends it', async () => {
     const home = join(temp(), 'home');
     const first = await serve(home), second = await serve(home);
+    expect(await second.exited).toBe(0);
     expect(second.out()).toContain('drishya ps');
     expect(second.out()).toContain('drishya stop');
-    expect(JSON.parse((await run(temp(), 'ps', '--json')).out)).toHaveLength(2);
+    expect(JSON.parse((await run(temp(), 'ps', '--json')).out)).toHaveLength(1);
     expect((await run(home, 'stop')).code).toBe(0);
     expect(await first.exited).toBe(0);
-    expect(await second.exited).toBe(0);
     expect(readRegistry()).toEqual([]);
   }, 120_000);
 });

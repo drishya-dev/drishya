@@ -5,6 +5,7 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { EmbedCodes } from '../../apps/daemon/src/embed-auth.ts';
 import { createControlClaim } from '../../apps/daemon/src/claim.ts';
 import { readRegistry } from '../../apps/daemon/src/registry.ts';
 import { startScratch, type Scratch } from './lib/scratch.ts';
@@ -117,6 +118,22 @@ describe('the registry of running instances', () => {
       expect(readRegistry(dir)).toHaveLength(1);
       // Unix names the owner, so another account's folder is refused. Windows has no owner here: the folder is in the profile.
       if (process.getuid) expect(readRegistry(dir, process.getuid() + 1)).toEqual([]);
+    } finally { await s.close(); }
+  });
+});
+
+describe('a real remembered pane', () => {
+  it('is refused every control route, and nothing stops', async () => {
+    const codes = new EmbedCodes();
+    const s = await startScratch({ embedCodes: codes });
+    try {
+      const rec = (await s.run.app.ingest.importSource('claude-code', fileURLToPath(new URL('../../fixtures/synthetic/claude/checkout-fix.jsonl', import.meta.url)))).recordingId;
+      const json = { 'content-type': 'application/json' };
+      const opened = await s.call('/v1/embed/session', { method: 'POST', headers: json, body: JSON.stringify({ code: codes.mint(rec), recordingId: rec }) });
+      const pane = ([] as string[]).concat(opened.headers['set-cookie'] ?? []).find((line) => line.startsWith('drishya_pane='))!.split(';')[0]!;
+      for (const route of ROUTES) expect((await s.call(route, { method: 'POST', headers: { ...json, cookie: pane }, body: '{}' })).status).toBe(403);
+      await new Promise((ok) => setTimeout(ok, 100));
+      expect(s.stops).toBe(0);
     } finally { await s.close(); }
   });
 });
