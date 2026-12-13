@@ -171,16 +171,12 @@ Requires **Node.js 24 or newer**.
 npx drishya serve
 ```
 
-<details>
-<summary>On Node 20 or 22? Run Drishya on Node 24 without changing your global Node version</summary>
-<br>
+**On Node 20 or 22?** Check with `node -v`. Drishya will not run on them, but you can run it on Node 24 without changing your global Node version:
 
 - **Volta** (macOS, Linux, Windows): `volta run --node 24 npx drishya serve`
 - **mise** (macOS, Linux, Windows): `mise x node@24 -- npx drishya serve`
 - **fnm** (macOS, Linux, Windows, after `fnm install 24`): `fnm exec --using=24 npx drishya serve`
 - **nvm** (macOS, Linux, after `nvm install 24`): `nvm exec 24 npx drishya serve`
-
-</details>
 
 Or install it with `npm install -g drishya` and run `drishya serve`. On Windows, open a new terminal if it cannot find the command after installation.
 
