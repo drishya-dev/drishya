@@ -2,7 +2,7 @@
 
 9–10 December 2026 · [Issue #582](https://github.com/drishya-dev/drishya/issues/582) · [#584](https://github.com/drishya-dev/drishya/pull/584) (scoped blob references) · [#586](https://github.com/drishya-dev/drishya/pull/586) (Follow passage retention) · earlier numbers: [baseline](perf-3-baseline.md)
 
-**The targets changed on 10 December** ([decision](../decisions/log.md)). The verdict and recommendation below judge the old targets and are kept as history, as are all the numbers.
+**Measured against the new targets on 13 December:** [ordinary live steps](perf-3-live-steps.md). **The targets changed on 10 December** ([decision](../decisions/log.md)). The verdict and recommendation below judge the old targets and are kept as history, as are all the numbers.
 
 ## Where the new targets stand
 

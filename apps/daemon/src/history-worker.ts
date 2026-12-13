@@ -246,6 +246,7 @@ type Lookup = ReturnType<typeof lookup>;
 /** The view already built for this revision: resident, or saved in the history index by an earlier run. */
 function stored(id: string, ctx: Lookup): View | undefined {
   if (cached?.id === id && cached.revision === ctx.revision) return cached;
+  if (unsaved?.id === id && unsaved.revision === ctx.revision) return (cached = unsaved);
   const saved = db.prepare('SELECT revision, header FROM views WHERE id=?').get(id) as { revision: string; header: string } | undefined;
   if (saved?.revision !== ctx.revision) return undefined;
   const projection = JSON.parse(saved.header) as Projection;
@@ -308,6 +309,46 @@ function* persistView(id: string, revision: string, projection: Projection, appe
   if (chunked) { begin(); db.prepare('UPDATE views SET revision=? WHERE id=?').run(revision, id); commit(); }
 }
 
+// PERF-3: saving an appended view to the index took about 0.8 s on a 1.09 GB journal, and the page waited for it
+// before it got the new step. The view in memory answers every read, so the saved copy of a large view is written
+// once appends pause, in chunks. Until then its stored revision is old, so no reader can take it for current.
+const SAVE_QUIET_MS = Number(process.env.DRISHYA_SAVE_QUIET_MS) > 0 ? Number(process.env.DRISHYA_SAVE_QUIET_MS) : 3000;
+let unsaved: View | undefined;
+let saveTimer: NodeJS.Timeout | undefined;
+
+function dropUnsaved(id: string) {
+  if (unsaved?.id !== id) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  unsaved = undefined;
+}
+/** The waiting save, all at once: before another view takes its place, before stored rows are swept, and on close. */
+function saveNow() {
+  const job = unsaved;
+  if (!job) return;
+  dropUnsaved(job.id);
+  for (const _ of persistView(job.id, job.revision, job.projection, true, true));
+}
+/** A request that arrives meanwhile is answered between two chunks; a newer append replaces the job. */
+async function saveInChunks(job: View) {
+  try {
+    const began = performance.now();
+    for (const _ of persistView(job.id, job.revision, job.projection, true, true)) {
+      await yieldToLoop();
+      if (unsaved !== job) return;
+    }
+    unsaved = undefined;
+    db.exec('PRAGMA shrink_memory');
+    if (process.env.DRISHYA_HISTORY_TIMING) console.error('history save: written in', Math.round(performance.now() - began), 'ms');
+  } catch (error) { console.error('history: view not saved:', error instanceof Error ? error.message : error); }
+}
+function saveLater(job: View) {
+  if (unsaved && unsaved.id !== job.id) saveNow();
+  unsaved = job;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => void saveInChunks(job), SAVE_QUIET_MS);
+  saveTimer.unref?.();
+}
+
 /** A whole view, built here and now (nothing else is served meanwhile). Callers that may wait use `full` instead. */
 function current(id: string): View {
   const ctx = lookup(id);
@@ -322,13 +363,19 @@ function current(id: string): View {
     const t0 = performance.now();
     const built = build(id, ctx.ids, ctx.live, ctx.counts, ctx.rewrites);
     const t1 = performance.now();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const _ of persistView(id, ctx.revision, built.projection, built.appended, false));
-      db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
-    if (process.env.DRISHYA_HISTORY_TIMING) console.error('history current: build', Math.round(t1 - t0), 'ms appended', built.appended, 'persist', Math.round(performance.now() - t1), 'ms');
-    cached = { id, revision: ctx.revision, projection: built.projection, revisions: ctx.revisions };
+    const view = { id, revision: ctx.revision, projection: built.projection, revisions: ctx.revisions };
+    const later = built.appended && ctx.observations >= TAIL_FIRST_OBSERVATIONS;
+    if (later) saveLater(view);
+    else {
+      dropUnsaved(id);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const _ of persistView(id, ctx.revision, built.projection, built.appended, false));
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    }
+    if (process.env.DRISHYA_HISTORY_TIMING) console.error('history current: build', Math.round(t1 - t0), 'ms appended', built.appended, 'persist', later ? 'later' : Math.round(performance.now() - t1) + ' ms');
+    cached = view;
     releaseWorkingSet = ctx.ids.some(key => source.sourceBytes(key) > 32 * 1024 * 1024);
     return cached;
   } finally {
@@ -390,6 +437,7 @@ function tailView(id: string, ctx: Lookup): View {
 function startBackground(id: string, ctx: Lookup): void {
   if (background && !background.cancelled && background.id === id) return;
   if (background) background.cancelled = true;
+  dropUnsaved(id); // the background build writes this view itself; a slower waiting write must not land over it
   const job: NonNullable<typeof background> = { id, ids: ctx.ids, cancelled: false, finished: Promise.resolve() };
   job.finished = (async () => {
     await yieldToLoop(); // the response that started this goes out first
@@ -534,9 +582,8 @@ function shownFromTail(id: string): Projection | undefined {
 async function artifactDescriptor(id: string, artifactId: string): Promise<Projection['artifacts'][number] | undefined> {
   const early = shownFromTail(id)?.artifacts.find((a) => a.id === artifactId);
   if (early) return early;
-  await full(id);
-  const row = db.prepare("SELECT body FROM items WHERE view_id=? AND kind='artifacts' AND id=?").get(id, artifactId) as { body: string } | undefined;
-  return row ? JSON.parse(row.body) as Projection['artifacts'][number] : undefined;
+  // From the view itself: the saved rows of a just-appended view may not be written yet.
+  return (await full(id)).projection.artifacts.find((a) => a.id === artifactId);
 }
 async function artifact(id: string, artifactId: string, start: number, count: number): Promise<ArtifactSlice> {
   const artifact = await artifactDescriptor(id, artifactId);
@@ -587,7 +634,7 @@ async function artifactChunk(id: string, artifactId: string, start: number, requ
   // even when one line exceeds the line-slice response budget.
   const proseId = artifactId.replace(/^art_(.*)_prose$/, '$1');
   const early = shownFromTail(id);
-  const prose = descriptor.artifact.kind === 'excerpt' && (early?.prose.some((item) => item.id === proseId) || (await full(id), db.prepare("SELECT id FROM items WHERE view_id=? AND kind='prose' AND id=?").get(id, proseId)));
+  const prose = descriptor.artifact.kind === 'excerpt' && (early?.prose.some((item) => item.id === proseId) || (await full(id)).projection.prose.some((item) => item.id === proseId));
   if (descriptor.artifact.kind !== 'output' && !prose) throw Error('Only recorded output or prose supports text continuation');
   const sha = descriptor.artifact.blob;
   const chunk = source.blobs.readTextChunk(sha, start) ?? blobs.readTextChunk(sha, start);
@@ -660,6 +707,7 @@ parentPort!.on('message', async (message: { id: number; method: string; args: an
       const candidates = markers(p).filter((m) => a.types.includes(m.type) && (a.direction > 0 ? m.step > a.step : m.step < a.step));
       value = (a.direction > 0 ? candidates[0] : candidates.at(-1))?.step;
     } else if (message.method === 'forget') {
+      saveNow();
       for (const row of db.prepare('SELECT id FROM views').all()) if (String(row.id).split('+').includes(a.id)) db.prepare('DELETE FROM views WHERE id=?').run(String(row.id));
       for (const row of db.prepare('SELECT id FROM folds').all()) if (String(row.id).split('+').includes(a.id)) dropCheckpoint(String(row.id));
       cached = undefined;
@@ -675,7 +723,7 @@ parentPort!.on('message', async (message: { id: number; method: string; args: an
       // Derived blobs are disposable. Only rows of our own derived table are swept; captured
       // source blobs and harness paths are untouched.
       for (const sha of [...blobs.shas()]) if (!referenced.has(sha)) blobs.delete(sha);
-    } else if (message.method === 'close') { if (checkpointTimer) clearTimeout(checkpointTimer); try { if (resident && resident.saved < resident.rows) saveCheckpoint(); } catch { /* the next open rebuilds */ } if (background) background.cancelled = true; background = undefined; cached = undefined; resident = undefined; tail = undefined; db.close(); source.close(); }
+    } else if (message.method === 'close') { if (checkpointTimer) clearTimeout(checkpointTimer); try { saveNow(); if (resident && resident.saved < resident.rows) saveCheckpoint(); } catch { /* the next open rebuilds */ } if (background) background.cancelled = true; background = undefined; cached = undefined; resident = undefined; tail = undefined; db.close(); source.close(); }
     else throw new Error('Unknown history request');
     // The encoder owns this exact-sized buffer; transfer it instead of cloning the
     // page's object graph and re-encoding it on capture's event loop.
