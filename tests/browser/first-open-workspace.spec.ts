@@ -4,6 +4,7 @@ import { join, resolve, sep } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { App } from '../../apps/daemon/src/app.ts';
 import { startServer } from '../../apps/daemon/src/server.ts';
+import { useSyntheticHarnessHomes } from '../../scripts/synthetic-harness-homes.ts';
 
 async function startSession(harness: 'claude-code' | 'codex') {
   const scratch = mkdtempSync(join(tmpdir(), 'drishya-first-open-'));
@@ -139,3 +140,65 @@ test('a delayed workspace status stays with the session that requested it', asyn
     await fixture.close();
   }
 });
+
+// #542: the path a new session really takes. Home is already open, the harness creates its journal, discovery lists it and Home imports
+// it on click. Claude Code names its directory a few rows in, so it can be opened before that; Codex names it in its first row.
+for (const { width, harness } of [{ width: 1440, harness: 'claude-code' }, { width: 600, harness: 'codex' }] as const) {
+  test(`a brand-new ${harness} session opened from Home gets its repository without reopening at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const restoreHomes = useSyntheticHarnessHomes();
+    const scratch = mkdtempSync(join(tmpdir(), 'drishya-new-session-'));
+    const workspace = join(scratch, 'new repository');
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, 'repository-file.ts'), 'export const fixture = true;\n');
+    const identity = '54200000-0000-4000-8000-000000000003';
+    const now = new Date().toISOString();
+    const directory = harness === 'codex'
+      ? join(process.env.DRISHYA_CODEX_HOME!, 'sessions', ...now.slice(0, 10).split('-'))
+      : join(process.env.DRISHYA_CLAUDE_HOME!, 'projects', 'new-repository');
+    const journal = join(directory, harness === 'codex' ? `rollout-${now.slice(0, 19).replaceAll(':', '-')}-${identity}.jsonl` : `${identity}.jsonl`);
+    const append = (...rows: unknown[]) => appendFileSync(journal, rows.map(row => JSON.stringify(row) + '\n').join(''));
+    const app = new App(join(scratch, 'store'));
+    const server = await startServer({ app, port: 0, token: 'new-session-synthetic-test' });
+    try {
+      const target = new URL(server.launchUrl);
+      target.searchParams.set('experience', 'modern');
+      await page.goto(target.href);
+      const session = page.locator('.mh-session-open').filter({ hasText: 'A brand-new session' });
+      await expect(page.getByRole('button', { name: 'Settings' }).first()).toBeVisible();
+      await expect(session).toHaveCount(0);
+
+      mkdirSync(directory, { recursive: true });
+      if (harness === 'codex') {
+        append({ timestamp: now, type: 'session_meta', payload: { id: identity, cwd: workspace } },
+          { timestamp: now, type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'A brand-new session' }] } });
+      } else {
+        append({ type: 'queue-operation', operation: 'enqueue', sessionId: identity, timestamp: now },
+          { type: 'user', uuid: 'first-user', sessionId: identity, timestamp: now, message: { role: 'user', content: 'A brand-new session' } });
+      }
+      await session.click({ timeout: 20_000 });
+
+      const files = page.getByRole('complementary', { name: 'Repository files' });
+      const show = page.getByRole('button', { name: 'Show files', exact: true });
+      if (harness === 'codex') {
+        await page.getByRole('button', { name: 'Allow and open' }).click();
+      } else {
+        await expect(page.getByRole('region', { name: 'Harness prompt' })).toContainText('no workspace path was recorded');
+        append({ type: 'assistant', uuid: 'first-reply', sessionId: identity, timestamp: now, cwd: workspace, message: { role: 'assistant', content: [{ type: 'text', text: 'The directory is recorded now' }] } });
+      }
+      await page.waitForURL(url => url.hash.startsWith('#/r/'));
+      const opened = page.url();
+      if (!await files.isVisible()) await show.click();
+      if (harness === 'claude-code') await files.getByRole('button', { name: 'Enable workspace reading' }).click();
+      await expect(files.getByRole('treeitem', { name: 'repository-file.ts' })).toBeVisible();
+      expect(page.url()).toBe(opened);
+    } finally {
+      await server.close();
+      await app.close();
+      restoreHomes();
+      if (!resolve(scratch).startsWith(resolve(tmpdir()) + sep)) throw new Error('Unsafe test cleanup');
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+}
