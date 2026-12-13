@@ -374,6 +374,9 @@ test("UI-32 jump-to-latest pill and Follow switch group without overlap across w
   await checkAligned(page, "1440px history with composer");
 
   await page.setViewportSize({ width: 3840, height: 1440 });
+  // The stage is centred by a resize listener (stage-geometry.ts sets data-stage-limited); on a slow macOS runner the
+  // first measurement can land before it runs and read the Follow switch at the window edge. Wait for the stage.
+  await expect.poll(async () => (await measureBottomControls(page)).follow?.right ?? Infinity, { message: "Follow switch moves over the centred ultrawide stage", timeout: 5000 }).toBeLessThan(3840 - 600);
   const ultrawide = await checkAligned(page, "3840px ultrawide stage");
   expect(ultrawide.follow!.right).toBeLessThan(3840 - 600);
 

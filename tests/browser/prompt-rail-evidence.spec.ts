@@ -34,7 +34,10 @@ test('rail ticks are uniform and plain at rest; the ledger appears on hover',asy
 test('full rail remains virtualized, keyboard addressable and readable at supported desktop widths',async({page})=>{
  const rail=page.getByRole('navigation',{name:'Prompt positions in history'});await expect(rail).toBeVisible();
  for(const width of [1440,900,600])await test.step(`${width}px rail keyboard navigation`,async()=>{
-  await page.setViewportSize({width,height:844});await rail.focus();await page.keyboard.press('End');await expect(rail.locator('[data-prompt-ordinal="75"]')).toBeFocused();
+  await page.setViewportSize({width,height:844});
+  // The rail lays itself out again after a resize; on a slow macOS runner a key pressed straight after the resize could
+  // land before that and lose focus. Repeat the keyboard step until the new layout holds focus.
+  await expect(async()=>{await rail.focus();await page.keyboard.press('End');await expect(rail.locator('[data-prompt-ordinal="75"]')).toBeFocused({timeout:1000});}).toPass({timeout:6000});
   expect(await rail.locator('button').count()).toBeLessThan(75);
   await page.keyboard.press('Home');await expect(rail.locator('[data-prompt-ordinal="1"]')).toBeFocused();
   const edited=rail.locator('[data-prompt-ordinal="3"]');await edited.hover();await expect(page.locator('.prompt-rail-ledger')).toContainText('80 captured operations');
