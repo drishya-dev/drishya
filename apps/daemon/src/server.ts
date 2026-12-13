@@ -1,5 +1,6 @@
 import type { EmbedCodes } from './embed-auth.ts';
 import { consumeClaim } from './embed-private.ts';
+import { instanceProof } from './instance-proof.ts';
 import { PaneGrants, clearPaneCookie, paneCookie, paneTokensOf } from './pane-grants.ts';
 import { isPaneHost, type PaneHost } from './embed-host.ts';
 import { embedFailure, openEmbed, resolveEmbedRecording } from './embed-launch.ts';
@@ -364,6 +365,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 
       if (!url.pathname.startsWith('/v1/')) return serveStatic(uiDir, url.pathname, res);
       if (url.pathname === '/v1/health') return json(res, { ok: true, version: VERSION });
+      // A local command asks this server to prove it serves this data folder before it sends a claim (instance-proof.ts). The
+      // answer is for this server's own port, so it is useless to whoever listens elsewhere. Only a server that takes claims answers.
+      // Written as literal paths, which the security suite's route list reads.
+      if ((url.pathname === '/v1/proof' || url.pathname === '/v1/control/proof') && req.method === 'GET') {
+        res.setHeader('cache-control', 'no-store');
+        if (origin) throw new HttpError(403, 'a local command has no Origin');
+        const proof = opts.embedCodes || opts.onShutdownRequest ? await instanceProof(app.store.dataDir, port, url.searchParams.get('nonce')) : undefined;
+        if (!proof) throw new HttpError(404, 'no proof for this request');
+        return json(res, { proof });
+      }
       if (url.pathname === '/v1/session' && req.method === 'POST') {
         const bearer = /^Bearer\s+(\S+)$/.exec(req.headers.authorization ?? '')?.[1];
         if (!bearer || !(safeEqual(bearer, token) || consumeLaunchCode(bearer))) throw new HttpError(401, 'invalid launch token');

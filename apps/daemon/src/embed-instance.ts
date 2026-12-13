@@ -2,38 +2,24 @@
 // one through the single instance record (`<home>/serve.pid`, written by serve-lock.ts) and asks it for a one-use link.
 // Only when none runs does a launcher start one, detached. The record holds a pid, a port and a kind: no credential.
 import {spawn} from 'node:child_process';
-import {request} from 'node:http';
 import {rmSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import type {EmbedLaunch, EmbedSelection} from './embed-launch.ts';
 import {EmbedError, safeDetail, selection} from './embed-launch.ts';
 import {createClaim} from './embed-private.ts';
+import {provenConnection} from './instance-proof.ts';
 import {PaneGrants} from './pane-grants.ts';
 import type {PaneHost} from './embed-host.ts';
 import {readServeLock, serveLockPath, type ServeLockInfo} from './serve-lock.ts';
+import {ownsRecord, processFacts} from './stop.ts';
 
 export interface Instance {pid: number; port: number; kind?: ServeLockInfo['kind']}
-
-/** A GET to the instance's own health route. `refused` means nothing listens there: the record is stale whatever its pid says. */
-function probe(port: number, timeoutMs: number): Promise<'ok' | 'refused' | 'unresponsive'> {
-  return new Promise(resolve => {
-    const req = request({host: '127.0.0.1', port, path: '/v1/health', method: 'GET', timeout: timeoutMs, agent: false}, res => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => {if (chunks.length < 8) chunks.push(c);});
-      res.on('end', () => {
-        try {resolve(res.statusCode === 200 && JSON.parse(Buffer.concat(chunks).toString('utf8')).ok === true ? 'ok' : 'unresponsive');}
-        catch {resolve('unresponsive');}
-      });
-    });
-    req.on('timeout', () => {req.destroy(); resolve('unresponsive');});
-    req.on('error', (e: NodeJS.ErrnoException) => resolve(e.code === 'ECONNREFUSED' ? 'refused' : 'unresponsive'));
-    req.end();
-  });
-}
 
 /**
  * The running instance for this home, or undefined. A record whose process is gone, or whose port refuses connections, is
  * removed (a killed process on Windows never cleans up). With `waitMs`, a record still in its `starting` phase is awaited.
+ * Only a listener that proves it serves this folder is returned. One that does not is left alone and reported, unless the
+ * record's PID now belongs to another process: then the record is stale.
  */
 export async function findInstance(home: string, waitMs = 0): Promise<Instance | undefined> {
   const deadline = Date.now() + waitMs;
@@ -45,10 +31,12 @@ export async function findInstance(home: string, waitMs = 0): Promise<Instance |
       return undefined;
     }
     if (record.info.phase === 'listening' && record.info.port) {
-      const state = await probe(record.info.port, 2000);
-      if (state === 'ok') return {pid: record.info.pid, port: record.info.port, kind: record.info.kind};
-      if (state === 'refused') {pruneRecord(home, record.info.pid); return undefined;}
-      throw new EmbedError('EMBED_UNAVAILABLE', 'instance not answering');
+      const connection = await provenConnection(home, record.info.port, 2000);
+      if (connection.state === 'proven') {connection.close(); return {pid: record.info.pid, port: record.info.port, kind: record.info.kind};}
+      if (connection.state === 'refused') {pruneRecord(home, record.info.pid); return undefined;}
+      if (connection.state === 'unresponsive') throw new EmbedError('EMBED_UNAVAILABLE', 'instance not answering');
+      if (ownsRecord(record.info.startedAt, await processFacts(record.info.pid)) === 'recycled') {pruneRecord(home, record.info.pid); return undefined;}
+      throw new EmbedError('EMBED_UNAVAILABLE', 'listener not proven: run drishya stop');
     }
     if (Date.now() >= deadline) throw new EmbedError('EMBED_UNAVAILABLE', 'instance still starting');
     await sleep(100);
@@ -107,7 +95,12 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
   const idleMs = options.idleMs ?? 60_000, maxMs = options.maxMs ?? 15 * 60_000;
   if (!('app' in wanted)) selection(wanted);
   const claim = await createClaim(home);
+  let connection: Awaited<ReturnType<typeof provenConnection>> | undefined;
   try {
+    // Proved again here, on the connection that will carry the claim: the port may have changed hands since it was found.
+    connection = await provenConnection(home, instance.port, 5000);
+    if (connection.state !== 'proven') throw new EmbedError('EMBED_UNAVAILABLE', 'listener not proven: run drishya stop');
+    const proven = connection;
     const payload = JSON.stringify({claim: claim.nonce, ...wanted, ...(options.switch ? {switch: true} : {}), ...(options.host && !('app' in wanted) ? {host: options.host} : {})});
     return await new Promise<unknown>((resolve, reject) => {
       let settled = false, idle: ReturnType<typeof setTimeout> | undefined;
@@ -118,8 +111,7 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
       };
       const ceiling = setTimeout(() => finish(new EmbedError('IMPORT_IN_PROGRESS')), maxMs);
       const quiet = () => {clearTimeout(idle); idle = setTimeout(() => finish(new EmbedError('EMBED_UNAVAILABLE', 'instance went quiet')), idleMs);};
-      const req = request({host: '127.0.0.1', port: instance.port, path: '/v1/embed/open', method: 'POST', agent: false,
-        headers: {'content-type': 'application/json', 'content-length': Buffer.byteLength(payload)}}, res => {
+      const req = proven.send('/v1/embed/open', payload, res => {
         if (res.statusCode !== 200) {res.resume(); return finish(new EmbedError('EMBED_UNAVAILABLE', `instance refused ${res.statusCode}`));}
         let pending = '';
         res.setEncoding('utf8');
@@ -150,9 +142,8 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
       });
       req.on('error', () => finish(new EmbedError('EMBED_UNAVAILABLE')));
       quiet();
-      req.end(payload);
     });
-  } finally {await claim.release();}
+  } finally {if (connection?.state === 'proven') connection.close(); await claim.release();}
 }
 
 /** What the CLI, the hook and the MCP server use: find or start the one instance, then ask it. */
