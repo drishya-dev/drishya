@@ -141,7 +141,7 @@ try {
   await beat;
   stream.abort();
   await viewer;
-  const result = { label, workers, session: conversation.slice(0, 8), journalMb, phases, historyReads: historyMs.length, historyP95Ms: pct(historyMs, 0.95), rssMb: Math.round(process.memoryUsage().rss / 1048576) };
+  const result = { label, workers, session: conversation.slice(0, 8), journalMb, phases, historyReads: historyMs.length, historyP50Ms: pct(historyMs, 0.5), historyP95Ms: pct(historyMs, 0.95), rssMb: Math.round(process.memoryUsage().rss / 1048576) };
   console.log(JSON.stringify(result));
   writeFileSync(join(out, `${label}.json`), JSON.stringify(result, null, 2));
   await app.ingest.stopLive(id);
