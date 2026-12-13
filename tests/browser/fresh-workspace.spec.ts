@@ -1662,22 +1662,49 @@ test('a failed reader screen can recover by navigating to a healthy session',asy
 });
 
 
-test('finding membership reaches every operation with filters, exact opening and phone bounds',async({page})=>{
+test('finding membership shows distinguishing evidence and reaches every exact operation',async({page})=>{
   const journal=join(dir,'finding-members.jsonl'),rows:unknown[]=[{type:'session_meta',payload:{id:'finding-members',cwd:root}}];
-  for(let n=0;n<70;n++){rows.push({type:'response_item',payload:{type:'function_call',name:'exec_command',call_id:`member-${n}`,arguments:JSON.stringify({cmd:'npm test -- stable-command'})}});rows.push({type:'response_item',payload:{type:'function_call_output',call_id:`member-${n}`,output:JSON.stringify({output:n?'1 passed':'1 failed',metadata:{exit_code:n?0:1}})}});}
+  const command=`npm test -- stable-command ${'x'.repeat(520)} tail-marker`;
+  for(let n=0;n<70;n++){rows.push({type:'response_item',payload:{type:'function_call',name:'exec_command',call_id:`member-${n}`,arguments:JSON.stringify({cmd:command})}});rows.push({type:'response_item',payload:{type:'function_call_output',call_id:`member-${n}`,output:JSON.stringify({output:n?'1 passed':'1 failed',metadata:{exit_code:n?0:1}})}});}
+  const path='src/shared/config.ts';
+  const editTimes=['2026-10-18T12:00:01Z','2026-10-18T12:00:02Z'];
+  for(const [n,timestamp] of editTimes.entries()){
+    const call_id=`member-edit-${n}`;
+    rows.push({timestamp,type:'response_item',payload:{type:'custom_tool_call',name:'apply_patch',call_id,input:`*** Begin Patch\n*** Update File: ${path}\n@@\n-prior\n+change ${n}\n*** End Patch`}});
+    rows.push({timestamp,type:'response_item',payload:{type:'custom_tool_call_output',call_id,output:n?'Error: patch did not apply':`Success. Updated the following files:\nM ${path}`}});
+  }
   writeFileSync(journal,rows.map(row=>JSON.stringify(row)).join('\n')+'\n');const {recordingId:id}=await app.ingest.importSource('codex',journal);
   const findings=await app.history.reviewInsights(id),finding=findings.findings.find(item=>item.kind==='repeated-command')!;
+  const changes=await app.history.findingMembers(id,'missing-change');expect(changes.total).toBe(2);
   const endpoint=`${server.url}/v1/recordings/${id}/finding-members?key=${encodeURIComponent(finding.key)}`;
   expect((await page.request.get(endpoint)).status()).toBe(401);
   const headers={authorization:`Bearer ${server.token}`};expect((await page.request.get(endpoint+'&page=-1',{headers})).status()).toBe(400);expect((await page.request.get(endpoint+'&page=0.5',{headers})).status()).toBe(400);expect((await page.request.get(endpoint+'&q='+encodeURIComponent('x'.repeat(201)),{headers})).status()).toBe(400);
   expect((await (await page.request.get(endpoint+'&page=2',{headers})).json()).items).toHaveLength(20);
   await page.goto(server.launchUrl);await expect(page.locator('.home')).toBeVisible();await page.goto(`${server.url}/?experience=modern&motion=0#/r/${id}`);await expect(page.locator('.history')).toBeVisible();
   await page.keyboard.press('Control+k');const nav=page.getByRole('dialog',{name:'Navigate workspace',exact:true});await nav.getByRole('combobox').fill('Review findings');await nav.getByRole('option').filter({hasText:'Review findings'}).click();
-  const dialog=page.getByRole('dialog',{name:'Review findings',exact:true});await dialog.getByRole('button',{name:'Inspect all 70 operations',exact:true}).click();await expect(dialog.locator('.finding-member')).toHaveCount(25);
+  const dialog=page.getByRole('dialog',{name:'Review findings',exact:true});await dialog.getByRole('button',{name:'Inspect all 70 operations',exact:true}).click();const members=dialog.locator('.finding-member');await expect(members).toHaveCount(25);
+  await expect(dialog.getByText(command,{exact:true})).toHaveCount(1);
+  await expect(members.first()).not.toContainText('stable-command');
+  await expect(members.first()).toContainText('Failed tool outcome');
+  await expect(members.nth(1)).toContainText('Tool returned');
   await dialog.getByRole('button',{name:'Next members',exact:true}).click();await expect(dialog.getByText('Page 2 of 3 · up to 25 per page',{exact:true})).toBeVisible();await dialog.getByRole('button',{name:'Next members',exact:true}).click();await expect(dialog.locator('.finding-member')).toHaveCount(20);
-  const filter=dialog.getByRole('searchbox',{name:'Filter finding members',exact:true});await filter.fill('no such member');await expect(dialog.locator('.finding-member')).toHaveCount(0);await filter.fill('');await expect(dialog.locator('.finding-member')).toHaveCount(25);
-  for(const width of [1440,390]){await page.setViewportSize({width,height:900});expect(await dialog.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);await page.screenshot({path:resolve(`.local/finding-members-${width}.png`)});}
-  await dialog.getByRole('button',{name:'← Findings',exact:true}).click();await expect(dialog.getByRole('button',{name:'Inspect all 70 operations',exact:true})).toBeFocused();await dialog.getByRole('button',{name:'Inspect all 70 operations',exact:true}).click();await dialog.getByRole('button',{name:'Open action ↗',exact:true}).first().click();await expect(dialog).toHaveCount(0);await expect(page.getByRole('region',{name:'Operation detail',exact:true})).toContainText('stable-command');
+  const filter=dialog.getByRole('searchbox',{name:'Filter finding members',exact:true});await filter.fill('no such member');await expect(dialog.locator('.finding-member')).toHaveCount(0);await filter.fill('tail-marker');await expect(dialog.locator('.finding-member')).toHaveCount(25);await filter.fill('');await expect(filter).toHaveValue('');
+  for(const width of [1440,600]){await page.setViewportSize({width,height:900});expect(await dialog.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);await page.screenshot({path:resolve(`.local/finding-members-${width}.png`)});}
+  await dialog.getByRole('button',{name:'← Findings',exact:true}).click();await expect(dialog.getByRole('button',{name:'Inspect all 70 operations',exact:true})).toBeFocused();
+  await dialog.getByLabel('Finding category').selectOption('missing-change');
+  const inspectChanges=dialog.getByRole('button',{name:'Inspect all 2 operations',exact:true});
+  await expect(inspectChanges).toBeVisible();await inspectChanges.click();
+  await expect(members).toHaveCount(2);
+  for(const [n,timestamp] of editTimes.entries()){
+    const row=members.nth(n);
+    expect((await row.innerText()).split(path)).toHaveLength(2);
+    await expect(row.getByText(`Observation ${changes.items[n]!.sequence}`,{exact:true})).toBeVisible();
+    await expect(row.locator('time')).toHaveAttribute('datetime',timestamp);
+    await expect(row).toContainText(n ? 'Failed tool outcome' : 'Tool returned');
+  }
+  await members.last().getByRole('button',{name:'Open action ↗',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(`article.selected[data-op-id="${changes.items[1]!.operationId}"]`).getByRole('region',{name:'Operation detail',exact:true})).toBeVisible();
 });
 
 
