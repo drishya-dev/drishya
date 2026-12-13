@@ -8,7 +8,7 @@
 // Only sizes, counts, timings and 8-character id prefixes are printed. Nothing from a journal is.
 //
 //   pnpm ui:build
-//   node scripts/bench-live-steps.ts [--runs 3] [--steps 30] [--no-burst] [--label main] <journal...>
+//   node scripts/bench-live-steps.ts [--runs 3] [--steps 30] [--no-burst] [--gap ms] [--phases] [--label main] <journal...>
 import assert from 'node:assert/strict';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -36,6 +36,8 @@ async function daemon() {
   const { startServer } = await import('../apps/daemon/src/server.ts');
   const app = new App(process.env.DRISHYA_HOME!);
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  const commits: number[] = [];
+  app.ingest.on('change', () => commits.push(performance.timeOrigin + performance.now()));
   process.on('message', async (m: { id: number; type: string; adapterId?: string; path?: string; recordingId?: string }) => {
     try {
       let value: unknown;
@@ -50,7 +52,7 @@ async function daemon() {
         server = await startServer({ app, port: 0 });
         value = { url: server.launchUrl };
       } else if (m.type === 'sample') {
-        value = { rssMiB: process.memoryUsage.rss() / 1048576, observations: app.store.countObservations(m.recordingId!) };
+        value = { rssMiB: process.memoryUsage.rss() / 1048576, observations: app.store.countObservations(m.recordingId!), commits: commits.splice(0) };
       } else if (m.type === 'close') {
         if (server) await server.close();
         await app.close();
@@ -239,7 +241,10 @@ async function measure(source: string) {
     const sourceBytes = statSync(copy).size;
     const env: NodeJS.ProcessEnv = { ...process.env, DRISHYA_HOME: join(dir, 'data') };
     for (const key of ['DRISHYA_CODEX_HOME', 'CODEX_HOME', 'DRISHYA_CLAUDE_HOME', 'DRISHYA_ANTIGRAVITY_HOME', 'DRISHYA_ANTIGRAVITY_CONFIG']) env[key] = join(dir, 'empty-home', key);
-    child = fork(self, ['--daemon'], { env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    if (has('--phases')) env.DRISHYA_HISTORY_TIMING = '1';
+    // The history worker's own timings (--phases only) stay in an ignored local log: numbers and method names.
+    const log = has('--phases') ? openSync(resolve('.local', 'perf3', 'daemon.log'), 'w') : 'ignore';
+    child = fork(self, ['--daemon'], { env, stdio: ['ignore', 'ignore', log, 'ipc'] });
     const daemonApi = client(child);
     await daemonApi.ready;
     const imported = await daemonApi.call<{ recordingId: string; importMs: number; observations: number }>('import', { adapterId: harness, path: copy });
@@ -247,6 +252,8 @@ async function measure(source: string) {
 
     browser = await chromium.launch({ channel: process.env.DRISHYA_BROWSER_CHANNEL || undefined });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' });
+    // --phases adds the product's own developer probe (notice, data, paint) and request timings, to place a slow step.
+    if (has('--phases')) await page.addInitScript(() => localStorage.setItem('drishya.liveProbe', '1'));
     await page.goto(url);
     await page.waitForSelector('.mh-session-list, .mh-results, .home', { timeout: 60_000 });
     await page.evaluate(id => { location.hash = `#/r/${id}`; }, imported.recordingId);
@@ -271,8 +278,8 @@ async function measure(source: string) {
       await cdp.send('HeapProfiler.collectGarbage');
       const heap = await cdp.send('Runtime.getHeapUsage') as { usedSize: number };
       const dom = await page.evaluate(() => document.querySelectorAll('*').length);
-      const d = await daemonApi.call<{ rssMiB: number; observations: number }>('sample', { recordingId: imported.recordingId });
-      return { heapMiB: heap.usedSize / 1048576, domNodes: dom, daemonRssMiB: d.rssMiB, observations: d.observations };
+      const d = await daemonApi.call<{ rssMiB: number; observations: number; commits: number[] }>('sample', { recordingId: imported.recordingId });
+      return { heapMiB: heap.usedSize / 1048576, domNodes: dom, daemonRssMiB: d.rssMiB, observations: d.observations, commits: d.commits };
     };
 
     const shape = shapeOf(harness, copy);
@@ -297,7 +304,16 @@ async function measure(source: string) {
       const inputs = [...byPress.values()];
       while (inputs.length < sent) inputs.push(16); // presses below the 16 ms reporting threshold
       for (const f of data.frames.filter(f => f.start + f.ms >= appendAt)) for (const s of f.scripts) { const a = attribution.get(s.name) ?? { ms: 0, layout: 0, n: 0 }; a.ms += s.ms; a.layout += s.layout; a.n++; attribution.set(s.name, a); }
-      return { bytes: Buffer.byteLength(text), visibleMs: visibleAt === null ? null : visibleAt - appendAt, longTasks: during, inputs, ...(await memory()) };
+      const { commits, ...used } = await memory();
+      const phases = has('--phases') ? await page.evaluate(since => ({
+        marks: (window.__drishyaLiveProbe ?? []).filter(m => m.at >= since).map(m => [m.kind, Math.round(m.at - since)] as const),
+        requests: (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
+          .map(e => ({ path: new URL(e.name).pathname.replace(/rec_[0-9a-z]+/g, 'REC').replace(/[0-9a-f]{16,}/g, 'ID'), start: Math.round(performance.timeOrigin + e.startTime - since), end: Math.round(performance.timeOrigin + e.responseEnd - since), bytes: e.encodedBodySize }))
+          .filter(e => e.path.startsWith('/v1/') && e.start >= 0),
+      }), appendAt) : undefined;
+      if (has('--phases')) await page.evaluate(() => performance.clearResourceTimings());
+      const committed = commits.filter(c => c >= appendAt).map(c => Math.round(c - appendAt));
+      return { bytes: Buffer.byteLength(text), visibleMs: visibleAt === null ? null : visibleAt - appendAt, longTasks: during, inputs, ...used, ...(phases ? { phases: { committed, ...phases } } : {}) };
     };
 
     const steps = Number(arg('--steps', '30'));
@@ -306,6 +322,8 @@ async function measure(source: string) {
     for (let i = 0; i < steps; i++) {
       const token = `perf3x${i}q`;
       results.push(await step(token, turn(harness, shape, token, SIZES[i % SIZES.length]!)));
+      // An extra pause between steps, for work the daemon puts off until appends stop (--gap 1000 lands on it).
+      await sleep(Number(arg('--gap', '0')));
     }
     let burst: Awaited<ReturnType<typeof step>> | undefined;
     if (!has('--no-burst')) {
@@ -330,7 +348,7 @@ async function measure(source: string) {
     };
     const detail = {
       summary,
-      steps: results.map(r => ({ bytes: r.bytes, visibleMs: r.visibleMs === null ? null : round(r.visibleMs), inputMax: round(max(r.inputs)), longTaskMax: round(max(r.longTasks)), heapMiB: round(r.heapMiB), domNodes: r.domNodes, daemonRssMiB: round(r.daemonRssMiB), observations: r.observations })),
+      steps: results.map(r => ({ phases: r.phases, bytes: r.bytes, visibleMs: r.visibleMs === null ? null : round(r.visibleMs), inputMax: round(max(r.inputs)), longTaskMax: round(max(r.longTasks)), heapMiB: round(r.heapMiB), domNodes: r.domNodes, daemonRssMiB: round(r.daemonRssMiB), observations: r.observations })),
       // Script time inside long animation frames during the appends, largest first: where to look if a target fails.
       attribution: [...attribution].sort((a, b) => b[1].ms - a[1].ms).slice(0, 20).map(([name, a]) => ({ name, ms: round(a.ms), layoutMs: round(a.layout), n: a.n })),
     };
@@ -351,7 +369,7 @@ else if (has('--worker')) {
   process.exit(0);
 } else {
   const runs = Number(arg('--runs', '3')), label = arg('--label', 'main');
-  const valued = ['--runs', '--steps', '--label'];
+  const valued = ['--runs', '--steps', '--label', '--gap'];
   const sources = process.argv.slice(2).filter((v, i, all) => !v.startsWith('--') && !valued.includes(all[i - 1] ?? ''));
   assert.ok(sources.length > 0 && Number.isSafeInteger(runs) && runs >= 1 && runs <= 10, 'usage: node scripts/bench-live-steps.ts [--runs 3] [--steps 30] [--no-burst] [--label main] <journal...>');
   const out = resolve('.local', 'perf3');
@@ -361,7 +379,7 @@ else if (has('--worker')) {
   for (const source of sources) {
     const id = basename(source).match(/[0-9a-f]{8}(?=-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[^_]*$)/)?.[0] ?? 'source';
     for (let run = 1; run <= runs; run++) {
-      const forwarded = ['--steps', arg('--steps', '30'), ...(has('--no-burst') ? ['--no-burst'] : [])];
+      const forwarded = ['--steps', arg('--steps', '30'), ...(has('--no-burst') ? ['--no-burst'] : []), ...(has('--phases') ? ['--phases'] : []), '--gap', arg('--gap', '0')];
       const text = await new Promise<string>((ok, fail) => {
         const child = spawn(process.execPath, [self, '--worker', '--source', resolve(source), ...forwarded], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
         let stdout = '', stderr = '';

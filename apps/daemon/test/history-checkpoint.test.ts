@@ -57,6 +57,43 @@ const folds = (home: string) => {
 };
 const reopen = (home: string) => { const app = new App(home); apps.push(app); return app; };
 
+/** Whether the saved copy of the view holds this recorded sentence yet. */
+const isSaved = (home: string, text: string) => {
+  const db = new DatabaseSync(join(home, 'history', 'index.db'), { readOnly: true });
+  try { return !!db.prepare("SELECT 1 FROM items WHERE kind='prose' AND instr(body, ?) > 0").get(text); } finally { db.close(); }
+};
+
+describe('the saved copy of a large view after an append (PERF-3)', { timeout: 60_000 }, () => {
+  async function appended(quietMs: string) {
+    const before = process.env.DRISHYA_SAVE_QUIET_MS;
+    process.env.DRISHYA_SAVE_QUIET_MS = quietMs;
+    try {
+      const f = await remembered();
+      const app = reopen(f.home);
+      await app.history.page(f.recordingId, { count: 64 });
+      appendFileSync(f.journal, turns(8, 11));
+      await app.ingest.sync(f.recordingId);
+      const page = await app.history.page(f.recordingId, { count: 64 });
+      expect(page.projection.prose.some((p) => p.text === 'answer 10')).toBe(true);
+      return { ...f, app, page };
+    } finally { if (before === undefined) delete process.env.DRISHYA_SAVE_QUIET_MS; else process.env.DRISHYA_SAVE_QUIET_MS = before; }
+  }
+
+  it('answers before the copy is written, serves the new artifacts, and writes the copy on close', async () => {
+    const f = await appended('600000');
+    expect(isSaved(f.home, 'answer 10')).toBe(false);
+    const artifact = f.page.projection.artifacts.at(-1)!;
+    expect((await f.app.history.artifact(f.recordingId, artifact.id, 0, 10)).artifact.id).toBe(artifact.id);
+    await apps.splice(apps.indexOf(f.app), 1)[0]!.close();
+    expect(isSaved(f.home, 'answer 10')).toBe(true);
+  });
+
+  it('writes the copy once appends pause', async () => {
+    const f = await appended('50');
+    await expect.poll(() => isSaved(f.home, 'answer 10'), { timeout: 15_000 }).toBe(true);
+  });
+});
+
 describe('the remembered fold', { timeout: 60_000 }, () => {
   it('is written once the whole view is ready', async () => {
     const f = await remembered();
