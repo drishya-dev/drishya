@@ -58,4 +58,9 @@ longest stall was not.
 
 ## Checks
 
-CHECKS
+- **Same output, real journals.** Stored by the workers and by the daemon thread into separate homes, then compared row by row once task logs were drained: Claude Code `afb7e9bb` (1,034 rows), Codex `01a0ae7c` (580), Antigravity `99ef88f8` (45,841) and `fc41972f` (15,600): no difference.
+- **From-zero rebuild = live result**, followed with 200 lines appended: `fc41972f` (2,769 operations) and `99ef88f8` (8,802): no differing value outside revision fields.
+- **600 and 1440 px**, followed while growing: Claude Code `afb7e9bb`, Codex `01a0ae7c`, Antigravity `fc41972f`: rendered, no page error, alert or horizontal overflow.
+- **Restart and fault cases for Antigravity:** worker ended between reads and killed mid-read (no lost or repeated step), failing read with Retry, followed session after a killed worker, locked database, rescan, removed journal.
+- typecheck; 322 test files (2,166 passed, 2 skipped); security (816 passed); `package:verify`; both builds; demo bundle unchanged; `check:real -- antigravity` and `-- antigravity-live`.
+- Browser specs (10 files, Edge): 25 of 26 passed; `b2-live` reader anchor was off by 1 px once and passed 3 of 3 alone. The full suite is left to CI.
