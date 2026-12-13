@@ -1,3 +1,4 @@
+import {spawn} from 'node:child_process';
 import {mkdtemp, readdir, rm} from 'node:fs/promises';
 import {existsSync, mkdirSync, utimesSync, writeFileSync} from 'node:fs';
 import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http';
@@ -149,3 +150,60 @@ it('a port outside 1-65535 in the record is not a port', async () => {
     expect(readServeLock(home)?.info.port).toBe(65_535);
   } finally {await rm(home, {recursive: true, force: true});}
 });
+
+/** An instance of `home` that holds every proof for `holdMs` (a long import), then answers; it records the claims it gets. */
+async function busy(home: string, holdMs: number) {
+  const claims: string[] = [];
+  const server = createServer((req, res) => {
+    if (req.url!.startsWith('/v1/proof')) {setTimeout(() => proves(home, req, res), holdMs); return;}
+    let body = '';
+    req.on('data', chunk => {body += chunk;});
+    req.on('end', () => {
+      claims.push((JSON.parse(body) as {claim: string}).claim);
+      const port = req.socket.localPort!;
+      res.end(JSON.stringify({result: {url: `http://127.0.0.1:${port}/?embed=1&recording=rec_aaaaaaaa#launch=` + 'a'.repeat(43), port, recordingId: 'rec_aaaaaaaa', mode: 'top-level'}}) + '\n');
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanups.push(() => new Promise<void>(resolve => {server.closeAllConnections(); server.close(() => resolve());}));
+  return {port: (server.address() as {port: number}).port, claims};
+}
+
+it('an instance too busy to answer for seconds is waited for, and then gets the claim', async () => {
+  const home = await scratch(), {port, claims} = await busy(home, 4000);
+  listening(home, port);
+  const instance = (await findInstance(home))!;
+  expect(instance).toMatchObject({port});
+  expect(await askInstance(instance, home, {sessionId: 'rec_aaaaaaaa'})).toMatchObject({port, recordingId: 'rec_aaaaaaaa'});
+  expect(claims).toHaveLength(1);
+}, 60_000);
+
+it('one that never answers fails as busy after the wait, keeps its record and is sent nothing', async () => {
+  const home = await scratch(), {port, claims} = await busy(home, 10 * 60_000);
+  listening(home, port);
+  const started = Date.now();
+  await expect(findInstance(home)).rejects.toThrow('instance is busy');
+  expect(Date.now() - started).toBeGreaterThanOrEqual(14_000);
+  expect(existsSync(serveLockPath(home))).toBe(true);
+  expect(claims).toEqual([]);
+}, 60_000);
+
+it('nothing is waited for when the record is stale: a dead process, a refused port, or a PID another program took', async () => {
+  const home = await scratch(), {port} = await busy(home, 10 * 60_000);
+  const quick = async () => {
+    const started = Date.now();
+    expect(await findInstance(home)).toBeUndefined();
+    expect(existsSync(serveLockPath(home))).toBe(false);
+    expect(Date.now() - started).toBeLessThan(10_000); // far inside the 15 s wait; reading process facts takes a while on Windows
+  };
+  listening(home, port, 2 ** 22 + 12345);
+  await quick();
+  const gone = await standIn(home, 100, 0, false);
+  await new Promise<void>(resolve => {gone.server.closeAllConnections(); gone.server.close(() => resolve());});
+  listening(home, gone.port);
+  await quick();
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'ignore'});
+  cleanups.push(() => {other.kill();});
+  record(home, {pid: other.pid, port, startedAt: '2020-01-01T00:00:00.000Z', phase: 'listening', kind: 'embed-worker'});
+  await quick();
+}, 60_000);

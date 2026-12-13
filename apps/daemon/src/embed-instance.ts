@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import type {EmbedLaunch, EmbedSelection} from './embed-launch.ts';
 import {EmbedError, safeDetail, selection} from './embed-launch.ts';
 import {createClaim} from './embed-private.ts';
-import {provenConnection} from './instance-proof.ts';
+import {provenConnection, type Connection} from './instance-proof.ts';
 import {PaneGrants} from './pane-grants.ts';
 import type {PaneHost} from './embed-host.ts';
 import {readServeLock, serveLockPath, type ServeLockInfo} from './serve-lock.ts';
@@ -16,13 +16,28 @@ import {ownsRecord, processFacts} from './stop.ts';
 export interface Instance {pid: number; port: number; kind?: ServeLockInfo['kind']}
 
 /**
+ * A live instance can be too busy to answer for seconds (an import on a slow machine), so a silent one is asked again until
+ * the budget ends. One that refuses or answers wrongly is not waited for.
+ */
+const BUSY_MS = 15_000, FIRST_TRY_MS = 2_000, BUSY = 'instance is busy: try again in a moment';
+async function proveWhenFree(home: string, port: number, until: number): Promise<Connection> {
+  for (;;) {
+    const connection = await provenConnection(home, port, Math.max(FIRST_TRY_MS, until - Date.now()));
+    if (connection.state !== 'unresponsive' || Date.now() >= until) return connection;
+    await sleep(250);
+  }
+}
+
+/**
  * The running instance for this home, or undefined. A record whose process is gone, or whose port refuses connections, is
  * removed (a killed process on Windows never cleans up). With `waitMs`, a record still in its `starting` phase is awaited.
  * Only a listener that proves it serves this folder is returned. One that does not is left alone and reported, unless the
- * record's PID now belongs to another process: then the record is stale.
+ * record's PID now belongs to another process: then the record is stale. A silent instance whose PID is still its own is
+ * waited for, for 15 s or for `waitMs` if that is longer.
  */
 export async function findInstance(home: string, waitMs = 0): Promise<Instance | undefined> {
-  const deadline = Date.now() + waitMs;
+  const deadline = Date.now() + waitMs, patience = Date.now() + Math.max(waitMs, BUSY_MS);
+  let silent = false;
   for (;;) {
     const record = readServeLock(home);
     if (!record) return undefined;
@@ -31,12 +46,18 @@ export async function findInstance(home: string, waitMs = 0): Promise<Instance |
       return undefined;
     }
     if (record.info.phase === 'listening' && record.info.port) {
-      const connection = await provenConnection(home, record.info.port, 2000);
+      // The first try is short, so a record whose PID another program took is noticed at once; after it, one long wait.
+      const connection = await provenConnection(home, record.info.port, silent ? Math.max(FIRST_TRY_MS, patience - Date.now()) : FIRST_TRY_MS);
       if (connection.state === 'proven') {connection.close(); return {pid: record.info.pid, port: record.info.port, kind: record.info.kind};}
       if (connection.state === 'refused') {pruneRecord(home, record.info.pid); return undefined;}
-      if (connection.state === 'unresponsive') throw new EmbedError('EMBED_UNAVAILABLE', 'instance not answering');
-      if (ownsRecord(record.info.startedAt, await processFacts(record.info.pid)) === 'recycled') {pruneRecord(home, record.info.pid); return undefined;}
-      throw new EmbedError('EMBED_UNAVAILABLE', 'listener not proven: run drishya stop');
+      if (connection.state === 'unproven' || !silent) {
+        if (ownsRecord(record.info.startedAt, await processFacts(record.info.pid)) === 'recycled') {pruneRecord(home, record.info.pid); return undefined;}
+        if (connection.state === 'unproven') throw new EmbedError('EMBED_UNAVAILABLE', 'listener not proven: run drishya stop');
+        silent = true;
+      }
+      if (Date.now() >= patience) throw new EmbedError('EMBED_UNAVAILABLE', BUSY);
+      await sleep(250);
+      continue; // the record is read again: the instance may have ended meanwhile
     }
     if (Date.now() >= deadline) throw new EmbedError('EMBED_UNAVAILABLE', 'instance still starting');
     await sleep(100);
@@ -94,13 +115,16 @@ export interface AskOptions {idleMs?: number; maxMs?: number; /** Tell the open 
 export async function askInstance(instance: Instance, home: string, wanted: EmbedSelection | {app: true}, options: AskOptions = {}): Promise<unknown> {
   const idleMs = options.idleMs ?? 60_000, maxMs = options.maxMs ?? 15 * 60_000;
   if (!('app' in wanted)) selection(wanted);
-  const claim = await createClaim(home);
-  let connection: Awaited<ReturnType<typeof provenConnection>> | undefined;
+  let connection: Connection | undefined, claim: Awaited<ReturnType<typeof createClaim>> | undefined;
   try {
     // Proved again here, on the connection that will carry the claim: the port may have changed hands since it was found.
-    connection = await provenConnection(home, instance.port, 5000);
-    if (connection.state !== 'proven') throw new EmbedError('EMBED_UNAVAILABLE', 'listener not proven: run drishya stop');
+    // It gets the request's own quiet period: the instance may have become busy since.
+    connection = await proveWhenFree(home, instance.port, Date.now() + Math.max(BUSY_MS, idleMs));
+    if (connection.state !== 'proven') throw new EmbedError('EMBED_UNAVAILABLE',
+      connection.state === 'unresponsive' ? BUSY : connection.state === 'refused' ? 'instance not answering' : 'listener not proven: run drishya stop');
     const proven = connection;
+    // Made only now: it is good for 30 s, which a wait for a busy instance could use up.
+    claim = await createClaim(home);
     const payload = JSON.stringify({claim: claim.nonce, ...wanted, ...(options.switch ? {switch: true} : {}), ...(options.host && !('app' in wanted) ? {host: options.host} : {})});
     return await new Promise<unknown>((resolve, reject) => {
       let settled = false, idle: ReturnType<typeof setTimeout> | undefined;
@@ -143,7 +167,7 @@ export async function askInstance(instance: Instance, home: string, wanted: Embe
       req.on('error', () => finish(new EmbedError('EMBED_UNAVAILABLE')));
       quiet();
     });
-  } finally {if (connection?.state === 'proven') connection.close(); await claim.release();}
+  } finally {if (connection?.state === 'proven') connection.close(); await claim?.release();}
 }
 
 /** What the CLI, the hook and the MCP server use: find or start the one instance, then ask it. */
