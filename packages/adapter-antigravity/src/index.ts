@@ -150,6 +150,10 @@ async function scan(path: string, previous?: Inspection): Promise<{ result: Scan
   }
 }
 
+const rootsOf = new WeakMap<Adapter['createParser'], string[]>();
+/** #611: where an adapter made here reads from, so an ingest worker can run the same reader; undefined for any other adapter, or one whose parser was replaced. */
+export const antigravityRoots = (adapter: Adapter): string[] | undefined => rootsOf.get(adapter.createParser);
+
 export function createAntigravityAdapter(roots = defaultRoots()): Adapter & { diagnostics(): { code: string; message: string }[]; identity(path: string): string; readPath(path: string): Promise<string> } {
   const metadata = new Map<string, Summary>();
   const selected = new Map<string, string>();
@@ -231,7 +235,7 @@ export function createAntigravityAdapter(roots = defaultRoots()): Adapter & { di
     }
     metadata.set(id, chooseSummary(id, cached.values.get(id) ?? metadata.get(id), scan));
   }
-  return {
+  const adapter: ReturnType<typeof createAntigravityAdapter> = {
     descriptor,
     diagnostics: () => diagnostics,
     identity(path) { return locate(path).id; },
@@ -349,6 +353,8 @@ export function createAntigravityAdapter(roots = defaultRoots()): Adapter & { di
     },
     sniff(head) { return head.some(value => { const row = object(value); return Number.isSafeInteger(row.step_index) && typeof row.source === 'string' && typeof row.type === 'string' && Array.isArray(row.tool_calls); }); },
   };
+  rootsOf.set(adapter.createParser, roots);
+  return adapter;
 }
 
 export const antigravityAdapter = createAntigravityAdapter();

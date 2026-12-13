@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { claudeAdapter } from '@drishya/adapter-claude';
 import { claudeContinuation } from '../../adapter-claude/src/continuation.ts';
 import { codexAdapter } from '@drishya/adapter-codex';
-import { antigravityAdapter } from '@drishya/adapter-antigravity';
+import { antigravityAdapter, antigravityRoots } from '@drishya/adapter-antigravity';
 import {
   headRecords,
   initialCursor,
@@ -26,8 +26,8 @@ import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
 import { beginTask, errorFields, reportDiagnostic } from '@drishya/contracts';
 import { retryBusy } from '@drishya/store';
 import { ProjectionFold, projectionDigest, reduce, REDUCER_VERSION } from '@drishya/projection';
-import { gap, MAX_RECORD_BYTES, readSource, type ReadResult } from './read-source.ts';
-export { readSource, type ReadContext, type ReadResult } from './read-source.ts';
+import { gap, MAX_RECORD_BYTES, readSource, restoreCheckpoints, sealedAdapterCheckpoint, type ReadResult } from './read-source.ts';
+export { readSource, restoreCheckpoints, sealedAdapterCheckpoint, type ReadContext, type ReadResult } from './read-source.ts';
 import type { SourceRow, Store } from '@drishya/store';
 
 export { SourceWatch, defaultWatchRoots, type WatchRoot } from './source-watch.ts';
@@ -41,16 +41,30 @@ export const defaultAdapters = (): Adapter[] => [claudeAdapter, codexAdapter, an
  */
 export interface RemoteReader {
   read(request: RemoteReadRequest): Promise<ReadResult>;
+  /** #611: the companion files of a recording, asked of a reader that keeps state about its journals (and keeps it in the worker). */
+  sourceSet(request: RemoteSourceRequest): Promise<{ companions: { path: string; agentId?: string }[] }>;
+  /** #611: whether the journal such a reader would read for this path is a file; a missing one throws with its code. */
+  check(request: RemoteSourceRequest): Promise<boolean>;
   /** Drops parser state for these sources; `fresh` replaces it with an unprimed parser, as a rescan from the start needs. */
-  reset(recordingId: string, adapterId: string, sourceIds: string[], fresh: boolean): Promise<void>;
+  reset(recordingId: string, reader: WorkerReader, sourceIds: string[], fresh: boolean): Promise<void>;
   /** The recording is being deleted: its parsers and any cached state go. */
   forget(recordingId: string, sourceIds: string[]): Promise<void>;
 }
-export interface RemoteReadRequest { adapterId: string; recordingId: string; sourceId: string; live: boolean; turnBytes: number | undefined; acceptUnterminated: boolean; observedAt: string }
+/** What a worker needs to run the same reader as this thread would. */
+export interface WorkerReader { adapterId: string; roots?: string[] }
+export interface RemoteSourceRequest extends WorkerReader { recordingId: string; path: string }
+export interface RemoteReadRequest extends WorkerReader { recordingId: string; sourceId: string; live: boolean; turnBytes: number | undefined; acceptUnterminated: boolean; observedAt: string }
 
 const BUILT_IN_PARSERS = new Set<unknown>([claudeAdapter.createParser, codexAdapter.createParser]);
-/** The Claude Code and Codex readers keep no state outside their parsers, so a worker can run them as they are. */
-export const isBuiltInReader = (adapter: Adapter) => BUILT_IN_PARSERS.has(adapter.createParser) && !adapter.readPath && !adapter.checkpoint && !adapter.restoreCheckpoint;
+/**
+ * Undefined when only this thread can run the adapter. The Claude Code and Codex readers keep no state outside their
+ * parsers; an Antigravity reader keeps what it learned about its journals, so all of its file work goes to the worker (#611).
+ */
+export const workerReader = (adapter: Adapter): WorkerReader | undefined => {
+  if (BUILT_IN_PARSERS.has(adapter.createParser) && !adapter.readPath && !adapter.checkpoint && !adapter.restoreCheckpoint) return { adapterId: adapter.descriptor.id };
+  const roots = antigravityRoots(adapter);
+  return roots ? { adapterId: adapter.descriptor.id, roots } : undefined;
+};
 
 /** Observations a resident fold appends in one go; a bigger backlog is rebuilt in one ordered read instead. */
 const FOLD_BATCH = 5000;
@@ -172,6 +186,17 @@ export class Ingestor extends EventEmitter {
   private remote?: RemoteReader;
   /** #603: from now on, built-in readers' sources are read by `remote` (undefined: here again). */
   useRemoteReader(remote: RemoteReader | undefined): void { this.remote = remote; }
+  /** #611: set when this reader's journal work belongs to a worker and it keeps state there, so this thread must not do any of it. */
+  private stateful(adapter: Adapter): WorkerReader | undefined {
+    const reader = this.remote && workerReader(adapter);
+    return reader?.roots ? reader : undefined;
+  }
+  /** The journal the adapter would read for this path: throws when it is missing, false when it is not a file. */
+  private async isJournal(adapter: Adapter, recordingId: string, path: string): Promise<boolean> {
+    const reader = this.stateful(adapter);
+    if (reader) return this.remote!.check({ ...reader, recordingId, path });
+    return (await stat(adapter.readPath ? await adapter.readPath(path) : path)).isFile();
+  }
   private lastEmitted = new Map<string, string>();
   private cacheProjection(key: string, count: number, projection: Projection) {
     // Legacy callers may request a complete view; keep only a normal-sized shared workspace.
@@ -232,20 +257,8 @@ export class Ingestor extends EventEmitter {
   private restoreAdapterCheckpoints(adapter: Adapter): void {
     if (!adapter.restoreCheckpoint) return;
     for (const recording of this.store.listRecordings()) {
-      if (recording.harness !== adapter.descriptor.harness) continue;
-      for (const source of this.store.getSources(recording.id)) {
-        if (source.cursor.adapterCheckpoint !== undefined) adapter.restoreCheckpoint(source.path, source.cursor.adapterCheckpoint);
-      }
+      if (recording.harness === adapter.descriptor.harness) restoreCheckpoints(this.store, adapter, recording.id);
     }
-  }
-
-  /** Cursor control metadata gets the same pre-persistence privacy boundary as observations. */
-  private sealedAdapterCheckpoint(adapter: Adapter, source: SourceRow): unknown {
-    if (!adapter.checkpoint) return undefined;
-    const value = adapter.checkpoint(source.path);
-    if (value === undefined || Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) return undefined;
-    const sealed = seal({ raw: { part: 0, kind: 'checkpoint', agentId: source.agentId ?? 'agent:main', payload: { adapterCheckpoint: value } }, recordingId: source.recordingId, adapter: adapter.descriptor, sourceId: source.id, generation: source.cursor.generation, byteOffset: -1, observedAt: this.now().toISOString() });
-    return (sealed.payload as { adapterCheckpoint?: unknown }).adapterCheckpoint;
   }
 
   async discoverReport(adapterId?:string): Promise<{ sources: DiscoveredSource[]; errors: DiscoveryError[] }> {
@@ -293,14 +306,14 @@ export class Ingestor extends EventEmitter {
     /** EMBED: `later` returns once the journal is imported and works out the earlier journal in the background; a view must not wait seconds for it. */
     lineage?: 'wait' | 'later' } & SyncOptions = {}): Promise<ImportResult> {
     const adapter = this.adapter(adapterId);
-    this.restoreAdapterCheckpoints(adapter);
+    if (!this.stateful(adapter)) this.restoreAdapterCheckpoints(adapter);
     const path = this.existingNativeSource(adapter, resolve(mainPath))?.sourcePath ?? resolve(mainPath);
     const recordingId = recordingIdFor(adapterId, path);
     if (this.closed || this.forgetting.has(recordingId)) throw new Error('Recording import is unavailable while clearing or closing');
     const attempt = { id: recordingId, cancelled: false };
     this.pendingImports.add(attempt);
     try {
-      await stat(adapter.readPath ? await adapter.readPath(path) : path); // fail early, before creating a recording
+      await this.isJournal(adapter, recordingId, path); // fail early, before creating a recording
       if (attempt.cancelled || this.closed) throw new Error('Recording import was cancelled by clearing or closing');
       const title = opts.title === undefined ? undefined : sanitize(opts.title).value;
       await this.write('import', () => this.store.upsertRecording({ id: recordingId, adapterId, harness: adapter.descriptor.harness, sourcePath: path, title }));
@@ -393,13 +406,14 @@ export class Ingestor extends EventEmitter {
       if (!recording?.sourcePath) throw new Error('The original journal is unavailable. Captured history remains readable.');
       const row = this.store.db.prepare('SELECT adapter_id AS adapter FROM recordings WHERE id = ?').get(recordingId) as { adapter: string };
       const adapter = this.adapter(row.adapter);
-      if (!(await stat(adapter.readPath ? await adapter.readPath(recording.sourcePath) : recording.sourcePath)).isFile()) throw new Error('The original journal is unavailable. Captured history remains readable.');
+      if (!(await this.isJournal(adapter, recordingId, recording.sourcePath))) throw new Error('The original journal is unavailable. Captured history remains readable.');
       for (const source of this.store.getSources(recordingId)) {
         if (!(await stat(source.path).catch(() => undefined))?.isFile()) continue;
         await this.write('rescan rewind', () => this.store.rewindSource(source));
         // Parse from the beginning rather than prime with future calls/settings from the old cursor.
         this.parsers.set(source.id, adapter.createParser({ recordingId, sourceId: source.id, sourcePath: source.path, agentId: source.agentId }));
-        if (this.remote && isBuiltInReader(adapter)) await this.remote.reset(recordingId, adapter.descriptor.id, [source.id], true);
+        const reader = this.remote && workerReader(adapter);
+        if (reader) await this.remote!.reset(recordingId, reader, [source.id], true);
       }
       const result = await this.syncUnlocked(recordingId, { acceptUnterminated: false });
       if (adapter.descriptor.id === 'claude-code') await this.refreshLineage(recordingId, new Set());
@@ -490,8 +504,9 @@ export class Ingestor extends EventEmitter {
 
     try {
       // New companion files (e.g. a subagent started since the last read) join the recording.
-      this.restoreAdapterCheckpoints(adapter);
-      const set = await adapter.sourceSet(rec.sourcePath!);
+      const stateful = this.stateful(adapter);
+      if (!stateful) this.restoreAdapterCheckpoints(adapter);
+      const set = stateful ? await this.remote!.sourceSet({ ...stateful, recordingId, path: rec.sourcePath! }) : await adapter.sourceSet(rec.sourcePath!);
       for (const c of set.companions) await this.write('companion sources', () => this.store.upsertSource({ id: sourceIdFor(c.path), recordingId, path: c.path, agentId: c.agentId, role: 'companion', cursor: initialCursor() }));
 
       let added = 0;
@@ -551,10 +566,11 @@ export class Ingestor extends EventEmitter {
     }
   }
 
-  /** One source's read: in an ingest worker for the built-in Claude Code and Codex readers (#603), otherwise here. */
+  /** One source's read: in an ingest worker for a reader it can run (#603, #611), otherwise here. */
   private async readSource(adapter: Adapter, src: SourceRow, live: boolean, turnBytes: number | undefined, acceptUnterminated = !live): Promise<ReadResult> {
-    if (this.remote && isBuiltInReader(adapter)) return this.remote.read({ adapterId: adapter.descriptor.id, recordingId: src.recordingId, sourceId: src.id, live, turnBytes, acceptUnterminated, observedAt: this.now().toISOString() });
-    return readSource({ store: this.store, parsers: this.parsers, now: this.now, write: (operation, fn) => this.write(operation, fn), sealedCheckpoint: (a, source) => this.sealedAdapterCheckpoint(a, source) }, adapter, src, live, turnBytes, acceptUnterminated);
+    const reader = this.remote && workerReader(adapter);
+    if (reader) return this.remote!.read({ ...reader, recordingId: src.recordingId, sourceId: src.id, live, turnBytes, acceptUnterminated, observedAt: this.now().toISOString() });
+    return readSource({ store: this.store, parsers: this.parsers, now: this.now, write: (operation, fn) => this.write(operation, fn), sealedCheckpoint: (a, source) => sealedAdapterCheckpoint(a, source, this.now().toISOString()) }, adapter, src, live, turnBytes, acceptUnterminated);
   }
 
   // ── capture health ────────────────────────────────────────────────────────

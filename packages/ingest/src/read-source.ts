@@ -1,6 +1,6 @@
 // The read of one journal source from its committed cursor: bounded read → adapter parse → seal (privacy) → store.
-// Shared by the daemon's thread (Antigravity and any non-built-in adapter) and the ingest workers (Claude Code and Codex,
-// #603), so both paths are the same code: same slices, same redaction before anything is persisted, same atomic commit of
+// Shared by the daemon's thread (any adapter a worker cannot build) and the ingest workers (Claude Code and Codex, #603;
+// Antigravity, #611), so both paths are the same code: same slices, same redaction before anything is persisted, same atomic commit of
 // observations with their cursor.
 
 import { initialCursor, readJsonl, seal, type Adapter, type RawObservation, type RecordParser } from '@drishya/capture-core';
@@ -24,6 +24,23 @@ export interface ReadContext {
   sealedCheckpoint?: (adapter: Adapter, src: SourceRow) => unknown;
   /** Told about what each append stored, after its commit (the worker reports blob references to the daemon). */
   stored?: (observations: Observation[]) => void;
+}
+
+/** Cursor control metadata gets the same pre-persistence privacy boundary as observations. */
+export function sealedAdapterCheckpoint(adapter: Adapter, source: SourceRow, observedAt: string): unknown {
+  if (!adapter.checkpoint) return undefined;
+  const value = adapter.checkpoint(source.path);
+  if (value === undefined || Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) return undefined;
+  const sealed = seal({ raw: { part: 0, kind: 'checkpoint', agentId: source.agentId ?? 'agent:main', payload: { adapterCheckpoint: value } }, recordingId: source.recordingId, adapter: adapter.descriptor, sourceId: source.id, generation: source.cursor.generation, byteOffset: -1, observedAt });
+  return (sealed.payload as { adapterCheckpoint?: unknown }).adapterCheckpoint;
+}
+
+/** Hands a stateful reader what it saved with a recording's cursors, so it need not read the whole journal again. */
+export function restoreCheckpoints(store: Store, adapter: Adapter, recordingId: string): void {
+  if (!adapter.restoreCheckpoint) return;
+  for (const source of store.getSources(recordingId)) {
+    if (source.cursor.adapterCheckpoint !== undefined) adapter.restoreCheckpoint(source.path, source.cursor.adapterCheckpoint);
+  }
 }
 
 /** Commits sealed observations with the cursor through them, in one transaction; returns how many were new. */
