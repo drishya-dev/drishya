@@ -6,7 +6,8 @@
 // is in it so that a listener on a stale port cannot pass the question on to the real Drishya on another port.
 
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
-import {link, readFile, rm, writeFile} from 'node:fs/promises';
+import {readFileSync} from 'node:fs';
+import {link, rm, writeFile} from 'node:fs/promises';
 import {Agent, request, type ClientRequest, type IncomingMessage} from 'node:http';
 import type {Socket} from 'node:net';
 import {join} from 'node:path';
@@ -20,9 +21,11 @@ const NONCE = /^[a-f0-9]{64}$/;
 const keyPath = (home: string) => join(home, 'embed-discovery', 'instance.key');
 const mac = (key: Buffer, port: number, nonce: string) => createHmac('sha256', key).update(`drishya-instance-v1\n${port}\n${nonce}`).digest('hex');
 
-async function readKey(home: string): Promise<Buffer | undefined> {
+// Read synchronously: a busy process queues asynchronous file reads behind its other work, and a proof should be answered
+// as soon as the process can answer anything.
+function readKey(home: string): Buffer | undefined {
   try {
-    const hex = await readFile(keyPath(home), 'utf8');
+    const hex = readFileSync(keyPath(home), 'utf8');
     return NONCE.test(hex) ? Buffer.from(hex, 'hex') : undefined;
   } catch {return undefined;}
 }
@@ -30,7 +33,7 @@ async function readKey(home: string): Promise<Buffer | undefined> {
 /** The folder's secret, made on first use. Only a launcher makes it: an unauthenticated request never writes anything. */
 export async function instanceKey(home: string): Promise<Buffer> {
   await privateDirectory(home);
-  const existing = await readKey(home);
+  const existing = readKey(home);
   if (existing) return existing;
   const path = keyPath(home), temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`;
   await writeFile(temporary, randomBytes(32).toString('hex'), {flag: 'wx', mode: 0o600});
@@ -38,7 +41,7 @@ export async function instanceKey(home: string): Promise<Buffer> {
   try {await link(temporary, path);}
   catch (error) {if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;}
   finally {await rm(temporary, {force: true});}
-  const made = await readKey(home);
+  const made = readKey(home);
   if (!made) throw new EmbedError('DISCOVERY_UNSAFE', 'instance key unreadable');
   return made;
 }
@@ -46,7 +49,7 @@ export async function instanceKey(home: string): Promise<Buffer> {
 /** The running side: the answer to a launcher's nonce, for the port this server really listens on. */
 export async function instanceProof(home: string, port: number, nonce: unknown): Promise<string | undefined> {
   if (typeof nonce !== 'string' || !NONCE.test(nonce)) return undefined;
-  const key = await readKey(home);
+  const key = readKey(home);
   return key ? mac(key, port, nonce) : undefined;
 }
 
