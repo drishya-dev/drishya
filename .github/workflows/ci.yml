@@ -120,6 +120,49 @@ jobs:
       - run: pnpm demo:bundle && git diff --exit-code -- apps/ui/public/demo/bundle.json
         shell: bash
 
+  # On a Node older than 24, npm only warns (EBADENGINE) and installs anyway, so the CLI checks the version first and
+  # stops with one clear message. This builds the package on Node 24, installs the packed tarball on each older Node
+  # and checks that message and the exit code.
+  old-node:
+    name: old node (${{ matrix.node }})
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm package:build
+      - run: npm pack --pack-destination "$RUNNER_TEMP"
+        working-directory: dist/package
+        shell: bash
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - shell: bash
+        run: |
+          node --version
+          mkdir "$RUNNER_TEMP/old" && cd "$RUNNER_TEMP/old"
+          npm install --no-audit --no-fund --ignore-scripts "$RUNNER_TEMP"/drishya-*.tgz
+          set +e
+          ./node_modules/.bin/drishya serve > out.txt 2>&1
+          code=$?
+          set -e
+          cat out.txt
+          test "$code" = 1
+          grep -qF "needs Node.js 24 or newer; this is Node.js $(node -p 'process.versions.node')." out.txt
+          grep -qF "npx drishya serve" out.txt
+          grep -qF "https://nodejs.org" out.txt
+
   # The whole browser suite, split by Playwright's --shard. Linux runs it for every PR that touches code; Windows and macOS
   # run it on main, nightly and dispatch. Each shard runs both passes of scripts/test-browser.ts (parallel, then the
   # timing-sensitive specs on one worker). macOS keeps one worker: two produced load-timing failures there (17 Nov).
@@ -220,7 +263,7 @@ jobs:
   # One stable name for branch protection: green only when every job above passed or was skipped on purpose.
   ci:
     name: ci
-    needs: [changes, check, browser, browser-pr]
+    needs: [changes, check, old-node, browser, browser-pr]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

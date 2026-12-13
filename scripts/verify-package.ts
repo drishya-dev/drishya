@@ -87,6 +87,11 @@ try {
   for (const path of packedPaths.filter((name) => /^apps\/daemon\/src\/.+\.mjs$/.test(name))) {
     assert.deepEqual(foreignImports(readFileSync(join(root, 'dist/package', path), 'utf8')), [], `${path}: the bundled daemon imports only node: built-ins`);
   }
+  // An older Node must reach the version check: ESM parses every static import before running any code, so the
+  // entry may load nothing statically, and the check must run before its first dynamic import.
+  const cliSource = readFileSync(join(root, 'dist/package/apps/daemon/src/cli.mjs'), 'utf8');
+  assert.doesNotMatch(cliSource, /^\s*import\s*(?:[\w{*]|["'])/m, 'cli.mjs has no static import, so an old Node reaches the version check');
+  assert.ok(cliSource.indexOf('nodeVersionProblem(process.version') >= 0 && cliSource.indexOf('nodeVersionProblem(process.version') < cliSource.indexOf('import('), 'cli.mjs checks the Node version before loading anything');
   const packed = JSON.parse(command(process.execPath, [npmCli, 'pack', '--json', '--pack-destination', scratch], join(root, 'dist/package'))) as { filename: string }[];
   const tarball = join(scratch, packed[0]!.filename);
   command(process.execPath, [npmCli, 'install', '--prefix', installed, tarball, '--ignore-scripts', '--offline', '--no-audit', '--no-fund']);
