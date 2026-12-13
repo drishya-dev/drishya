@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, createReadStream, createWriteStream, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, createReadStream, createWriteStream, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { cpus, tmpdir, totalmem } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -142,10 +142,14 @@ function turn(harness: Harness, shape: Shape, token: string, target: number): st
 
 /** The fields an appended record must share with the journal it continues. Values stay in memory. */
 function shapeOf(harness: Harness, path: string): Shape {
-  const size = statSync(path).size;
-  const buf = Buffer.alloc(Math.min(size, 8 * 1048576));
+  // The size is read from the open file, so it cannot change between the check and the read.
   const fd = openSync(path, 'r');
-  try { readSync(fd, buf, 0, buf.length, size - buf.length); } finally { closeSync(fd); }
+  let buf: Buffer;
+  try {
+    const size = fstatSync(fd).size;
+    buf = Buffer.alloc(Math.min(size, 8 * 1048576));
+    readSync(fd, buf, 0, buf.length, size - buf.length);
+  } finally { closeSync(fd); }
   const shape: Shape = { cwd: '', sessionId: randomUUID(), version: '2.0.0', gitBranch: 'main', model: 'claude-sonnet-4-5', parent: null };
   if (harness === 'codex') return shape;
   for (const line of buf.toString('utf8').split('\n').slice(1).reverse()) {
