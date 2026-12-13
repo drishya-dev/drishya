@@ -113,8 +113,9 @@ describe('each opt-in, and exactly what it sends', () => {
     const hosts = new Set<string>();
     const walk = (dir: string) => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) { if (!['node_modules', 'dist', 'test'].includes(e.name)) walk(p); } else if (/\.(ts|tsx)$/.test(e.name)) for (const m of readFileSync(p, 'utf8').matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)) hosts.add(m[1]!); } };
     for (const dir of ['apps/daemon/src', 'apps/ui/src', 'packages/adapter-claude/src', 'packages/adapter-codex/src', 'packages/capture-core/src', 'packages/contracts/src', 'packages/indexer/src', 'packages/ingest/src', 'packages/privacy/src', 'packages/projection/src', 'packages/scene/src', 'packages/store/src']) if (existsSync(join(root, dir))) walk(join(root, dir));
-    // github.com: the link shape GitHub cards accept; w3.org: the SVG namespace; the rest are this machine.
-    expect([...hosts].sort()).toEqual(['127.0.0.1', 'github.com', 'localhost', 'www.w3.org']);
+    // github.com: the link shape GitHub cards accept; nodejs.org: printed, never requested, by the CLI's Node version
+    // check (node-version.ts); w3.org: the SVG namespace; the rest are this machine.
+    expect([...hosts].sort()).toEqual(['127.0.0.1', 'github.com', 'localhost', 'nodejs.org', 'www.w3.org']);
     const source = [...Array(1)].map(() => readFileSync(join(root, 'apps/daemon/src/server.ts'), 'utf8')).join('');
     expect(source).not.toMatch(/\b(?:fetch|https?\.request|https?\.get)\s*\(/);
     expect(source).not.toMatch(/telemetry|analytics|sentry|posthog|mixpanel|segment\.io|update-check|checkForUpdate/i);
