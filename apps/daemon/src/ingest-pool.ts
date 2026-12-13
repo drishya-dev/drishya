@@ -1,10 +1,10 @@
-// #603: the ingest worker pool. Parsing, redacting, sealing and storing a Claude Code or Codex journal held the daemon's
+// #603: the ingest worker pool (#611: Antigravity too). Parsing, redacting, sealing and storing a Claude Code or Codex journal held the daemon's
 // thread for most of a large import or append, so requests queued behind it (API p95 of 1-7 s while appending to
 // 166-564 MB journals). Each recording is read by one of a few workers instead, always the same one: its parsers carry
 // call correlation from one read to the next, and the per-recording image budget is counted in one place. A worker that dies fails only the reads it had in flight, which show as
 // those sessions' failures with Retry; the next read starts a new worker, which primes its parser from the store.
 import { availableParallelism } from 'node:os';
-import type { RemoteReader, RemoteReadRequest, ReadResult } from '@drishya/ingest';
+import type { RemoteReader, RemoteReadRequest, RemoteSourceRequest, ReadResult, WorkerReader } from '@drishya/ingest';
 import type { Store } from '@drishya/store';
 import { WorkerSlot } from './worker-slot.ts';
 
@@ -47,8 +47,16 @@ export class IngestPool implements RemoteReader {
     return result;
   }
 
-  async reset(recordingId: string, adapterId: string, sourceIds: string[], fresh: boolean): Promise<void> {
-    await this.slotFor(recordingId).request('reset', { recordingId, adapterId, sourceIds, fresh });
+  sourceSet(request: RemoteSourceRequest): Promise<{ companions: { path: string; agentId?: string }[] }> {
+    return this.slotFor(request.recordingId).request('source-set', request);
+  }
+
+  check(request: RemoteSourceRequest): Promise<boolean> {
+    return this.slotFor(request.recordingId).request('check', request);
+  }
+
+  async reset(recordingId: string, reader: WorkerReader, sourceIds: string[], fresh: boolean): Promise<void> {
+    await this.slotFor(recordingId).request('reset', { ...reader, recordingId, sourceIds, fresh });
   }
 
   async forget(recordingId: string, sourceIds: string[]): Promise<void> {

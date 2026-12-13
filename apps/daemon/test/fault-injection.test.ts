@@ -1,12 +1,13 @@
 // #603 Accept: fault injection. A throwing parser, a forced SQLITE_BUSY, a killed worker and a rejected background
 // promise are each logged, the rest of Drishya keeps working, and the affected session shows its failure with Retry.
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { claudeAdapter } from '../../../packages/adapter-claude/src/index.ts';
+import { createAntigravityAdapter } from '../../../packages/adapter-antigravity/src/index.ts';
 import type { Adapter } from '@drishya/capture-core';
 import { App } from '../src/app.ts';
 import { installDiagnostics, logDir, type Diagnostics } from '../src/diagnostics.ts';
@@ -28,6 +29,13 @@ const journal = (name: string, prompt: string) => {
   ].join('\n') + '\n');
   return path;
 };
+const antigravityJournal = (name: string) => {
+  const path = join(dir, 'ag', 'brain', name, '.system_generated', 'logs', 'transcript.jsonl');
+  mkdirSync(join(path, '..'), { recursive: true });
+  const row = (step_index: number, type: string, content: string, source: string) => JSON.stringify({ step_index, type, content, source, status: 'DONE', created_at: '2026-12-10T10:00:00Z', tool_calls: [] });
+  writeFileSync(path, [row(0, 'USER_INPUT', `prompt ${name}`, 'USER_EXPLICIT'), row(1, 'PLANNER_RESPONSE', `answer ${name}`, 'MODEL')].join('\n') + '\n');
+  return path;
+};
 const log = () => readFileSync(join(logDir(join(dir, 'data')), 'drishya.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
 const read = async (response: Response): Promise<any> => response.json();
 const api = (path: string, init: RequestInit = {}) => fetch(`${server.url}${path}`, { ...init, headers: { authorization: `Bearer ${server.token}`, 'content-type': 'application/json', ...(init.headers ?? {}) } });
@@ -44,6 +52,7 @@ beforeAll(async () => {
   const index = app.ingest.adapters.findIndex((adapter) => adapter.descriptor.id === 'claude-code');
   const failing: Adapter = { ...claudeAdapter, createParser: (ctx) => { if (parserFails && ctx.sourcePath.includes('broken')) throw new Error('parser exploded'); return claudeAdapter.createParser(ctx); } };
   app.ingest.adapters.splice(index, 1, failing);
+  app.ingest.adapters.splice(app.ingest.adapters.findIndex((adapter) => adapter.descriptor.id === 'antigravity'), 1, createAntigravityAdapter([join(dir, 'ag')]));
   server = await startServer({ app, port: 0, uiDir: join(dir, 'no-ui'), watchRoots: [] });
 });
 
@@ -162,5 +171,50 @@ describe('a rejected background promise', () => {
       app.store.getSources = getSources;
       await app.ingest.stopLive(recordingId);
     }
+  });
+});
+
+// #611: the same faults for Antigravity, whose reader now runs in an ingest worker too.
+describe('Antigravity in an ingest worker', () => {
+  it('a failing read fails only its own session, which recovers with Retry', async () => {
+    const path = antigravityJournal('ag-broken');
+    const { recordingId } = await app.ingest.importSource('antigravity', path);
+    appendFileSync(path, JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', content: 'more', source: 'MODEL', status: 'DONE', tool_calls: [] }) + '\n');
+    await app.ingestPool!.failNextRead(recordingId, 'antigravity parser exploded');
+    await expect(app.ingest.sync(recordingId)).rejects.toThrow('antigravity parser exploded');
+    expect(app.ingest.health(recordingId).state).toBe('failed');
+    expect(log().some((entry) => entry.kind === 'task-failed' && entry.task === 'read' && entry.recordingId === recordingId)).toBe(true);
+    expect((await app.ingest.importSource('antigravity', antigravityJournal('ag-healthy'))).added).toBeGreaterThan(0);
+    const retried = await read(await api(`/v1/recordings/${recordingId}/retry`, { method: 'POST', body: '{}' }));
+    expect(retried.added).toBeGreaterThan(0);
+    expect(retried.health.state).not.toBe('failed');
+  });
+
+  it('a followed session keeps being followed after its worker is killed', async () => {
+    const path = antigravityJournal('ag-killed');
+    const { recordingId } = await app.ingest.importSource('antigravity', path);
+    app.ingest.startLive(recordingId, 50);
+    try {
+      await app.ingest.liveTurn(recordingId);
+      const before = app.store.countObservations(recordingId);
+      await app.ingestPool!.killForTest(recordingId);
+      appendFileSync(path, JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', content: 'after the worker ended', source: 'MODEL', status: 'DONE', tool_calls: [] }) + '\n');
+      const deadline = Date.now() + 8000;
+      while (app.store.countObservations(recordingId) === before && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(app.store.countObservations(recordingId)).toBeGreaterThan(before);
+      expect(app.ingest.health(recordingId).state).not.toBe('failed');
+    } finally { await app.ingest.stopLive(recordingId); }
+  });
+
+  it('waits for a locked database between turns and then completes', async () => {
+    const path = antigravityJournal('ag-waits');
+    const other = new DatabaseSync(join(dir, 'data', 'drishya.db'));
+    other.exec('BEGIN IMMEDIATE');
+    let held = true;
+    const unlock = () => { if (!held) return; held = false; other.exec('ROLLBACK'); other.close(); };
+    const release = setTimeout(unlock, 400);
+    try {
+      expect((await app.ingest.importSource('antigravity', path)).added).toBeGreaterThan(0);
+    } finally { clearTimeout(release); unlock(); }
   });
 });
