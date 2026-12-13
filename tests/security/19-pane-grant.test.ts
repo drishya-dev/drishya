@@ -79,7 +79,7 @@ describe('what a grant can reach', () => {
     for (const route of routes) {
       const path = route.path(rec);
       if (path === '/v1/changes') continue; // a stream; covered below
-      if (route.template === '/v1/embed/open' || route.template === '/v1/embed/session' || route.template === '/v1/health' || route.template === '/v1/session' && route.method === 'POST') continue; // before the gate
+      if (route.template === '/v1/embed/open' || route.template === '/v1/embed/session' || route.template === '/v1/health' || route.template === '/v1/proof' || route.template === '/v1/control/proof' || route.template === '/v1/session' && route.method === 'POST') continue; // before the gate
       const reply = await s.call(path, { method: route.method, headers: route.method === 'GET' ? { cookie } : { cookie, ...jsonHeaders }, body: route.method === 'GET' ? undefined : '{}' });
       if (paneMayCall(route.method, path.split('?')[0]!)) {
         allowed++;

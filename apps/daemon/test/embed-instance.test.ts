@@ -1,11 +1,12 @@
 import {mkdtemp, readdir, rm} from 'node:fs/promises';
 import {existsSync, mkdirSync, utimesSync, writeFileSync} from 'node:fs';
-import {createServer, type Server} from 'node:http';
+import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach, expect, it} from 'vitest';
 import {askInstance, ensureInstance, findInstance} from '../src/embed-instance.ts';
 import {consumeClaim, createClaim} from '../src/embed-private.ts';
+import {instanceProof} from '../src/instance-proof.ts';
 import {readServeLock, serveLockPath} from '../src/serve-lock.ts';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -18,10 +19,18 @@ const scratch = async () => {
 const record = (home: string, value: Record<string, unknown>) => {mkdirSync(home, {recursive: true}); writeFileSync(serveLockPath(home), JSON.stringify(value) + '\n');};
 const listening = (home: string, port: number, pid = process.pid) => record(home, {pid, port, startedAt: new Date().toISOString(), phase: 'listening', kind: 'embed-worker'});
 
-// A stand-in instance: answers /v1/health, and /v1/embed/open with a progress line every `beat` ms for `work` ms, then (maybe) a result.
-async function standIn(beat: number, work: number, answer: boolean): Promise<{port: number; server: Server}> {
+/** Answers the launcher's question as a real instance of `home` does; false for any other request. */
+function proves(home: string, req: IncomingMessage, res: ServerResponse): boolean {
+  const url = new URL(req.url!, 'http://x');
+  if (url.pathname !== '/v1/proof') return false;
+  void instanceProof(home, req.socket.localPort!, url.searchParams.get('nonce')).then(proof => res.end(JSON.stringify({proof})));
+  return true;
+}
+
+// A stand-in instance: proves itself, and answers /v1/embed/open with a progress line every `beat` ms for `work` ms, then (maybe) a result.
+async function standIn(home: string, beat: number, work: number, answer: boolean): Promise<{port: number; server: Server}> {
   const server = createServer((req, res) => {
-    if (req.url === '/v1/health') {res.setHeader('content-type', 'application/json'); res.end('{"ok":true}'); return;}
+    if (proves(home, req, res)) return;
     req.resume();
     res.writeHead(200, {'content-type': 'application/x-ndjson'});
     const timer = setInterval(() => res.write('{"progress":true}\n'), beat);
@@ -38,7 +47,7 @@ async function standIn(beat: number, work: number, answer: boolean): Promise<{po
 }
 
 it('a slow first import completes while the instance keeps saying it is working', async () => {
-  const home = await scratch(), {port} = await standIn(100, 1500, true);
+  const home = await scratch(), {port} = await standIn(home, 100, 1500, true);
   listening(home, port);
   const instance = (await findInstance(home))!;
   // The quiet period is 600 ms and the import takes 1500 ms: only the progress lines keep the request alive.
@@ -46,13 +55,13 @@ it('a slow first import completes while the instance keeps saying it is working'
 }, 30_000);
 
 it('an instance that goes quiet is abandoned after the quiet period', async () => {
-  const home = await scratch(), {port} = await standIn(10_000, 10_000, false);
+  const home = await scratch(), {port} = await standIn(home, 10_000, 10_000, false);
   listening(home, port);
   await expect(askInstance((await findInstance(home))!, home, {sessionId: 'rec_aaaaaaaa'}, {idleMs: 400})).rejects.toMatchObject({code: 'EMBED_UNAVAILABLE'});
 }, 30_000);
 
 it('an import still running at the ceiling says so, so the caller can try again', async () => {
-  const home = await scratch(), {port} = await standIn(100, 60_000, false);
+  const home = await scratch(), {port} = await standIn(home, 100, 60_000, false);
   listening(home, port);
   await expect(askInstance((await findInstance(home))!, home, {sessionId: 'rec_aaaaaaaa'}, {idleMs: 600, maxMs: 1200})).rejects.toMatchObject({code: 'IMPORT_IN_PROGRESS'});
 }, 30_000);
@@ -60,7 +69,7 @@ it('an import still running at the ceiling says so, so the caller can try again'
 it('a reply naming another port or a link without a one-use code is refused', async () => {
   const home = await scratch();
   const server = createServer((req, res) => {
-    if (req.url === '/v1/health') {res.setHeader('content-type', 'application/json'); res.end('{"ok":true}'); return;}
+    if (proves(home, req, res)) return;
     req.resume();
     res.end(JSON.stringify({result: {url: 'http://127.0.0.1:1/?embed=1&recording=rec_aaaaaaaa#launch=' + 'a'.repeat(43), port: 1, recordingId: 'rec_aaaaaaaa', mode: 'top-level'}}) + '\n');
   });
@@ -76,12 +85,12 @@ it('the instance record is skipped and pruned when its process is gone or its po
   expect(await findInstance(home)).toBeUndefined();
   expect(existsSync(serveLockPath(home))).toBe(false);
   // A live pid (pid reuse by an unrelated process) with nothing listening on the port is just as stale.
-  const {port, server} = await standIn(100, 0, false);
+  const {port, server} = await standIn(home, 100, 0, false);
   await new Promise<void>(resolve => {server.closeAllConnections(); server.close(() => resolve());});
   listening(home, port);
   expect(await findInstance(home)).toBeUndefined();
   expect(existsSync(serveLockPath(home))).toBe(false);
-  const live = await standIn(100, 0, false);
+  const live = await standIn(home, 100, 0, false);
   listening(home, live.port);
   expect(await findInstance(home)).toMatchObject({pid: process.pid, port: live.port, kind: 'embed-worker'});
   expect(existsSync(serveLockPath(home))).toBe(true);
@@ -115,7 +124,7 @@ it('a new claim sweeps what earlier launchers and the earlier per-worker discove
 
 it('a launcher that finds another launcher\'s worker still starting waits for it, not just a few seconds', async () => {
   const home = await mkdtemp(join(tmpdir(), 'drishya-instance-starting-'));
-  const health = createServer((_req, res) => {res.end(JSON.stringify({ok: true}));});
+  const health = createServer((req, res) => {if (!proves(home, req, res)) res.end('{}');});
   await new Promise<void>(done => health.listen(0, '127.0.0.1', () => done()));
   const port = (health.address() as {port: number}).port;
   record(home, {pid: process.pid, startedAt: new Date().toISOString(), phase: 'starting'});

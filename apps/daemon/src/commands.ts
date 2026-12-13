@@ -285,7 +285,7 @@ export async function main() {
 async function reuseRunning(home: string, values: { port?: string; dev?: boolean; 'no-open'?: boolean }, waitMs = 0): Promise<boolean> {
   const { findInstance, askInstance } = await import('./embed-instance.ts');
   const instance = await findInstance(home, waitMs).catch((error: unknown) => {
-    throw new Error(`another Drishya holds ${home} but does not answer (${error instanceof Error ? error.message : 'unknown'}). Stop it (drishya stop), then retry.`);
+    throw new Error(`another Drishya holds ${home} but cannot be reached or verified (${error instanceof Error ? error.message : 'unknown'}). Stop it (drishya stop), then retry.`);
   });
   if (!instance) return false;
   // Only --dev conflicts: it needs its own UI server. A different --port is not a reason to refuse: a second writer on this
