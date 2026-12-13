@@ -64,3 +64,6 @@ longest stall was not.
 - **Restart and fault cases for Antigravity:** worker ended between reads and killed mid-read (no lost or repeated step), failing read with Retry, followed session after a killed worker, locked database, rescan, removed journal.
 - typecheck; 322 test files (2,166 passed, 2 skipped); security (816 passed); `package:verify`; both builds; demo bundle unchanged; `check:real -- antigravity` and `-- antigravity-live`.
 - Browser specs (10 files, Edge): 25 of 26 passed; `b2-live` reader anchor was off by 1 px once and passed 3 of 3 alone. The full suite is left to CI.
+
+## Noticed, not changed
+- Only the first 256 KiB of a background task log is captured, so output added after that never appears, on `main` and here. Seen with a 7 MB log in the real session `fc41972f`.
