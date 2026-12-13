@@ -127,8 +127,7 @@ describe('Antigravity: a fold appended at any split point equals a full rebuild'
       const live = checkSplits(recordingId, true);
       expect(finished.appended + finished.rebuilt).toBeGreaterThan(0);
       expect(live.appended + live.rebuilt).toBeGreaterThan(0);
-      // Antigravity never appends: its receipts are replaced in place and ordered by step index, so every split is a rebuild.
-      expect(finished.appended + live.appended).toBe(0);
+      if (name === 'native-cases') expect(finished.appended + live.appended).toBeGreaterThan(0);
     });
   }
 });
@@ -189,7 +188,7 @@ describe('the checks that send a caller back to a rebuild', () => {
     expect(fold.canAppend([obs[1]!])).toBe(false);
     expect(fold.head.reducerVersion).toBe(REDUCER_VERSION);
     const stale = JSON.parse(JSON.stringify(fold.head));
-    expect(stale.format).toBe(1);
+    expect(stale.format).toBe(2);
     expect(Object.keys(stale).sort()).toEqual(['clock', 'counts', 'format', 'generations', 'parts', 'recordingId', 'reducerVersion', 'roots', 'sequences', 'sourceClocks']);
   });
 

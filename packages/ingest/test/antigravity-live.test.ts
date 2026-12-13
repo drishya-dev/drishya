@@ -1,7 +1,7 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '@drishya/store';
 import { Ingestor } from '../src/index.ts';
 import { projectionDigest, reduce } from '@drishya/projection';
@@ -175,4 +175,144 @@ it('a followed (live) recording serves the same projection as a full rebuild whe
     await ingest.sync(result.recordingId);
     expect(projectionDigest(ingest.projection(result.recordingId))).toBe(rebuild());
   }
+});
+
+it('does not re-emit blobbed terminal task receipts after restart and stops polling once settled (#591)', async () => {
+  const bigStatus = 'Status: COMPLETED\nExit code: 0\n' + 'x'.repeat(16 * 1024);
+  writeFileSync(
+    journal,
+    line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] }))
+      + line(row(1, 'GENERIC', 'Task ID: task-blob', { status: 'RUNNING' }))
+      + line(row(2, 'PLANNER_RESPONSE', '', { tool_calls: [call('manage_task', { TaskId: 'task-blob', Action: 'status' })] }))
+      + line(row(3, 'GENERIC', bigStatus)),
+  );
+  const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-blob.log');
+  mkdirSync(join(log, '..'), { recursive: true });
+  writeFileSync(log, 'final output line');
+
+  const result = await ingest.importSource('antigravity', journal);
+  await ingest.close();
+  ingest = new Ingestor(store, [createAntigravityAdapter([dir])]);
+  expect((await ingest.sync(result.recordingId)).added).toBe(0);
+  expect((await ingest.sync(result.recordingId)).added).toBe(0);
+
+  // Appending to an already-settled terminal task log after settling avoids idle polling churn.
+  const count = () => store.observationsOfKinds(result.recordingId, ['tool.result']).filter(o => (o.payload as any).resultUpdate).length;
+  const before = count();
+  appendFileSync(log, '\ntoo late after settle');
+  expect((await ingest.sync(result.recordingId)).added).toBe(0);
+  expect(count()).toBe(before);
+});
+
+describe('quiet background task logs cost one stat, not a read (#591)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const quietLog = (text: string) => {
+    writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] })) + line(row(1, 'GENERIC', 'Task ID: task-7', { status: 'RUNNING' })));
+    const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-7.log');
+    mkdirSync(join(log, '..'), { recursive: true }); writeFileSync(log, text);
+    const old = new Date(Date.now() - 3_600_000); utimesSync(log, old, old);
+    return { log, old };
+  };
+  const updates = (id: string) => store.observationsOfKinds(id, ['tool.result']).filter(o => (o.payload as any).resultUpdate).length;
+
+  it('shows a late write within one quiet interval of its file changing, and a touched file at once after that', async () => {
+    const { log } = quietLog('first line');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const result = await ingest.importSource('antigravity', journal);
+    await ingest.sync(result.recordingId); // first look reads the file once
+    const first = updates(result.recordingId);
+    expect(first).toBe(1);
+    await ingest.sync(result.recordingId); // unchanged: one stat, then an hour-old log is looked at every 5 s
+    appendFileSync(log, '\nlate line');
+    expect((await ingest.sync(result.recordingId)).added).toBe(0);
+    vi.setSystemTime(Date.now() + 6_000);
+    expect((await ingest.sync(result.recordingId)).added).toBeGreaterThan(0);
+    expect(updates(result.recordingId)).toBe(first + 1);
+    // The change put the task back in the fast tier: the next write shows on the very next turn.
+    appendFileSync(log, '\nand another');
+    expect((await ingest.sync(result.recordingId)).added).toBeGreaterThan(0);
+  });
+
+  it('reads a log only when its size or modified time moves', async () => {
+    const { log, old } = quietLog('aaaa');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const result = await ingest.importSource('antigravity', journal);
+    await ingest.sync(result.recordingId);
+    await ingest.sync(result.recordingId);
+    vi.setSystemTime(Date.now() + 6_000);
+    writeFileSync(log, 'bbbb'); utimesSync(log, old, old); // same size, same modified time: indistinguishable by stat, so not read
+    expect((await ingest.sync(result.recordingId)).added).toBe(0);
+    vi.setSystemTime(Date.now() + 6_000);
+    utimesSync(log, new Date(), new Date()); // the modified time moved: read
+    expect((await ingest.sync(result.recordingId)).added).toBeGreaterThan(0);
+  });
+});
+
+it('tracks rewriteVersion on in-place Antigravity updates and stays incremental on pure tail appends (#591)', async () => {
+  writeFileSync(journal, line(row(0, 'USER_INPUT', 'First question', { source: 'USER_EXPLICIT' })) + line(row(1, 'PLANNER_RESPONSE', 'Working')));
+  const result = await ingest.importSource('antigravity', journal);
+  store.updateRecordingMeta(result.recordingId, { live: true });
+  ingest.projection(result.recordingId);
+  const beforeRewrites = store.rewriteVersion(result.recordingId);
+  const beforeAppends = ingest.foldStats.appended;
+
+  // Pure tail append stays incremental with no rewrite bump.
+  appendFileSync(journal, line(row(2, 'PLANNER_RESPONSE', 'Second answer')));
+  await ingest.sync(result.recordingId);
+  ingest.projection(result.recordingId);
+  expect(store.rewriteVersion(result.recordingId)).toBe(beforeRewrites);
+  expect(ingest.foldStats.appended).toBeGreaterThan(beforeAppends);
+
+  // In-place step update bumps rewriteVersion cleanly.
+  appendFileSync(journal, line(row(2, 'PLANNER_RESPONSE', 'Updated second answer')));
+  await ingest.sync(result.recordingId);
+  expect(store.rewriteVersion(result.recordingId)).toBe(beforeRewrites + 1);
+});
+
+describe('a live Antigravity fold is not rebuilt by rows that change nothing before them (#591)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const rebuild = (id: string) => projectionDigest(reduce(id, [...store.orderedObservations(id)], store.blobs, { adapters: ingest.descriptors, live: true, ordered: true }));
+  const noFinalResult = (id: string) => ingest.projection(id).gaps.filter(gap => gap.detail?.includes('without a final result')).length;
+
+  it('adds the missing-result notice late and withdraws it in place when the background result arrives', async () => {
+    writeFileSync(journal, line(row(0, 'USER_INPUT', 'First question', { source: 'USER_EXPLICIT' })) + line(row(1, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] })) + line(row(2, 'GENERIC', 'Task ID: task-3', { status: 'RUNNING' })));
+    const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-3.log');
+    mkdirSync(join(log, '..'), { recursive: true }); writeFileSync(log, 'working');
+    const result = await ingest.importSource('antigravity', journal), id = result.recordingId;
+    store.updateRecordingMeta(id, { live: true });
+    await ingest.sync(id);
+    ingest.projection(id);
+    const built = ingest.foldStats.rebuilt, appends = ingest.foldStats.appended, rewrites = store.rewriteVersion(id);
+
+    // The next turn starts while the command is still running: its notice belongs to an older step.
+    appendFileSync(journal, line(row(3, 'PLANNER_RESPONSE', 'Meanwhile')) + line(row(4, 'USER_INPUT', 'Next question', { source: 'USER_EXPLICIT' })));
+    await ingest.sync(id);
+    expect(noFinalResult(id)).toBe(1);
+    expect(projectionDigest(ingest.projection(id))).toBe(rebuild(id));
+
+    appendFileSync(journal, line(row(5, 'PLANNER_RESPONSE', '', { tool_calls: [call('manage_task', { TaskId: 'task-3', Action: 'status' })] })) + line(row(6, 'GENERIC', 'Task ID: task-3\nStatus: DONE')));
+    await ingest.sync(id);
+    appendFileSync(log, '\ndone'); await ingest.sync(id);
+    expect(noFinalResult(id)).toBe(0);
+    expect(projectionDigest(ingest.projection(id))).toBe(rebuild(id));
+    expect(store.rewriteVersion(id)).toBe(rewrites);
+    expect(ingest.foldStats.rebuilt).toBe(built);
+    expect(ingest.foldStats.appended).toBeGreaterThan(appends);
+  });
+
+  it('does not rewrite the session header when only the recorded step count moves', async () => {
+    const db = new DatabaseSync(join(dir, 'conversation_summaries.db'));
+    db.exec('CREATE TABLE conversation_summaries(conversation_id TEXT,title TEXT,workspace_uris TEXT,parent_conversation_id TEXT,agent_name TEXT,step_count INTEGER)');
+    db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?)').run('parent', 'Synthetic', '[]', null, null, 1);
+    writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', 'Working')));
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const result = await ingest.importSource('antigravity', journal), id = result.recordingId;
+    await ingest.sync(id);
+    const rewrites = store.rewriteVersion(id);
+    db.exec('UPDATE conversation_summaries SET step_count = 2'); db.close();
+    vi.setSystemTime(Date.now() + 6_000); // past the summary cache
+    appendFileSync(journal, line(row(1, 'PLANNER_RESPONSE', 'Still working')));
+    await ingest.sync(id);
+    expect(store.rewriteVersion(id)).toBe(rewrites);
+  });
 });

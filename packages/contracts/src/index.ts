@@ -955,5 +955,5 @@ export interface ReplayBundle {
 export { asOfProjection } from './as-of.ts';
 
 export { injectedMessage, injectedLine, isPersonPrompt, isPersonTurn, type InjectedKind, type InjectedMessage } from './prompt-source.ts';
-export { antigravityRequest, ANTIGRAVITY_REQUEST_OPEN, ANTIGRAVITY_REQUEST_RULE } from './antigravity-request.ts';
+export { antigravityRequest, ANTIGRAVITY_REQUEST_OPEN, ANTIGRAVITY_REQUEST_RULE, ANTIGRAVITY_UNMATCHED_CALL_RULE, isUnmatchedCallNotice, isResultRecordedMarker } from './antigravity-request.ts';
 export { activeTasks, beginTask, errorFields, reportDiagnostic, setDiagnosticSink, tasksDuring, withTask, type DiagnosticKind, type DiagnosticSink } from './diagnostics.ts';
