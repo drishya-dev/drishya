@@ -1,8 +1,12 @@
 import type {GitHistoryPage,GitBranchComparison} from '../../../daemon/src/git-types.ts';
 import './git-branches.css';
 
-function Comparison({label,value}:{label:string;value?:GitBranchComparison}) {
-  return <span>{label}{value?` · ${value.name}`:''}{value?.basis==='conventional-name'?' (local convention)':''}: {value?.state==='known'?value.ahead||value.behind?`ahead ${value.ahead} · behind ${value.behind}`:'same commit':value?.state==='shallow'?'unavailable in shallow history':value?.state==='unrelated'?'no merge-base':value?.state==='unavailable'?'comparison unavailable':'unknown locally'}</span>;
+function Comparison({subject,label,value}:{subject:string;label:string;value?:GitBranchComparison}) {
+  if(!value)return <span>{label} · unknown locally</span>;
+  const result=value.state==='known'
+    ? value.ahead||value.behind?`${value.ahead} ahead · ${value.behind} behind`:'same commit'
+    : value.state==='shallow'?'unavailable in shallow history':value.state==='unrelated'?'no merge-base':'comparison unavailable';
+  return <span>{subject} vs {value.name} ({label.toLowerCase()}{value.basis==='conventional-name'?', local convention':''}) · {result}</span>;
 }
 
 /** Selection only changes the read request. Checked-out state always remains explicit. */
@@ -18,7 +22,10 @@ export function GitBranchHeader({data,reference,choose,loading}:{data?:GitHistor
     {data ? <div className="atlas-branch-facts" aria-label="Local branch details">
       <span>Checked out · {data.branch}</span>
       {selected&&<><span>{selected.kind!=='branch'?`Reading ${selected.kind} · ${selected.name}`:selected.upstream?`Upstream · ${selected.upstream} (local state)`:'No upstream configured'}</span>{selected.lastCommit&&<span>Last commit · <time dateTime={selected.lastCommit}>{new Date(selected.lastCommit).toLocaleString()}</time></span>}</>}
-      {data.branchComparison&&<><Comparison label="Current" value={data.branchComparison.current}/><Comparison label="Default" value={data.branchComparison.default}/></>}
+      {data.branchComparison&&<>
+        <Comparison subject={selected?.name??data.branch} label="Current" value={data.branchComparison.current}/>
+        <Comparison subject={selected?.name??data.branch} label="Default" value={data.branchComparison.default}/>
+      </>}
       {(data.localBranchTotal??data.referenceTotal)>Math.min(data.localBranches?.length??data.references.length,100)&&<span>More refs available in Branches &amp; tags</span>}
     </div> : <div className="atlas-branch-facts" aria-hidden="true">
       <span style={{ display: 'inline-flex', alignItems: 'center', height: 18, minWidth: 200 }}>
