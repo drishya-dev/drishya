@@ -8,11 +8,12 @@
 // your own Drishya home or ports 7878/5180. The daemon runs in this process so its own event-loop histogram is the one
 // measured. A viewer is emulated: it holds the change stream and re-reads the history tail on each change. Prints sizes,
 // id prefixes and timings only. `--workers 0` reads on the thread, for the before figure. Results go to .local/611/.
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { Session } from 'node:inspector/promises';
 import { createAntigravityAdapter } from '../packages/adapter-antigravity/src/index.ts';
+import { OUTPUT_LIMIT } from '../packages/adapter-antigravity/src/tasks.ts';
 import { App } from '../apps/daemon/src/app.ts';
 import { installDiagnostics } from '../apps/daemon/src/diagnostics.ts';
 import { startServer } from '../apps/daemon/src/server.ts';
@@ -40,12 +41,16 @@ try {
   cpSync(join(source, conversation), copy, { recursive: true, preserveTimestamps: true });
   const logs = join(copy, '.system_generated', 'logs');
   const full = join(logs, 'transcript_full.jsonl'), short = join(logs, 'transcript.jsonl');
-  const journal = existsSync(full) ? full : short;
+  // Read first and fall back, rather than asking whether the file is there and then using it.
+  const read = (path: string) => { try { return readFileSync(path, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; } };
+  const whole = read(full);
+  const journal = whole === undefined ? short : full;
   if (journal === full) rmSync(short, { force: true });
-  const lines = readFileSync(journal, 'utf8').split('\n').filter(Boolean);
+  const lines = (whole ?? readFileSync(short, 'utf8')).split('\n').filter(Boolean);
   const held = lines.slice(-holdBack);
-  writeFileSync(journal, lines.slice(0, -holdBack).join('\n') + '\n');
-  const journalMb = Math.round(statSync(journal).size / 104857.6) / 10;
+  const kept = lines.slice(0, -holdBack).join('\n') + '\n';
+  writeFileSync(journal, kept);
+  const journalMb = Math.round(Buffer.byteLength(kept) / 104857.6) / 10;
 
   const diagnostics = installDiagnostics(join(home, 'data'), { version: 'bench' });
   const app = new App(join(home, 'data'), { ingestWorkers: workers });
@@ -126,7 +131,10 @@ try {
       const p = o.payload as { nativeTaskId?: string; status?: string };
       if (p.nativeTaskId) open.set(p.nativeTaskId, p.status === 'running');
     }
-    const logsOfOpen = [...open].filter(([, running]) => running).map(([task]) => join(copy, '.system_generated', 'tasks', `${task.split('/').at(-1)}.log`)).filter((path) => existsSync(path)).slice(0, 5);
+    const tasks = join(copy, '.system_generated', 'tasks'), present = new Set(readdirSync(tasks));
+    const logsOfOpen = [...open].filter(([, running]) => running).map(([task]) => `${task.split('/').at(-1)}.log`).filter((name) => present.has(name)).map((name) => join(tasks, name))
+      // Only the start of a larger log is captured, so text added at its end would never show.
+      .filter((path) => readFileSync(path).length < OUTPUT_LIMIT - 1024).slice(0, 5);
     const waits: number[] = [];
     for (const path of logsOfOpen) {
       const before = count(id);
