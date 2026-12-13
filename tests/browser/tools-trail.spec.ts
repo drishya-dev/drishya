@@ -23,7 +23,7 @@ test.beforeAll(async()=>{
  const make=(session:string,withList:boolean)=>{
   const rows:unknown[]=[{...base,sessionId:session,cwd:dir,type:'user',uuid:'p',timestamp:time(),message:{role:'user',content:'Read the three files'}}];
   if(withList)rows.push({...base,sessionId:session,cwd:dir,type:'attachment',uuid:'snap',timestamp:time(),attachment:{type:'prompt_snapshot',systemPrompt:'not kept',tools:names.map(name=>({name}))}});
-  for(const c of calls){
+  for(const c of withList ? calls : calls.slice(0,2)){
    rows.push({...base,sessionId:session,cwd:dir,type:'assistant',uuid:`a-${c.id}`,timestamp:time(),message:{id:`m-${c.id}`,role:'assistant',content:[{type:'tool_use',id:c.id,name:c.name,input:c.input}]}});
    rows.push({...base,sessionId:session,cwd:dir,type:'user',uuid:`r-${c.id}`,timestamp:time(),message:{role:'user',content:[{type:'tool_result',tool_use_id:c.id,content:c.text}]}});
   }
@@ -58,10 +58,14 @@ for(const width of [600,1440])test(`every available tool is listed by default an
  await list.locator('.tool-row',{hasText:'Read'}).first().click();
  const trail=page.locator('.tool-trail');
  await expect(trail).toBeVisible();
- await expect(trail.locator('.trail-count')).toHaveText('– of 3');
+ await expect(trail.locator('.trail-count')).toHaveText('3 uses');
+ const first=trail.getByRole('button',{name:'First use'});
+ await expect(first).toHaveText('First use');
+ expect(await first.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.scrollHeight<=el.clientHeight)).toBe(true);
  await expect(trail.getByRole('button',{name:'Previous use'})).toBeDisabled();
- await trail.getByRole('button',{name:'Next use'}).click();
+ await first.click();
  await expect(trail.locator('.trail-count')).toHaveText('1 of 3');
+ await expect(first).toBeDisabled();
  await expect(page.locator('article[data-reading-focus]')).toContainText('a.ts');
  await trail.getByRole('button',{name:'Next use'}).click();
  await expect(trail.locator('.trail-count')).toHaveText('2 of 3');
@@ -79,6 +83,9 @@ for(const width of [600,1440])test(`every available tool is listed by default an
  // Selecting another tool replaces the trail; clearing shows everything again.
  await list.locator('.tool-row',{hasText:'Bash'}).click();
  await expect(trail.locator('.trail-label')).toHaveText('Bash');
+ await expect(trail.locator('.trail-count')).toHaveText('2 uses');
+ await trail.getByRole('button',{name:'Next use'}).click();
+ await expect(trail.locator('.trail-count')).toHaveText('1 of 2');
  await page.locator('.md-clear-filter').click();
  await expect(trail).toHaveCount(0);
  if(process.env.TOOLS_SHOT)await page.screenshot({path:resolve(`.local/tools-${width}.png`)});
@@ -92,6 +99,8 @@ test('a session with no recorded list says so and still lists what was used',asy
  await expect(list.locator('.tool-heading')).toContainText('Tools used');
  await expect(list.locator('.tool-note').first()).toContainText('did not record which tools were available');
  await expect(list.locator('.tool-row')).toHaveCount(2);
+ await list.locator('.tool-row',{hasText:'Read'}).click();
+ await expect(page.locator('.trail-count')).toHaveText('1 use');
 });
 
 test('replay never lists a tool the replay position has not reached',async()=>{

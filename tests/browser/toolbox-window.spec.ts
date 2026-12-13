@@ -96,7 +96,7 @@ test('late tool-trail navigation yields focus to the search and its Escape summa
   const search=recorded.getByRole('searchbox',{name:'Search tools'});
   await search.fill('Read');await recorded.locator('.tool-row').click();
   const trail=dock.locator('.tool-trail');
-  await expect(trail.locator('.trail-count')).toContainText('of 3');
+  await expect(trail.locator('.trail-count')).toHaveText('3 uses');
   // Hold the real reader's two-frame material-arrival boundary. The tool event
   // and selected operation still run; only its eventual focus is delayed.
   await page.evaluate(()=>{
