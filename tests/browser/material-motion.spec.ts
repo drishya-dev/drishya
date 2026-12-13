@@ -179,28 +179,39 @@ test('hover result boundaries scroll history without dismissing the same reading
   // Add trailing layout room so this last captured action can reach both edges.
   await history.evaluate(el => { (el.querySelector('.history-inner') as HTMLElement).style.paddingBottom = '2000px'; });
   for (const edge of ['composer', 'header'] as const) {
-    await card.evaluate((el, edge) => {
-      const root = document.querySelector('.history')!;
-      const chrome = document.querySelector(edge === 'composer' ? '.prompt-composer.open' : '.workspace-header')!;
-      const r = el.getBoundingClientRect(), c = chrome.getBoundingClientRect();
-      const targetTop = edge === 'composer' ? c.top - r.height + 40 : c.bottom - 40;
-      root.scrollTop += r.top - targetTop;
-      // Keep the pointer in the visible portion of the moving reader.
-      root.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: r.left + r.width / 2, clientY: edge === 'composer' ? targetTop + 20 : c.bottom + 20 }));
-    }, edge);
-    await page.waitForTimeout(60);
+    type Overlap = { overlaps: boolean; chromeOwnsHit: boolean; worldOwnsHit: boolean; brandOwnsHit: boolean; blur: string; where: string };
+    const seen: { last?: Overlap } = {};
+    // History can still be settling after a scroll (mounting or re-anchoring passages), which on the slower
+    // macOS runner moved the reader after one fixed 60 ms wait. Re-place it until it actually sits under the
+    // edge, and report the geometry if it never does.
+    await expect.poll(async () => {
+      await card.evaluate((el, edge) => {
+        const root = document.querySelector('.history')!;
+        const chrome = document.querySelector(edge === 'composer' ? '.prompt-composer.open' : '.workspace-header')!;
+        const r = el.getBoundingClientRect(), c = chrome.getBoundingClientRect();
+        const targetTop = edge === 'composer' ? c.top - r.height + 40 : c.bottom - 40;
+        root.scrollTop += r.top - targetTop;
+        // Keep the pointer in the visible portion of the moving reader.
+        root.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: r.left + r.width / 2, clientY: edge === 'composer' ? targetTop + 20 : c.bottom + 20 }));
+      }, edge);
+      await page.waitForTimeout(60);
+      const measured: Overlap = await card.evaluate((el, edge) => {
+        const root = document.querySelector('.history')!;
+        const chrome = document.querySelector(edge === 'composer' ? '.prompt-composer.open' : '.workspace-header')!;
+        const r = el.getBoundingClientRect(), c = chrome.getBoundingClientRect();
+        const x = Math.max(r.left, c.left) + Math.min(r.right - Math.max(r.left, c.left), c.right - Math.max(r.left, c.left)) / 2;
+        const y = edge === 'composer' ? c.top + 10 : c.bottom - 10;
+        const hit = document.elementFromPoint(x, y);
+        const brand = chrome.querySelector('.brand'), b = brand?.getBoundingClientRect();
+        const brandHit = b && document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        const where = `reader ${Math.round(r.top)}..${Math.round(r.bottom)}, ${edge} ${Math.round(c.top)}..${Math.round(c.bottom)}, probe y ${Math.round(y)}, history ${Math.round(root.scrollTop)}/${root.scrollHeight - root.clientHeight}`;
+        return { overlaps: y > r.top && y < r.bottom, chromeOwnsHit: !!hit && chrome.contains(hit), worldOwnsHit: !!hit && el.contains(hit), brandOwnsHit: !!brandHit && !!brand?.contains(brandHit), blur: getComputedStyle(chrome, '::after').backdropFilter, where };
+      }, edge);
+      seen.last = measured;
+      return measured.overlaps || measured.where;
+    }, { message: `the focused reader passes under the ${edge}`, timeout: 5000 }).toBe(true);
     await expect(card).toHaveAttribute('data-hover-reading', 'focused');
-    const overlap = await card.evaluate((el, edge) => {
-      const chrome = document.querySelector(edge === 'composer' ? '.prompt-composer.open' : '.workspace-header')!;
-      const r = el.getBoundingClientRect(), c = chrome.getBoundingClientRect();
-      const x = Math.max(r.left, c.left) + Math.min(r.right - Math.max(r.left, c.left), c.right - Math.max(r.left, c.left)) / 2;
-      const y = edge === 'composer' ? c.top + 10 : c.bottom - 10;
-      const hit = document.elementFromPoint(x, y);
-      const brand = chrome.querySelector('.brand'), b = brand?.getBoundingClientRect();
-      const brandHit = b && document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
-      return { overlaps: y > r.top && y < r.bottom, chromeOwnsHit: !!hit && chrome.contains(hit), worldOwnsHit: !!hit && el.contains(hit), brandOwnsHit: !!brandHit && !!brand?.contains(brandHit), blur: getComputedStyle(chrome, '::after').backdropFilter };
-    }, edge);
-    expect(overlap.overlaps).toBe(true);
+    const overlap = seen.last!;
     // The removed centre capsule leaves the header gap click-through.
     // Its actual brand control still owns its hit; the composer owns its panel.
     if (edge === 'composer') expect(overlap.chromeOwnsHit).toBe(true);

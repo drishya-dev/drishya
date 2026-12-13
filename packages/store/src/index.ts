@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { antigravityRequest, ANTIGRAVITY_REQUEST_OPEN, isPersonPrompt, isBlobText } from '@drishya/contracts';
+import { antigravityRequest, ANTIGRAVITY_REQUEST_OPEN, isPersonPrompt, isBlobText, isResultRecordedMarker, isUnmatchedCallNotice } from '@drishya/contracts';
 import type { BlobText, Observation, RecordingSummary, RedactionNote, SessionLineageLink, SessionLineageView } from '@drishya/contracts';
 import { PRIVACY_POLICY_VERSION, SECRET_FIELD_MARKER, SECRET_FIELD_RULE, isSecretFieldKey, isSecretReference, redactText } from '../../privacy/src/index.ts';
 import type { LibrarySearchQuery, LibrarySearchPage, SessionSearchHit } from './search-types.ts';
@@ -397,7 +397,12 @@ export class Store {
   private antigravityTitles = new Map<string, { revision: RecordingSummary['revision']; stored: string; display: string }>();
   private readonly isMemory: boolean;
 
-  constructor(dataDir: string, opts: { memory?: boolean; readOnly?: boolean } = {}) {
+  /**
+   * `busyTimeoutMs`: how long a statement waits, synchronously, for another connection's write lock (default 3 s). The
+   * daemon's request thread passes a short one and retries asynchronously (`retryBusy`), so a lock held elsewhere never
+   * freezes every request (#603). `migrate: false` is for a second connection of a process that already migrated.
+   */
+  constructor(dataDir: string, opts: { memory?: boolean; readOnly?: boolean; busyTimeoutMs?: number; migrate?: boolean } = {}) {
     this.dataDir = dataDir;
     this.isMemory = !!opts.memory;
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -419,12 +424,13 @@ export class Store {
     }
     this.db = new DatabaseSync(opts.memory ? ':memory:' : dbFile, { readOnly: opts.readOnly });
     this.blobs = new BlobStore(join(dataDir, 'blobs'));
-    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000; PRAGMA temp_store = FILE; PRAGMA cache_size = -8192;');
+    const busy = this.busyTimeoutMs = Math.max(0, Math.floor(opts.busyTimeoutMs ?? 3000));
+    this.db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${busy}; PRAGMA temp_store = FILE; PRAGMA cache_size = -8192;`);
     if (!opts.readOnly) {
       // Retain at most 16 MiB when a checkpointed WAL is reused. Readers may
       // temporarily keep more live frames; never force their snapshot closed.
       this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 16777216;');
-      this.migrate();
+      if (opts.migrate !== false) this.migrate();
     }
   }
 
@@ -1071,6 +1077,9 @@ export class Store {
       const added: Observation[] = [];
       let inserted = 0;
       let removed = 0;
+      let updated = 0;
+      // Updates that a running fold cannot apply by itself; a withdrawn missing-result notice is one it can (#591).
+      let rewritten = 0;
       let seq = (this.q('SELECT COALESCE(MAX(seq), -1) AS m FROM observations WHERE recording_id = ?').get(recordingId) as { m: number }).m;
       const exists = this.q('SELECT 1 FROM observations WHERE id = ?');
       const ins = this.q('INSERT INTO observations(id, recording_id, seq, kind, agent_id, operation_id, source_time, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
@@ -1102,6 +1111,8 @@ export class Store {
           const updatedText = searchableText(o);
           if (updatedText) fts.run(updatedText, recordingId, next.id);
           this.q('DELETE FROM projections WHERE recording_id=?').run(recordingId);
+          updated++;
+          if (!(isUnmatchedCallNotice(previous) && isResultRecordedMarker(next))) rewritten++;
           added.push(next);
           continue;
         }
@@ -1127,6 +1138,9 @@ export class Store {
                 first_source_time = COALESCE(MIN(first_source_time, ?), first_source_time, ?),
                 last_source_time = CASE WHEN last_source_time IS NULL OR last_source_time < ? THEN ? ELSE last_source_time END
                 WHERE id = ?`).run(inserted - removed, new Date().toISOString(), times[0] ?? null, times[0] ?? null, times.at(-1) ?? null, times.at(-1) ?? null, recordingId);
+      }
+      if (removed > 0 || rewritten > 0) {
+        this.q(`INSERT INTO meta(key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`).run(`rewrite_version:${recordingId}`);
       }
       return added;
     });
@@ -1323,6 +1337,18 @@ export class Store {
   countObservations(recordingId: string): number {
     return (this.q('SELECT COUNT(*) AS n FROM observations WHERE recording_id = ?').get(recordingId) as { n: number }).n;
   }
+
+  /** Monotonic counter bumped whenever existing rows in SQLite are modified in place or removed (e.g. Antigravity receipt replacement). */
+  /** Which of these observations now hold the marker that replaces a missing-result notice (#591). */
+  recordedResults(recordingId: string, ids: string[]): string[] {
+    const rows = this.q("SELECT o.id AS id FROM json_each(?) j JOIN observations o ON o.id = j.value WHERE o.recording_id = ? AND o.kind = 'checkpoint'").all(JSON.stringify(ids), recordingId) as { id: string }[];
+    return rows.map((row) => row.id);
+  }
+
+  rewriteVersion(recordingId: string): number {
+    const row = this.q('SELECT value FROM meta WHERE key = ?').get(`rewrite_version:${recordingId}`) as { value: string } | undefined;
+    return row ? Number(row.value) || 0 : 0;
+  }
   sourceBytes(recordingId: string): number {
     return Number(this.q("SELECT COALESCE(SUM(json_extract(cursor, '$.offset')),0) AS bytes FROM sources WHERE recording_id=?").get(recordingId)?.bytes ?? 0);
   }
@@ -1330,10 +1356,12 @@ export class Store {
   captureMetadata(recordingId: string): { title?: string; workspaceRoot?: string } {
     // Title-only metadata can precede the native session header. It must not hide
     // a later captured root, nor may a companion agent choose the workspace.
-    const meta = this.q(`SELECT body FROM observations WHERE recording_id = ? AND kind = 'session.meta' AND agent_id = 'agent:main'
+    // Followed sessions ask this after every update, on the daemon's thread (#611): the kind index is named because the
+    // planner otherwise walks the recording in order, which reads every row when none matches (no captured workspace).
+    const meta = this.q(`SELECT body FROM observations INDEXED BY obs_rec_kind WHERE recording_id = ? AND kind = 'session.meta' AND agent_id = 'agent:main'
       AND (COALESCE(json_extract(body,'$.workspaceRoot'),'')<>'' OR COALESCE(json_extract(body,'$.payload.cwd'),'')<>'')
       ORDER BY seq LIMIT 1`).get(recordingId) as { body: string } | undefined;
-    const user = this.q("SELECT body FROM observations WHERE recording_id = ? AND kind = 'message.user' AND agent_id = 'agent:main' ORDER BY seq LIMIT 1").get(recordingId) as { body: string } | undefined;
+    const user = this.q("SELECT body FROM observations INDEXED BY obs_rec_kind WHERE recording_id = ? AND kind = 'message.user' AND agent_id = 'agent:main' ORDER BY seq LIMIT 1").get(recordingId) as { body: string } | undefined;
     const observation = meta ? JSON.parse(meta.body) as Observation : undefined;
     const payload = observation?.payload as { title?: string; cwd?: string } | undefined;
     const titled = this.q(`SELECT body FROM observations WHERE recording_id=? AND kind='session.meta'
@@ -1425,6 +1453,40 @@ export class Store {
     if (!scope) return;
     for (const o of observations) for (const m of JSON.stringify(o).matchAll(BLOB_REF)) scope.add(m[1]!);
   }
+  /**
+   * #603: another connection (an ingest worker) committed observations to this recording. Keeps this connection's caches
+   * true without rescanning: the blob references and privacy versions it stored are added, an image budget is recounted.
+   */
+  noteAppended(recordingId: string, notes: { blobs: string[]; images: boolean; versions: string[] }): void {
+    this.blobMisses.clear();
+    const scope = this.blobScopes.get(recordingId);
+    if (scope) for (const sha of notes.blobs) scope.add(sha);
+    if (notes.images) this.imageBudgets.delete(recordingId);
+    const versions = this.policyCache.get(recordingId);
+    if (versions) for (const version of notes.versions) versions.add(version);
+  }
+
+  /** What appended observations carry that the caches above track, gathered where they were stored. */
+  static appendNotes(observations: Observation[]): { blobs: string[]; images: boolean; versions: string[] } {
+    const blobs = new Set<string>(), versions = new Set<string>();
+    let images = false;
+    for (const o of observations) {
+      const body = JSON.stringify(o);
+      for (const m of body.matchAll(BLOB_REF)) blobs.add(m[1]!);
+      images ||= body.includes('"captured-image"');
+      versions.add(String((o as { privacyPolicyVersion?: unknown }).privacyPolicyVersion ?? 'unknown'));
+    }
+    return { blobs: [...blobs], images, versions: [...versions] };
+  }
+
+  /** Drops everything this connection cached about a recording (it was deleted through another connection). */
+  forgetCached(recordingId: string): void {
+    this.blobScopes.delete(recordingId);
+    this.imageBudgets.delete(recordingId);
+    this.policyCache.delete(recordingId);
+    this.blobMisses.clear();
+  }
+
   /** Whether a stored observation of this recording references the blob (another process may have appended it). */
   recordingReferencesBlob(recordingId: string, sha: string): boolean {
     if (!/^[0-9a-f]{64}$/.test(sha)) return false;
@@ -1598,6 +1660,22 @@ export class Store {
     return {bookmarks,total,start,count};
   }
 
+  /** Changes how long this connection waits synchronously for another's write lock (after opening, which may wait longer). */
+  setBusyTimeout(ms: number): void {
+    this.busyTimeoutMs = Math.max(0, Math.floor(ms));
+    this.db.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`);
+  }
+  private busyTimeoutMs = 3000;
+
+  /**
+   * Runs `fn` without any synchronous wait for a lock: a locked database fails at once. For work that retries
+   * asynchronously (`retryBusy`), so the waiting happens between event-loop turns, not inside one (#603).
+   */
+  noWait<T>(fn: () => T): T {
+    this.db.exec('PRAGMA busy_timeout = 0');
+    try { return fn(); } finally { this.db.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`); }
+  }
+
   close() {
     this.db.close();
   }
@@ -1647,3 +1725,4 @@ function searchableText(o: Omit<Observation, 'receivedSequence'>): string {
   }
   return parts.join('\n');
 }
+export { isBusyError, retryBusy, SHORT_BUSY_TIMEOUT_MS, type RetryBusyOptions } from './busy.ts';

@@ -1,3 +1,4 @@
+import { consumeEmbedLaunch, isEmbedded } from './lib/embed.ts';
 import { probeNotice } from './lib/live-probe.ts';
 import { resolveHunkLines } from '../../../packages/projection/src/patch.ts';
 import {queuePage} from '../../../packages/scene/src/queued-inputs.ts';
@@ -52,6 +53,8 @@ export interface DiscoveryError {
 export interface Config {
   version: string;
   adapters: { id: string; label: string; capabilities: Record<string, string> }[];
+  /** #603: where the local diagnostics log is kept. */
+  logDir?: string;
 }
 
 export interface StoredResultChunk { artifact?: import('@drishya/contracts').Artifact; available: boolean; reason?: string; fields?: ('text'|'structured')[]; field?: 'text'|'structured'; partial?: string; text?: string; start?: number; next?: number; totalBytes?: number; hasMore?: boolean }
@@ -142,8 +145,12 @@ export interface DataSource {
       onStatus?: (status: 'connected' | 'reconnecting' | 'signed-out') => void;
       /** A harness started (or is still starting) a session journal: list local sessions now (LIVE-7). */
       onSources?: () => void;
+      /** An embed pane only: the daemon was asked (by a launcher on this computer) to show this session of this data folder. */
+      onEmbedSwitch?: (recordingId: string) => void;
     },
   ): () => void;
+  /** An embed pane only: the session a launcher asked to show while no pane was connected, handed over once (null when none). */
+  embedFocus?(): Promise<string | null>;
 }
 /** Presentation hints do not change the immutable captured event contract. */
 export interface ReaderRecording extends RecordingSummary { sourceBytes?: number }
@@ -194,10 +201,18 @@ export const workspaceApi = {
   comparePulls: (id: string) => req<import('../../daemon/src/git-compare-types.ts').ComparePulls>(`/v1/recordings/${encodeURIComponent(id)}/git/compare-pulls`),
   compareRemote: (id: string, pr: number) => req<import('../../daemon/src/git-compare-types.ts').GitCompareResult>(`/v1/recordings/${encodeURIComponent(id)}/git/compare-remote?pr=${pr}`),
   compareEvidence: (id: string, paths: string[]) => req<import('../../daemon/src/git-compare-types.ts').CompareEvidence>(`/v1/recordings/${encodeURIComponent(id)}/compare-evidence?${new URLSearchParams(paths.map(path => ['path', path]))}`),
+  /** #603: the local diagnostics log folder, in the system file manager. */
+  openLogFolder: () => req<{ opened: boolean }>('/v1/diagnostics/open-log-folder', { method: 'POST', json: {} }),
+  /** #603: reads a session's journal again after its import, follow or fold failed. */
+  retryCapture: (id: string) => req<{ added: number; more: boolean }>(`/v1/recordings/${encodeURIComponent(id)}/retry`, { method: 'POST', json: {} }),
   githubStatus: () => req<{ enabled: boolean; available?: boolean }>('/v1/github/status'),
   githubOptIn: (enabled: boolean) => req<{ enabled: boolean; available?: boolean }>('/v1/github/optin', { method: 'POST', json: { enabled } }),
   githubItem: (url: string) => req<import('../../daemon/src/link-types.ts').GithubReply>(`/v1/github/item?url=${encodeURIComponent(url)}`),
   status: (id: string) => req<WorkspaceStatus>(`/v1/recordings/${encodeURIComponent(id)}/workspace`),
+  /** FILES (#602): one page of one folder of the approved workspace. Names and sizes only. */
+  folder: (id: string, path: string, start = 0, count = 1_000) => req<{ path: string; entries: import('./lib/folder-explorer.ts').FolderEntry[]; start: number; total: number; hasMore: boolean; ignored: boolean; truncated: boolean }>(`/v1/recordings/${encodeURIComponent(id)}/workspace/folder?${new URLSearchParams({ path, start: String(start), count: String(count) })}`),
+  findFiles: (id: string, q: string) => req<{ paths: { path: string }[]; partial: boolean; limited: boolean }>(`/v1/recordings/${encodeURIComponent(id)}/workspace/find?${new URLSearchParams({ q })}`),
+  presentPaths: (id: string, paths: string[]) => req<{ present: boolean[] }>(`/v1/recordings/${encodeURIComponent(id)}/workspace/present`, { method: 'POST', json: { paths } }),
   approve: (id: string, remember = false, expectedIdentity?: CheckoutIdentity) => req<WorkspaceStatus>(`/v1/recordings/${encodeURIComponent(id)}/workspace/approve`, { method: 'POST', json: { remember, expectedIdentity } }),
   revoke: (id:string)=>req<WorkspaceStatus>(`/v1/recordings/${encodeURIComponent(id)}/workspace/revoke`,{method:'POST',json:{}}),
   setup: (id:string)=>req<WorkspaceSetup>(`/v1/recordings/${encodeURIComponent(id)}/workspace/setup`),
@@ -239,7 +254,7 @@ const whenWholeHistory = () => new Promise<void>((resolve) => {
 });
 
 async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
-  for (;;) {
+  for (let busy = 0; ; ) {
     const res = await fetch(path, {
       ...init,
       credentials: 'same-origin',
@@ -249,6 +264,8 @@ async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Pr
     const text = await res.text();
     const body = text ? JSON.parse(text) : {};
     if (res.status === 202 && body.loading) { await whenWholeHistory(); continue; }
+    // #603: the daemon refuses rather than freezing while its database is locked; a read asks again a few times.
+    if (res.status === 503 && body.busy && (init?.method ?? 'GET') === 'GET' && busy++ < 3) { await new Promise(resolve => setTimeout(resolve, 250 * busy)); continue; }
     if (!res.ok) throw new HttpError(res.status, body.error ?? res.statusText, body);
     return body as T;
   }
@@ -265,7 +282,11 @@ export const recordedUsageApi = {
  */
 export async function signIn(): Promise<'ok' | 'no-daemon' | 'signed-out'> {
   const token = new URLSearchParams(location.hash.slice(1)).get('token');
+  const launch = consumeEmbedLaunch();
   try {
+    // EMBED: a pane exchanges its one-use code for the ordinary session cookie. Nothing is kept on failure, and a pane
+    // reloaded after its code was used may still hold a valid cookie, so the check below decides.
+    if (launch) await req('/v1/embed/session', { method: 'POST', json: launch }).catch((e) => { if (!(e instanceof HttpError && e.status === 401)) throw e; });
     if (token) {
       await req('/v1/session', { method: 'POST', headers: { authorization: `Bearer ${token}` } });
       history.replaceState(null, '', location.pathname + location.search); // the token leaves the address bar
@@ -278,7 +299,18 @@ export async function signIn(): Promise<'ok' | 'no-daemon' | 'signed-out'> {
   }
 }
 
+export interface PaneGrantInfo { id: string; createdAt: number; lastUsed: number }
+/** Remembered Browser-pane tabs (Settings). Needs a full session: a remembered pane itself cannot list or revoke them. */
+export const paneGrantsApi = {
+  list: () => req<{ items: PaneGrantInfo[] }>('/v1/pane-grants'),
+  revoke: (id: string) => req<{ revoked: boolean }>(`/v1/pane-grants/${encodeURIComponent(id)}`, { method: 'DELETE', json: {} }),
+};
+
 export const daemon: DataSource = {
+  embedFocus: async () => {
+    const id = (await req<{ recordingId: string | null }>('/v1/embed/focus')).recordingId;
+    return typeof id === 'string' && /^rec_[a-f0-9]{8,64}$/.test(id) ? id : null;
+  },
   queue: (id, query = {}) => req(`/v1/recordings/${encodeURIComponent(id)}/queue?${new URLSearchParams(Object.entries(query).filter(([,v])=>v!==undefined).map(([k,v])=>[k,String(v)]))}`),
   queueInput: (id, receiptId, through, start = 0) => req(`/v1/recordings/${encodeURIComponent(id)}/queue/${encodeURIComponent(receiptId)}?${new URLSearchParams({start:String(start),...(through?{through}:{})})}`),
   readingNotes:(id,start=0)=>req(`/v1/recordings/${encodeURIComponent(id)}/bookmarks?start=${start}&count=25`),
@@ -366,7 +398,8 @@ export const daemon: DataSource = {
   },
   setBoundary: async (id, sequence) => (await req<{ boundary: ReadingBoundary }>(`/v1/recordings/${encodeURIComponent(id)}/boundary`, { method: 'POST', json: { sequence } })).boundary,
   subscribe(onChange, hooks) {
-    const es = new EventSource('/v1/changes');
+    // An embed pane says so, so the daemon knows a pane is open and can switch it to another session without a new link.
+    const es = new EventSource(isEmbedded() ? '/v1/changes?embed=1' : '/v1/changes');
     let closed = false;
     let checking = false;
     // EventSource reconnects by itself; each new connection opens with a `sync` of revisions.
@@ -396,6 +429,13 @@ export const daemon: DataSource = {
     });
     es.addEventListener('sources', () => hooks?.onSources?.());
     es.addEventListener('sources', () => hooks?.onSources?.());
+    es.addEventListener('embed-switch', (e) => {
+      // A typed event carrying one recording id of this data folder, nothing else: anything else is ignored.
+      try {
+        const id = (JSON.parse((e as MessageEvent).data) as { recordingId?: unknown }).recordingId;
+        if (typeof id === 'string' && /^rec_[a-f0-9]{8,64}$/.test(id)) hooks?.onEmbedSwitch?.(id);
+      } catch { /* not ours */ }
+    });
     es.addEventListener('health', (e) => {
       const ev = JSON.parse((e as MessageEvent).data) as { recordingId: string; health: RecordingHealth };
       onChange({ recordingId: ev.recordingId, added: 0, live: ev.health.live, health: ev.health });

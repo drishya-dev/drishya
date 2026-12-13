@@ -9,6 +9,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { claudeHome } from '@drishya/adapter-claude';
 import { codexHome } from '@drishya/adapter-codex';
+import { errorFields, reportDiagnostic } from '@drishya/contracts';
 
 export interface WatchRoot {
   dir: string;
@@ -45,9 +46,14 @@ export class SourceWatch {
 
   start() {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.poll(), this.intervalMs);
+    this.timer = setInterval(() => this.look(), this.intervalMs);
     this.timer.unref();
-    void this.poll(true);
+    this.look(true);
+  }
+
+  /** A timer's look: a failure (in a listener, say) is logged and the next tick looks again (#603). */
+  private look(baseline = false) {
+    this.poll(baseline).catch((error: unknown) => reportDiagnostic('task-failed', { task: 'source-watch', ...errorFields(error) }));
   }
 
   stop() {

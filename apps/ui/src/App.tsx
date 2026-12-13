@@ -13,6 +13,7 @@ import { WorkspaceNavigation } from './components/WorkspaceNavigation.tsx';
 import { restoreWorkingLocations, useWorkingRecovery } from './lib/working-recovery.ts';
 import { workspaceMemory } from './lib/workspace-memory.ts';
 import { installFocusModality } from './lib/focus-modality.ts';
+import { embeddedRecording, isEmbedded, newestRecording } from './lib/embed.ts';
 
 const DEMO_URL = `${import.meta.env.BASE_URL}demo/bundle.json`;
 
@@ -42,6 +43,10 @@ export function App() {
   const error = useApp((s) => s.error);
 
   useEffect(() => installFocusModality(), []);
+  // EMBED: a pane shows one session. Any path to Home (a button, a palette command, an error's way out) lands back on it.
+  useEffect(() => isEmbedded() ? useApp.subscribe((s) => {
+    if (s.screen === 'home') useApp.setState({ screen: s.recordingId ? 'viewer' : 'embed-missing' });
+  }) : undefined, []);
 
   // Boot: a replay bundle if asked for; otherwise the local daemon; otherwise the demo.
   useEffect(() => {
@@ -51,6 +56,21 @@ export function App() {
       try {
         if (p.bundle) return await openBundle(p.bundle, new URLSearchParams(location.search).get('demo') === 'live');
         const auth = await signIn();
+        if (auth === 'ok' && isEmbedded()) {
+          // EMBED: one session, no Home or session library. A missing session says so instead of falling back.
+          // A session a launcher asked to show while no pane was connected (a saved tab coming back) wins over the address.
+          const asked = (await daemon.embedFocus?.().catch(() => null)) ?? embeddedRecording();
+          const recordings = await daemon.recordings();
+          // Nothing asked for (a saved tab at the bare address): the newest session, or a calm line when there is none. Only a
+          // session that was named and is not here is reported as missing.
+          const id = asked ?? newestRecording(recordings)?.id;
+          if (!id) return useApp.setState({ screen: 'embed-empty' });
+          if (!recordings.some(r => r.id === id)) return useApp.setState({ screen: 'embed-missing' });
+          useApp.setState({ source: daemon, config: await daemon.config(), screen: 'loading', recordings });
+          history.replaceState(null, '', `${location.pathname}?embed=1#/r/${encodeURIComponent(id)}`);
+          await useApp.getState().openRecording(id, p.at === undefined ? undefined : { at: p.at });
+          return;
+        }
         if (auth === 'ok') {
           const recordings = await daemon.recordings();
           const saved=await restoreWorkingLocations().catch(()=>undefined);
@@ -78,6 +98,12 @@ export function App() {
       if (/token=/.test(location.hash)) return location.reload();
       const id = params().recording;
       const s = useApp.getState();
+      // EMBED: the pane stays on its session; Back or a stray link cannot reach Home.
+      if (isEmbedded() && s.recordingId && (!id || decodeURIComponent(id) !== s.recordingId)) {
+        history.replaceState(null, '', `${location.pathname}?embed=1#/r/${encodeURIComponent(s.recordingId)}`);
+        if (s.screen !== 'viewer') s.set({ screen: 'viewer' });
+        return;
+      }
       if (id && s.source?.kind === 'daemon') {
         // Home keeps the loaded recording. Browser Back must still restore its viewer.
         if (decodeURIComponent(id) !== s.recordingId || !s.projection) void s.openRecording(decodeURIComponent(id));
@@ -96,11 +122,43 @@ export function App() {
 
   const render = () => {
     if (screen === 'loading') return <div className="center muted">Starting…</div>;
+    if (screen === 'signed-out' && isEmbedded())
+      return (
+        <div className="center notice">
+          <h2>This link has been used</h2>
+            <p className="muted">A Drishya pane link opens once and expires after a minute. Type <code>/drishya</code> in your agent for a fresh one, or run <code>drishya setup --pane-link</code>.</p>
+          <button className="btn" onClick={() => location.reload()}>Retry</button>
+        </div>
+      );
+    if (screen === 'embed-empty')
+      return (
+        <div className="center notice">
+          <h2>No sessions yet</h2>
+          <p className="muted">Drishya shows the session your agent is working on. Type <code>/drishya</code> in your agent once it has replied, and this pane will show it.</p>
+          <button className="btn" onClick={() => location.reload()}>Check again</button>
+        </div>
+      );
+    if (screen === 'embed-missing')
+      return (
+        <div className="center notice">
+          <h2>This session is not here</h2>
+          <p className="muted">It may have been forgotten, or this Drishya was started with a different data folder. Open it again from the agent with <code>/drishya</code>.</p>
+          <button className="btn" onClick={() => location.reload()}>Retry</button>
+        </div>
+      );
     if (screen === 'signed-out')
       return (
         <div className="center notice">
           <h2>Open Drishya from its launch link</h2>
           <p className="muted">This page needs the launch link printed by <code>drishya serve</code>. It keeps other websites from reading your sessions.</p><button className="btn" onClick={() => location.assign(`${location.pathname}?demo`)}>Open sample workspace</button>
+        </div>
+      );
+    if (screen === 'no-daemon' && isEmbedded())
+      return (
+        <div className="center notice">
+          <h2>Drishya has stopped</h2>
+          <p className="muted">The view for this pane closes by itself after ten minutes with nothing open. Run <code>/drishya</code> again to reopen this session.</p>
+          <button className="btn" onClick={() => location.reload()}>Retry</button>
         </div>
       );
     if (screen === 'no-daemon')
@@ -122,8 +180,10 @@ export function App() {
         <p className="muted">Your sessions remain in the local store.</p>
         <div className="recovery-actions">
           <button className="btn primary" onClick={() => location.reload()}>Retry connection</button>
-          <button className="btn" onClick={() => location.assign(location.pathname)}>Open local workspace</button>
-          <button className="btn" onClick={() => openBundle(DEMO_URL).catch((e) => useApp.setState({ error: e.message }))}>Open synthetic demo</button>
+          {!isEmbedded() && <>
+            <button className="btn" onClick={() => location.assign(location.pathname)}>Open local workspace</button>
+            <button className="btn" onClick={() => openBundle(DEMO_URL).catch((e) => useApp.setState({ error: e.message }))}>Open synthetic demo</button>
+          </>}
         </div>
       </div>
     );
@@ -230,6 +290,18 @@ function useLiveUpdates() {
       refreshingId = useApp.getState().recordingId;
       if (current()) await useApp.getState().reloadProjection();
     }, error => { if (current() && useApp.getState().recordingId === refreshingId) useApp.setState({ error: (error as Error).message, playing: false }); });
+    const showEmbedSession = (id: string) => {
+      if (!current() || !isEmbedded()) return;
+      void (async () => {
+        const recordings = await source.recordings();
+        if (!current() || !recordings.some((r) => r.id === id)) return;
+        useApp.setState({ recordings });
+        if (useApp.getState().recordingId !== id) {
+          history.replaceState(null, '', `${location.pathname}?embed=1#/r/${encodeURIComponent(id)}`);
+          await useApp.getState().openRecording(id);
+        }
+      })().catch((error) => { if (current()) useApp.setState({ error: (error as Error).message }); });
+    };
     const checkFreshness=async()=>{
       if(!current()||source.kind!=='daemon'||document.visibilityState==='hidden')return;
       try {
@@ -259,8 +331,12 @@ function useLiveUpdates() {
       onStatus: (connection) => { if (current()) useApp.setState({ connection: connection === 'connected' && !navigator.onLine ? 'reconnecting' : connection, ...(connection === 'signed-out' ? { playing: false } : {}) }); },
       // After a reconnect, notices sent while the stream was down are lost: compare revisions and
       // reload the open view if it fell behind, even if nothing new arrives later (audit A07).
+      // EMBED: a launcher on this computer asked this pane to show another session (`/drishya` with a pane already open).
+      onEmbedSwitch: (id) => showEmbedSession(id),
       onSync: (revisions) => {
         if (!current()) return;
+        // EMBED: a pane that was away (a saved tab, a restarted Drishya) takes the session a launcher left for it.
+        if (isEmbedded()) void source.embedFocus?.().then((id) => { if (id) showEmbedSession(id); }).catch(() => undefined);
         const s = useApp.getState();
         void source.recordings().then(recordings => {
           if (!current()) return;

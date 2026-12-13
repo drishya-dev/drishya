@@ -23,7 +23,7 @@ const goodManifest = {
 describe('SEC-5 package allowlist: paths', () => {
   it('accepts the shapes the build produces', () => {
     expect(checkPaths([
-      'package.json', 'LICENSE', 'BUILD.json', 'SHA256SUMS', 'apps/daemon/src/cli.mjs', 'apps/daemon/src/history-worker.mjs',
+      'package.json', 'LICENSE', 'BUILD.json', 'SHA256SUMS', 'apps/daemon/src/cli.mjs', 'apps/daemon/src/history-worker.mjs', 'apps/daemon/src/ingest-worker.mjs', 'apps/daemon/src/compute-worker.mjs',
       'apps/daemon/src/chunk-KYZ4RF23.mjs', 'apps/daemon/src/commands-KXXD2ROC.mjs',
       'apps/ui/dist/index.html', 'apps/ui/dist/assets/index-DoktY-FK.js', 'apps/ui/dist/assets/index-BaS5tzNV.css',
       'apps/ui/dist/brand/drishya.svg', 'apps/ui/dist/fonts/Inter-OFL.txt', 'apps/ui/dist/demo/bundle.json',

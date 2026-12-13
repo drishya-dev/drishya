@@ -47,12 +47,12 @@ describe('listening address', () => {
 });
 
 describe('--host and the bind address', () => {
-  const quiet = () => new App(join(tempDir(), 'data'));
   for (const host of ['0.0.0.0', '::', '192.168.1.10', '10.0.0.1', 'example.com', '127.0.0.2', '*', '']) {
     it(`startServer refuses host ${JSON.stringify(host)}`, async () => {
-      const app = quiet();
+      const dir = tempDir();
+      const app = new App(join(dir, 'data'));
       try { await expect(startServer({ app, port: 0, host, watchRoots: [] })).rejects.toThrow(/loopback/i); }
-      finally { await app.close(); }
+      finally { await app.close(); removeTemp(dir); }
     });
   }
 

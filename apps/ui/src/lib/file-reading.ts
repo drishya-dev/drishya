@@ -27,7 +27,9 @@ export function currentReadingFailure(error:string|undefined):string|undefined {
   if(!error)return;
   if(/no longer there|ENOENT|not found/i.test(error))return 'This file is no longer on disk. What the agent saw is shown below.';
   if(/outside this workspace|not a readable workspace path/i.test(error))return OUTSIDE_FILE_REASON;
-  if(/protected|linked files|outside the indexed workspace|file location changed|workspace.*changed|approve.*workspace/i.test(error))return 'Workspace access does not allow reading this file from disk. What the agent saw is shown below.';
+  // FILES (#602): the tree lists every file, but the reader opens only the text files the map indexes.
+  if(/outside the indexed workspace|not a supported text file|valid UTF-8 text|text files up to/i.test(error))return 'Drishya opens text files the map indexes. This one is ignored, generated, binary or large, so it is listed only.';
+  if(/protected|linked files|file location changed|workspace.*changed|approve.*workspace/i.test(error))return 'Workspace access does not allow reading this file from disk. What the agent saw is shown below.';
 }
 
 export function capturedFileEvidence(op:Operation|undefined,path:string):string|undefined {

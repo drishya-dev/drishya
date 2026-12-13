@@ -1,0 +1,9 @@
+/* #603: a failed read is shown where its session is, quietly: a text-coloured label and one ghost button, with the
+   error-only red reserved for the label. Nothing pulses; the state holds until Retry or new data changes it. */
+.capture-retry { display:inline-flex; align-items:center; gap:8px; min-width:0; font:var(--text-xs)/1.5 var(--sans); }
+.modern-session-header .capture-retry { grid-column:2; justify-self:center; }
+.capture-retry-text { color:var(--fail); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.capture-retry-button.btn { height:24px; padding:0 10px; font-size:var(--text-xs); }
+.mh-row-end .capture-retry-button.btn { width:auto; height:26px; }
+.diagnostics-setting .mono { display:block; margin-top:4px; font:var(--text-2xs)/1.5 var(--mono); color:var(--t3); overflow-wrap:anywhere; }
+.diagnostics-setting [role="alert"] { margin:6px 0 0; }

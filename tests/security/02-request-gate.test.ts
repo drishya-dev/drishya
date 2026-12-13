@@ -26,7 +26,9 @@ const noCors = (r: Reply) => Object.keys(r.headers).filter((k) => k.startsWith('
 const writeBody = (route: Route) => (WRITES.includes(route.method) ? { body: '{}' } : {});
 const json = { 'content-type': 'application/json' };
 /** The route list as the gate sees it: the gate's own two routes are checked separately below. */
-const gated = routes.filter((r) => !(r.method === 'GET' && r.template === '/v1/health') && !(r.method === 'POST' && r.template === '/v1/session'));
+// The two proof routes answer a local command before any sign-in, with a MAC and nothing else; 22-instance-proof.test.ts checks them.
+// EMBED: the pane's one-use exchange is a sign-in route too, and `open` is the local launcher's claim-gated route; 18-embed.test.ts checks both case by case.
+const gated = routes.filter((r) => !(r.method === 'GET' && r.template === '/v1/health') && !(r.method === 'POST' && r.template === '/v1/session') && !(r.method === 'POST' && r.template === '/v1/embed/session') && !(r.method === 'POST' && r.template === '/v1/embed/open') && !(r.method === 'GET' && (r.template === '/v1/proof' || r.template === '/v1/control/proof')));
 
 describe('the route list', () => {
   it('is read from the server and is complete enough to trust', () => {

@@ -113,8 +113,9 @@ describe('each opt-in, and exactly what it sends', () => {
     const hosts = new Set<string>();
     const walk = (dir: string) => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) { if (!['node_modules', 'dist', 'test'].includes(e.name)) walk(p); } else if (/\.(ts|tsx)$/.test(e.name)) for (const m of readFileSync(p, 'utf8').matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)) hosts.add(m[1]!); } };
     for (const dir of ['apps/daemon/src', 'apps/ui/src', 'packages/adapter-claude/src', 'packages/adapter-codex/src', 'packages/capture-core/src', 'packages/contracts/src', 'packages/indexer/src', 'packages/ingest/src', 'packages/privacy/src', 'packages/projection/src', 'packages/scene/src', 'packages/store/src']) if (existsSync(join(root, dir))) walk(join(root, dir));
-    // github.com: the link shape GitHub cards accept; w3.org: the SVG namespace; the rest are this machine.
-    expect([...hosts].sort()).toEqual(['127.0.0.1', 'github.com', 'localhost', 'www.w3.org']);
+    // github.com: the link shape GitHub cards accept; nodejs.org: printed, never requested, by the CLI's Node version
+    // check (node-version.ts); w3.org: the SVG namespace; the rest are this machine.
+    expect([...hosts].sort()).toEqual(['127.0.0.1', 'github.com', 'localhost', 'nodejs.org', 'www.w3.org']);
     const source = [...Array(1)].map(() => readFileSync(join(root, 'apps/daemon/src/server.ts'), 'utf8')).join('');
     expect(source).not.toMatch(/\b(?:fetch|https?\.request|https?\.get)\s*\(/);
     expect(source).not.toMatch(/telemetry|analytics|sentry|posthog|mixpanel|segment\.io|update-check|checkForUpdate/i);
@@ -122,10 +123,29 @@ describe('each opt-in, and exactly what it sends', () => {
 
   it('no outbound client exists in the daemon or the packages: no fetch, no http(s).request, no sockets, no DNS, no WebSocket', () => {
     const offenders: string[] = [];
-    const client = /(?<![.\w])fetch\s*\(|\bhttps?\.(?:request|get)\s*\(|from 'node:https'|from 'node:tls'|from 'node:dgram'|from 'node:dns|from 'node:net'|\bnew WebSocket\b|\bXMLHttpRequest\b|net\.connect|net\.createConnection/;
+    const client = /(?<![.\w])fetch\s*\(|\bhttps?\.(?:request|get)\s*\(|from 'node:https'|from 'node:tls'|from 'node:dgram'|from 'node:dns|from 'node:net'|\bnew WebSocket\b|\bXMLHttpRequest\b|net\.connect|net\.createConnection|import \{[^}]*\b(?:request|get)\b[^}]*\} from 'node:http'/;
     const walk = (dir: string) => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) { if (!['node_modules', 'dist', 'test'].includes(e.name)) walk(p); } else if (/\.ts$/.test(e.name) && client.test(readFileSync(p, 'utf8'))) offenders.push(p.slice(root.length + 1).replace(/\\/g, '/')); } };
     for (const dir of ['apps/daemon/src', 'packages']) walk(join(root, dir));
-    expect(offenders).toEqual([]);
+    // Two files: stop.ts checks that a stopped instance's port closed, and instance-proof.ts holds every request a local command
+    // (the launcher, `drishya ps`, `drishya stop`) makes to the Drishya already running on this computer.
+    expect(offenders.sort()).toEqual(['apps/daemon/src/instance-proof.ts', 'apps/daemon/src/stop.ts']);
+    for (const file of offenders) {
+      const source = readFileSync(join(root, file), 'utf8');
+      const hosts = new Set([...source.matchAll(/\bhost:\s*([^,}]+)/g)].map((m) => m[1]!.trim()));
+      expect([...hosts], file).toEqual(["'127.0.0.1'"]);
+      expect(source, file).not.toMatch(/\bfetch\s*\(|https?:\/\//);
+    }
+    // Reviewed: exactly two node:http requests, the question and the claim on the connection that answered it, each with the
+    // literal host 127.0.0.1; no listener, raw socket or other client. node:net is named for its Socket type only.
+    const sender = readFileSync(join(root, 'apps/daemon/src/instance-proof.ts'), 'utf8');
+    expect(sender.match(/\brequest\(/g)).toHaveLength(2);
+    expect(sender.match(/\brequest\(\{host: '127\.0\.0\.1'/g)).toHaveLength(2);
+    expect(sender.match(/^import .*node:net.*$/gm)).toEqual([expect.stringMatching(/^import type /)]);
+    expect(sender).not.toMatch(/new Socket|\.connect\(|createConnection|createServer|\blisten\(|node:https|node:dns|fetch\(/);
+    // The two callers reach the network only through it.
+    for (const file of ['embed-instance.ts', 'instance-client.ts'])
+      expect(readFileSync(join(root, 'apps/daemon/src', file), 'utf8'), file).not.toMatch(/node:http|node:net|\brequest\(|fetch\(/);
+    expect(readFileSync(join(root, 'apps/daemon/src/embed-runtime.ts'), 'utf8')).not.toMatch(/new Socket|\.connect\(|createConnection|createServer|\blisten\(/);
   });
 });
 

@@ -12,7 +12,7 @@ const root = resolve(import.meta.dirname, '..');
 const scratch = mkdtempSync(join(tmpdir(), 'drishya-package-'));
 const installed = join(scratch, 'installed');
 const entry = join(installed, 'node_modules', 'drishya', 'apps', 'daemon', 'src', 'cli.mjs');
-const env = { ...process.env, DRISHYA_HOME: join(scratch, 'data'),DRISHYA_CLAUDE_HOME:join(scratch,'claude'),DRISHYA_CODEX_HOME:join(scratch,'codex'),DRISHYA_ANTIGRAVITY_HOME:join(scratch,'antigravity') };
+const env = { ...process.env, DRISHYA_HOME: join(scratch, 'data'),DRISHYA_CLAUDE_HOME:join(scratch,'claude'),DRISHYA_CODEX_HOME:join(scratch,'codex'),DRISHYA_ANTIGRAVITY_HOME:join(scratch,'antigravity'),DRISHYA_RUNTIME_DIR:join(scratch,'run') };
 // SEC-5: the packed server runs with a recorder preloaded; every network attempt it makes is checked at the end.
 const netLog = join(scratch, 'network-attempts.log');
 const serverEnv = { ...env, DRISHYA_NET_LOG: netLog, NODE_OPTIONS: `--import ${pathToFileURL(join(root, 'scripts/lib/net-recorder.mjs')).href}` };
@@ -87,6 +87,11 @@ try {
   for (const path of packedPaths.filter((name) => /^apps\/daemon\/src\/.+\.mjs$/.test(name))) {
     assert.deepEqual(foreignImports(readFileSync(join(root, 'dist/package', path), 'utf8')), [], `${path}: the bundled daemon imports only node: built-ins`);
   }
+  // An older Node must reach the version check: ESM parses every static import before running any code, so the
+  // entry may load nothing statically, and the check must run before its first dynamic import.
+  const cliSource = readFileSync(join(root, 'dist/package/apps/daemon/src/cli.mjs'), 'utf8');
+  assert.doesNotMatch(cliSource, /^\s*import\s*(?:[\w{*]|["'])/m, 'cli.mjs has no static import, so an old Node reaches the version check');
+  assert.ok(cliSource.indexOf('nodeVersionProblem(process.version') >= 0 && cliSource.indexOf('nodeVersionProblem(process.version') < cliSource.indexOf('import('), 'cli.mjs checks the Node version before loading anything');
   const packed = JSON.parse(command(process.execPath, [npmCli, 'pack', '--json', '--pack-destination', scratch], join(root, 'dist/package'))) as { filename: string }[];
   const tarball = join(scratch, packed[0]!.filename);
   command(process.execPath, [npmCli, 'install', '--prefix', installed, tarball, '--ignore-scripts', '--offline', '--no-audit', '--no-fund']);
@@ -95,7 +100,8 @@ try {
     const [, hash, name] = /^([0-9a-f]{64})  (.+)$/.exec(line)!;
     assert.equal(createHash('sha256').update(readFileSync(join(packageRoot, name!))).digest('hex'), hash, `installed checksum: ${name}`);
   }
-  const help = command(process.execPath, [entry]);
+  // Bare `drishya` opens a session (and can start a detached worker), so the help is asked for by name.
+  const help = command(process.execPath, [entry, '--help']);
   assert.match(help, /drishya serve/);
   const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as { version: string };
   assert.equal(help.split(' ')[1], manifest.version, 'installed CLI help version');

@@ -8,6 +8,7 @@ import type {CommandQuery,CommandPage} from '../../../packages/scene/src/command
 import type {ScreenRun} from '../../../packages/scene/src/screen.ts';
 import type {ToolInventory,ToolTrail,ToolFilter} from '../../../packages/scene/src/tools.ts';
 import { Worker } from 'node:worker_threads';
+import { errorFields, reportDiagnostic } from '@drishya/contracts';
 import {defaultAdapters} from '@drishya/ingest';
 import { join } from 'node:path';
 import type { ArtifactSlice } from '@drishya/contracts';
@@ -27,6 +28,9 @@ import type {DelegationThread} from './delegation-types.ts';
 /** The whole history of a large recording is still being folded; ask again when it is ready (PERF-4). */
 export class HistoryLoading extends Error { constructor() { super('The whole history is still loading.'); } }
 
+/** #603: the wait before restarting a worker that ended unexpectedly: 0.25 s, doubling, at most 30 s. */
+export const restartDelay = (failures: number) => failures <= 0 ? 0 : Math.min(30_000, 250 * 2 ** (failures - 1));
+
 /** Requests that are answered from the recent-first view (or none) while the whole history folds; every other reader of the history needs the whole of it. */
 const ANSWERED_PARTIAL = new Set(['page', 'page-bytes', 'artifact', 'artifact-chunk', 'artifact-find', 'turns', 'now', 'forget', 'close', 'diagnostic-sqlite', 'search-library']);
 
@@ -39,6 +43,9 @@ export class HistoryService {
   private closed = false;
   private exitPromise?: Promise<void>;
   private startingWorker?: Promise<Worker>;
+  /** #603: unexpected exits in a row; each restart waits longer, and a worker that stays up a minute clears it. */
+  private failures = 0;
+  private startedAt = 0;
   constructor(privateDir: string, onRead?: (id: string) => void, onFullReady?: (id: string) => void) { this.dir = privateDir; this.onRead = onRead; this.onFullReady = onFullReady; }
   private readonly onRead?: (id: string) => void;
   /** PERF-4: the worker finished folding a large recording in the background; its whole view is ready to replace the recent-first one. */
@@ -56,6 +63,8 @@ export class HistoryService {
       }
       if (this.closed) throw new Error('History service is closed');
       if (this.worker) return this.worker;
+      if (this.failures) await new Promise(resolve => setTimeout(resolve, restartDelay(this.failures)));
+      if (this.closed) throw new Error('History service is closed');
 
       const extension = import.meta.url.endsWith('.mjs') ? 'mjs' : 'ts';
       const worker = new Worker(new URL(`./history-worker.${extension}`, import.meta.url), {
@@ -67,6 +76,15 @@ export class HistoryService {
       this.exitPromise = new Promise<void>((resolve) => { resolveExit = resolve; });
 
       this.worker = worker;
+      this.startedAt = Date.now();
+      let reported = false;
+      const unexpected = (fields: Record<string, unknown>) => {
+        if (reported || this.closed) return;
+        reported = true;
+        // A worker that ran for a minute was healthy: its end starts the back-off afresh.
+        this.failures = Date.now() - this.startedAt > 60_000 ? 1 : this.failures + 1;
+        reportDiagnostic('worker-exit', { worker: 'history', restarts: this.failures, nextStartMs: restartDelay(this.failures), ...fields });
+      };
       worker.once('online', () => { if (this.worker === worker) this.onlineWorker = worker; });
       worker.on('message', (message: { id: number; value?: unknown; error?: string; loading?: boolean; event?: string; viewId?: string }) => {
         if (message.event === 'full-ready') { if (this.worker === worker && typeof message.viewId === 'string') this.onFullReady?.(message.viewId); return; }
@@ -88,10 +106,12 @@ export class HistoryService {
         if (err instanceof Error && (err.message.includes('database is locked') || err.message.includes('busy'))) {
           console.error(`history: cache database ${join(this.dir, 'history', 'index.db')} remained locked after 5s wait`);
         }
+        unexpected(errorFields(err));
         void worker.terminate().catch(() => {});
         fail(err);
       });
       worker.on('exit', (code) => {
+        unexpected({ code });
         fail(new Error(`History worker exited (${code})`));
         resolveExit();
       });
@@ -100,9 +120,9 @@ export class HistoryService {
     })();
 
     this.startingWorker = start;
-    start.finally(() => {
-      if (this.startingWorker === start) this.startingWorker = undefined;
-    });
+    // #603: the caller awaits `start` itself; this branch must not become a second, unhandled rejection.
+    const settled = () => { if (this.startingWorker === start) this.startingWorker = undefined; };
+    void start.then(settled, settled);
 
     return start;
   }
