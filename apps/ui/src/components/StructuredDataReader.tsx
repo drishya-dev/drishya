@@ -1,8 +1,18 @@
 import {DelimitedInspection} from './DelimitedDataReader.tsx';
 import {useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {ReadingDialog} from './ProductShell.tsx';
-import {dataLabel,dataText,pointerKey,structuredData,visibleDataNodes} from '../lib/structured-data.ts';
+import {dataLabel,dataText,inspectStructuredData,pointerKey,visibleDataNodes,type StructuredDataFailure} from '../lib/structured-data.ts';
 import './structured-data.css';
+
+const readingFailures:Record<StructuredDataFailure,{message:string;details?:string}>={
+ 'invalid-json':{message:'The supplied text is not valid JSON.'},
+ scalar:{message:'This JSON value has no fields or items to show in a tree.'},
+ 'size-limit':{message:'The supplied text is too large for the JSON reader.',details:'The JSON reader accepts up to 256 KiB of text.'},
+ 'depth-limit':{message:'This JSON is nested too deeply to read as a tree.',details:'The JSON tree supports up to 80 levels of nesting.'},
+ 'value-limit':{message:'This JSON has too many values to read as a tree.',details:'The JSON tree supports up to 25,000 values, including the root.'},
+ 'number-source-unavailable':{message:'This browser cannot preserve the original form of the JSON numbers.'},
+ 'parse-failed':{message:'The browser could not read the supplied text as JSON.'},
+};
 
 /** Parsing and indexing happen only after an explicit reading request. */
 export function DataInspection({text,available,label='Inspect data',context,sourceLabel='Original'}:{text:string;available?:boolean;label?:string;context?:string;sourceLabel?:string}){
@@ -23,8 +33,9 @@ export function InlineData({text,context,sourceLabel}:{text:string;context?:stri
  </div>;
 }
 function DataReader({text,context,sourceLabel,close,inline=false}:{text:string;context?:string;sourceLabel:string;close:()=>void;inline?:boolean}){
- const data=useMemo(()=>structuredData(text),[text]);
- const [mode,setMode]=useState<'tree'|'table'|'original'>(data?.table?'table':'tree');
+ const {data,reason}=useMemo(()=>inspectStructuredData(text),[text]);
+ const failure=reason&&readingFailures[reason];
+ const [mode,setMode]=useState<'tree'|'table'|'original'>(data?.table?'table':data?'tree':'original');
  const [expanded,setExpanded]=useState(new Set([''])),[query,setQuery]=useState(''),[top,setTop]=useState(0),[selected,setSelected]=useState(''),[copied,setCopied]=useState('');
  const viewport=useRef<HTMLDivElement>(null),treeFocus=useRef<string|undefined>(undefined);
  const nodes=useMemo(()=>data?visibleDataNodes(data.nodes,expanded,query):[],[data,expanded,query]);
@@ -43,9 +54,14 @@ function DataReader({text,context,sourceLabel,close,inline=false}:{text:string;c
  const reset=()=>{setTop(0);if(viewport.current)viewport.current.scrollTop=0;};
  const copy=async(value:string)=>{try{await navigator.clipboard.writeText(value);setCopied('Copied');}catch{setCopied('Copy unavailable · select the text instead');}};
  const toggle=(pointer:string)=>setExpanded(previous=>{const next=new Set(previous);if(next.has(pointer))next.delete(pointer);else next.add(pointer);return next;});
- const body=<div className={inline?'data-reader-body data-reader-inline':'data-reader-body'}>{context&&<p className="material-context">{context}</p>}
-   <div className="data-reader-toolbar"><div role="group" aria-label="Data view">{(data?.table?['table','tree','original']:['tree','original']).map(view=><button key={view} type="button" aria-pressed={mode===view} onClick={()=>{setMode(view as typeof mode);reset();}}>{view==='tree'?'Tree':view==='table'?'Table':sourceLabel}</button>)}</div><span>{inline&&<button type="button" onClick={close}>Open larger</button>}<button type="button" onClick={()=>void copy(text)}>Copy {sourceLabel.toLowerCase()}</button></span></div>
-   {!data&&<p className="material-context">Tree unavailable: requires complete JSON with lossless number support within 256 KiB, fewer than 25,000 values and 80 levels. Original text remains available.</p>}
+ const views=data?.table?['table','tree','original'] as const:data?['tree','original'] as const:['original'] as const;
+ const body=<div className={inline?'data-reader-body data-reader-inline':'data-reader-body'}>
+   {failure&&<div className="data-reader-failure">
+    <p role="status">{failure.message}</p>
+    {failure.details&&<details className="data-reader-limits"><summary>Reader limits</summary><p>{failure.details}</p></details>}
+   </div>}
+   {context&&<p className="material-context">{context}</p>}
+   <div className="data-reader-toolbar"><div role="group" aria-label="Data view">{views.map(view=><button key={view} type="button" aria-pressed={(data?mode:'original')===view} onClick={()=>{setMode(view);reset();}}>{view==='tree'?'Tree':view==='table'?'Table':sourceLabel}</button>)}</div><span>{inline&&<button type="button" onClick={close}>Open larger</button>}<button type="button" onClick={()=>void copy(text)}>Copy {sourceLabel.toLowerCase()}</button></span></div>
    {data&&mode==='tree'&&<label className="data-find">Find key or value<input value={query} onChange={event=>{setQuery(event.target.value);reset();}} placeholder="Search data…"/></label>}
    {(mode==='original'||!data)?<pre className="data-original" tabIndex={0}>{text}</pre>:<div ref={viewport} className="data-viewport" tabIndex={0} onScroll={event=>setTop(event.currentTarget.scrollTop)}>
     {mode==='tree'?<div role="tree" aria-label="JSON tree" onKeyDown={event=>{
