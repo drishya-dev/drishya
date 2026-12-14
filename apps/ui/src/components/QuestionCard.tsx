@@ -307,7 +307,7 @@ export function QuestionCard({ op, liveRequest, onAnswer, onStop }: QuestionCard
                     <span className="question-mark" aria-hidden="true" />
                     <span className="question-label">
                       {option.label}
-                      {isChosen && <span className="sr-only"> (chosen)</span>}
+                      {isChosen && <span> (chosen)</span>}
                     </span>
                     {option.description && <span className="question-description">{option.description}</span>}
                   </li>

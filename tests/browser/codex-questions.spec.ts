@@ -57,6 +57,9 @@ for(const width of [600,1440])test(`native Codex request_user_input keeps struct
   await expect(card.locator('.question-options li')).toHaveCount(2);
   await expect(card.locator('.question-description')).toHaveText(['First','Second']);
   await expect(card.locator('[data-chosen] .question-label')).toHaveText('Alpha (chosen)');
+  const chosen = card.getByText('(chosen)', {exact:true});
+  await expect(chosen).toHaveCount(1);
+  expect(await chosen.evaluate(node=>node.getBoundingClientRect().width)).toBeGreaterThan(1);
   await expect(card).toContainText('Question and answer');
 });
 

@@ -45,6 +45,10 @@ test('a AskUserQuestion reads as a question with its answer, not raw JSON', asyn
   await expect(question_card.locator('.question-header')).toContainText('Area');
   await expect(question_card.locator('.question-options li')).toHaveCount(2);
   await expect(question_card.locator('.question-options li[data-chosen]')).toHaveText(/Cart totals/);
+  const chosen = question_card.getByText('(chosen)', { exact: true });
+  await expect(chosen).toHaveCount(1);
+  // A clipped screen-reader-only label also passes Playwright's visibility check.
+  expect(await chosen.evaluate(node => node.getBoundingClientRect().width)).toBeGreaterThan(1);
   await expect(question_card).not.toContainText('not the offered options');
 });
 
