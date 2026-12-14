@@ -89,7 +89,14 @@ export function ToolTrailBar() {
   const filter = useApp(s => s.filter);
   const at = useApp(s => s.trailAt ?? s.selectedOp ?? s.expandedOp);
   if (!filter || !(filter.tool || filter.server || filter.kind)) return null;
-  return <TrailBody filter={filter} at={at}/>;
+  // A different tool must never offer the previous tool's first use while its trail loads.
+  return <TrailBody key={JSON.stringify(filter)} filter={filter} at={at}/>;
+}
+
+function trailCount({ index, total }: ToolTrail) {
+  if (!total) return 'No uses';
+  if (index !== undefined) return `${index} of ${total}`;
+  return total === 1 ? '1 use' : `${total} uses`;
 }
 
 function TrailBody({ filter, at }: { filter: NonNullable<Filter>; at?: string }) {
@@ -98,9 +105,9 @@ function TrailBody({ filter, at }: { filter: NonNullable<Filter>; at?: string })
   const go = (target?: { id: string; step: number }) => { if (target) window.dispatchEvent(new CustomEvent('drishya-reading-navigate', { detail: { type: 'operation', id: target.id, step: target.step } })); };
   return <div className="tool-trail" role="group" aria-label={`Uses of ${label}`}>
     <div className="trail-head"><span className="trail-label" title={label}>{label}</span>
-      {trail && <output className="trail-count" aria-live="polite">{trail.total ? `${trail.index ?? '–'} of ${trail.total}` : 'No uses'}</output>}</div>
+      {trail && <output className="trail-count" aria-live="polite">{trailCount(trail)}</output>}</div>
     {trail && <>
-      <button type="button" aria-label="First use" title="First use" disabled={!trail.first || trail.index === 1} onClick={() => go(trail.first)}>«</button>
+      <button type="button" className="trail-first" disabled={!trail.first || trail.index === 1} onClick={() => go(trail.first)}>First use</button>
       <button type="button" aria-label="Previous use" title="Previous use" disabled={!trail.previous} onClick={() => go(trail.previous)}>‹</button>
       <button type="button" aria-label="Next use" title="Next use" disabled={!trail.next} onClick={() => go(trail.next)}>›</button>
       <button type="button" aria-label="Last use" title="Last use" disabled={!trail.last || trail.index === trail.total} onClick={() => go(trail.last)}>»</button>

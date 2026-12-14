@@ -21,5 +21,6 @@
 .trail-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t1); font-weight: var(--weight-strong); }
 .trail-count { flex: none; font: var(--text-2xs)/18px var(--mono); font-variant-numeric: tabular-nums; color: var(--t2); }
 .tool-trail button { height: 24px; padding: 0; border: 0; border-radius: var(--round-sm); background: none; color: var(--t2); font: var(--text-md)/22px var(--sans); cursor: pointer; }
+.tool-trail button.trail-first { padding: 0 4px; white-space: nowrap; font-size: var(--text-xs); }
 .tool-trail button:hover:not(:disabled) { background: var(--s3); color: var(--t1); }
 .tool-trail button:disabled { opacity: .35; cursor: default; }
