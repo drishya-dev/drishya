@@ -4,28 +4,24 @@ What is planned for Drishya, in plain words. This is a direction, not a promise:
 
 ## Published release
 
-[Drishya 0.1.1](https://github.com/drishya-dev/drishya/releases/tag/v0.1.1) is the latest published release. Run `npx drishya serve` with Node.js 24 or newer. It observes Claude Code, Codex and Antigravity sessions live and in replay, with an opt-in prompt controller for Claude Code and Codex. The [first release notes](docs/release-notes-0.1.0.md) record the original platform checks.
+[Drishya 0.2.0](https://github.com/drishya-dev/drishya/releases/tag/v0.2.0) is the latest release. Run `npx drishya serve` with Node.js 24 or newer. It observes Claude Code, Codex and Antigravity sessions live and in replay, with an opt-in prompt controller for Claude Code and Codex, and `/drishya` opens the session you are in beside your agent. Read the [0.2.0 release notes](docs/release-notes-0.2.0.md) for what it does in each app and what was checked; the [first release notes](docs/release-notes-0.1.0.md) record the original platform checks.
 
-- **Platform acceptance.** The first release was hand-tested on Windows 11 and Ubuntu under WSL2. Physical Mac, lower-resource machines and broader hands-on coverage remain open. See [MAC-1](docs/review/mac-1-acceptance.md) and [REL-2](docs/review/rel-2-physical-acceptance.md).
-- **Security follow-up.** The published release includes the fixes from the pre-release review. The [SEC-4b report](docs/review/sec-4-pentest.md) records what the installed-build testing and scans covered and which second-device, second-account and cross-platform checks remain.
+- **Platform acceptance.** Releases are hand-tested on Windows 11 and, for 0.1.0, Ubuntu under WSL2. Physical Mac, lower-resource machines and broader hands-on coverage remain open. See [MAC-1](docs/review/mac-1-acceptance.md) and [REL-2](docs/review/rel-2-physical-acceptance.md).
+- **Security follow-up.** The [SEC-4b report](docs/review/sec-4-pentest.md) records what the installed-build testing and scans covered and which second-device, second-account and cross-platform checks remain. The embed pane's second-account and port check is still manual.
 
-## Work on main since 0.1.1
+## Planned for 0.2.x
 
-- **Antigravity live acceptance (AG-3).** Genuine runs covered live, background command completion, exact child navigation and restart. [Acceptance record](docs/review/antigravity-ag3-live.md)
-- **Storage management (STORE-1).** Settings shows imported-session usage and clears selected imported data while preserving native journals. [Implementation and acceptance](docs/review/store-1-local-storage.md)
-- **Native question cards.** Terminal-started questions tell the user where to answer. Drishya-driven Codex answers were verified end to end. A fresh signed-in Claude Code answer remains open. [Issue #543](https://github.com/drishya-dev/drishya/issues/543)
-- **Lit files on the map (MAP-3).** Recorded file activity highlights files on the repository map. [Merged PR #555](https://github.com/drishya-dev/drishya/pull/555)
-- **More palettes (UI-40).** Neutral, Chalk, Smoked Slate and Aubergine are approved and merged. Jet Black remains the default. [Merged PR #559](https://github.com/drishya-dev/drishya/pull/559)
-- **Reading position.** Rapid view switches and replay seeks preserve the intended passage. Delayed history pages and errors from older selections leave the current view in place. [PR #574](https://github.com/drishya-dev/drishya/pull/574) · [PR #575](https://github.com/drishya-dev/drishya/pull/575)
-- **Repository setup and access.** Files and the map refresh when workspace metadata arrives. Settings lists remembered checkouts and lets users revoke access to each one. [PR #566](https://github.com/drishya-dev/drishya/pull/566) · [PR #578](https://github.com/drishya-dev/drishya/pull/578)
-- **Antigravity prompt and workspace display.** Exact request wrappers are removed from displayed prompts and titles. Missing workspace metadata is called out. [PR #567](https://github.com/drishya-dev/drishya/pull/567)
+- **Stop in Settings.** A Stop button beside the running Drishya, finishing #598 (the CLI shipped in 0.2.0).
+- **Task-log cap.** A 256 KiB limit on Antigravity task-log reads.
+- **Windows port message.** A clear message when Windows still reports the port in use after a forced stop.
 
 ## Under review and in progress
 
 - **Antigravity metadata (AG-6).** The feasibility proposal is on main. Further enrichment depends on native validation on a pinned build. [Proposal](docs/review/ag-6-metadata-proposal.md)
-- **Drishya inside a harness.** The focused embed restoration needs fresh native invocation and genuine desktop-host pane acceptance. [Draft PR #563](https://github.com/drishya-dev/drishya/pull/563)
-- **Repository setup acceptance.** The first-open checkout consent sheet is under review. Fresh signed-in Claude Code acceptance for delayed workspace arrival remains open. [PR #580](https://github.com/drishya-dev/drishya/pull/580) · [Issue #542](https://github.com/drishya-dev/drishya/issues/542)
-- **Additional acceptance.** Signed-in native controller journeys, desktop computer use, long-session motion and the physical platform checks remain separate acceptance work. Journals of 160 MB and above remain outside the documented performance range pending a new real-journal matrix. [Performance record](docs/PRODUCT_WORK_HISTORY.md#perf-3)
+- **Antigravity prompting.** Declined for now: Antigravity has no supported way for another program to send it a prompt. Revisited if it ships one. [Decision](docs/decisions/log.md)
+- **Follow Code.** A proposal for a bounded reader is on main; nothing is built. [Proposal](docs/review/follow-code-proposal.md)
+- **Files explorer follow-ups.** Reading ignored, binary and large files, and image previews from disk.
+- **Additional acceptance.** Signed-in native controller journeys, desktop computer use, long-session motion and the physical platform checks remain separate acceptance work. Live-step timing was measured on one Windows machine up to a 1.09 GB journal. [Performance record](docs/review/perf-3-live-steps.md)
 
 ## Harnesses being explored
 
