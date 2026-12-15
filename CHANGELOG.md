@@ -16,7 +16,7 @@ Headline: Drishya opens beside your agent.
 - **A real folder explorer in Files.** The tree is the folder on disk, with ignored and generated folders dimmed and collapsed. What the session read, edited or created is marked on the real rows, and files that are gone are listed once under "Not on disk". It needs the same per-checkout approval as reading files.
 - **`drishya ps`** (also `status`) lists every Drishya running for you, whichever data folder it uses, with the sessions each is following. **`drishya ps --watch`** (or `drishya top`) keeps that view open and stops the selected session or instance with a key.
 - **`drishya stop`** ends the Drishya on this data folder, one named by its ID, port or folder, or every one with `--all`, and frees the port. `drishya stop --session ID` stops following one session.
-- **A local, redacted log** of crashes and stalls, opened from Settings → About → Open log folder. Nothing leaves your machine.
+- **A local, redacted log** of crashes and stalls, opened from Settings → Privacy → Open log folder. Nothing leaves your machine.
 
 ### Changed
 

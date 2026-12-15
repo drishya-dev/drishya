@@ -1,5 +1,44 @@
 # Drishya in your agent workspace
 
+## Using `/drishya`
+
+Type `/drishya` in your agent and the session you are in opens in Drishya, live, beside the agent. Opening does not send a prompt, approve a request or grant workspace access.
+
+**Set it up once.**
+
+```sh
+npx drishya setup
+```
+
+It installs Drishya globally (`npm install -g drishya`), then adds a hook and a skill to Claude Code and Codex and a plugin with a skill to Antigravity, and prints every file it writes. `drishya setup --print` shows them without writing, `--harness claude-code|codex|antigravity` limits it to one agent, and `--project` writes into the current repository's harness folders instead of your home folder. It is the only command that edits an agent's files.
+
+**What happens where you type it.**
+
+| Where | Type | What happens |
+|---|---|---|
+| Claude desktop app | `/drishya` | Opens in the app's Browser pane. After the first open, it switches the open tab with no model reply and shows "Opened in Drishya." |
+| ChatGPT (Codex) app | `$drishya` or `@drishya` | The same, in the app's Browser, once you trust the hook under **Review hooks**. The pane switch inside this app is not yet confirmed end to end. |
+| Claude Code and Codex CLIs | `/drishya` (Codex: `$drishya`) | Opens your system browser. In the Codex CLI, trust the hook once with `/hooks`. |
+| Antigravity | `/drishya` | Opens your system browser. It has no built-in browser pane, and Drishya never prompts it. |
+| Any terminal | `drishya` or `drishya open` | Opens your system browser, with no agent involved. |
+
+**The first open.** A hook cannot open a Browser pane, so the first open in an app needs one of two things:
+
+- Open the link that `drishya setup` prints, once, in the app's Browser pane. Setup prints it when you run it inside the app, or with `--pane-link`; it is valid for 60 seconds and works once. That needs no model.
+- Or type `/drishya` and let the model open it: one browser call, using a ready link.
+
+Either way the pane is remembered, and every `/drishya` after that switches it with no model call. A pane belongs to the app that opened it, so the ChatGPT app never moves Claude's tab.
+
+**Revoke a remembered pane.** Open **Settings → Privacy → Remembered panes** and choose Revoke. A remembered pane can read sessions only: it cannot send prompts, answer approvals, enable workspace reading or change settings.
+
+**Stop Drishya.** `drishya ps` shows what is running; `drishya stop` ends it. The Drishya that `/drishya` starts in the background stops by itself about ten minutes after the last view closes, or stays up for 24 hours after its last use while a remembered pane exists. After a restart of your computer nothing listens until `/drishya` or `drishya` runs again.
+
+**Remove it all.** `drishya setup --remove` takes out only what setup added and revokes every remembered pane. Run it before `npm uninstall -g drishya`.
+
+The rest of this page is the engineering record: what each app was found to do, with dates, and what was and was not verified.
+
+---
+
 Open the session you are in, live, in your app's own pane. Three steps, and no model is needed to open it from a terminal.
 
 ```sh

@@ -27,6 +27,7 @@
 
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp;
+  <a href="#open-it-from-your-agent">/drishya</a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#agents">Agents</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
@@ -58,7 +59,7 @@ Drishya shows you all of it, as it happens: the real files, output and diffs, ne
     <td width="33%" valign="top">
       <img src="docs/readme/features/read.svg" width="40" alt=""><br>
       <b>Read along</b><br>
-      <sub>Open the file the agent is working on beside its work, with every earlier action and diff on it.</sub>
+      <sub>Open the file the agent is working on beside its work, with every earlier action and diff on it. Files is the real folder on disk, ignored and generated folders dimmed, with what the session read and edited marked.</sub>
     </td>
     <td width="33%" valign="top">
       <img src="docs/readme/features/steer.svg" width="40" alt=""><br>
@@ -181,16 +182,69 @@ npx drishya serve
 Or install it with `npm install -g drishya` and run `drishya serve`. On Windows, open a new terminal if it cannot find the command after installation.
 
 `serve` opens Drishya in your browser. **Home** lists the sessions it finds; open one to follow it live or replay it.
-To stop it, press Ctrl+C in its terminal or run `drishya stop` (`npx drishya stop`) from any terminal. `drishya ps` shows every Drishya that is running and what each is following.
 No sessions yet? Open `http://127.0.0.1:7878/?demo` for a sample.
+To stop it, press Ctrl+C in its terminal or run `drishya stop`; see [Seeing and stopping Drishya](#seeing-and-stopping-drishya).
 
-**Open it from inside your agent.** Run `npx drishya setup` once, then type `/drishya` (Codex app: `$drishya`) in Claude Code or Codex. In the Claude desktop app and the ChatGPT app it opens the session you are in, live, in the app's own Browser pane; once a Drishya tab is open there, every later `/drishya` switches it with no model call. In a terminal, or in Antigravity, it opens your normal browser (`drishya` or `drishya open` does the same). [The guide](docs/guides/embed.md) says what each app does.
+## Open it from your agent
+
+Type `/drishya` in your agent and the session you are in opens in Drishya, live. It starts no model turn when it can avoid one, and it does not send a prompt, approve a request or grant workspace access.
+
+**Set it up once:**
+
+```bash
+npx drishya setup
+```
+
+`npx` runs setup from a temporary copy, so it first installs Drishya globally (`npm install -g drishya`), then adds `/drishya` for Claude Code, Codex and Antigravity. It prints every file it writes:
+
+| Agent | What setup writes |
+|---|---|
+| Claude Code | A hook in `~/.claude/settings.json` and a skill in `~/.claude/skills/drishya/` |
+| Codex | A hook in `~/.codex/hooks.json` and a skill in `~/.codex/skills/drishya/` |
+| Antigravity | A plugin with a skill in `~/.gemini/config/plugins/drishya/` |
+
+`drishya setup --print` shows what it would write without writing anything. `--harness claude-code|codex|antigravity` limits it to one agent, and `--project` writes into the current repository's harness folders instead of your home folder. It is the only command that edits an agent's files, and it never changes your `PATH`.
+
+**What happens where you type it:**
+
+| Where | How you open it | What happens |
+|---|---|---|
+| Claude desktop app | `/drishya` | Opens in the app's own Browser pane. Open the link that `setup` prints (when you run it inside the app, or with `--pane-link`) once, and every `/drishya` after that switches the open tab with no model reply ("Opened in Drishya."). Without that first link, the first `/drishya` makes the model open it. |
+| ChatGPT (Codex) app | `$drishya` or `@drishya` | The same, in the app's Browser. Approve the hook once under **Review hooks** (in the composer, or Settings > Hooks); until then only the skill runs. The pane switch inside this app is not yet confirmed end to end. |
+| Claude Code and Codex CLIs | `/drishya` (Codex: `$drishya`) | Opens your system browser. In the Codex CLI, trust the hook once with `/hooks`. |
+| Antigravity | `/drishya` | Opens your system browser. Antigravity has no built-in browser pane, and Drishya only follows and replays it. |
+| Any terminal | `drishya` or `drishya open` | Opens your system browser on this folder's newest session, with no agent involved. |
+
+A pane belongs to the app that opened it: the ChatGPT app never moves Claude's tab. `drishya setup --pane-link` prints the first-open link again for a pane you have not opened yet.
+
+**Remembered panes.** A pane you opened once is remembered, read-only, so a saved tab can sign back in. See and revoke them in **Settings → Privacy → Remembered panes**. A remembered pane can read sessions but cannot send prompts, approve requests, enable workspace reading or change settings.
+
+**Remove it.** `drishya setup --remove` takes out only what setup added and revokes every remembered pane. Run it before you uninstall.
+
+[The `/drishya` guide](docs/guides/embed.md) has the per-app details.
+
+## Seeing and stopping Drishya
+
+`drishya ps` lists every Drishya that is running for you, whichever data folder it uses, and the sessions each one follows. `drishya status` is the same command, and `--json` prints it for scripts.
+
+| Command | What it does |
+|---|---|
+| `drishya ps` | List every running Drishya and what it follows |
+| `drishya ps --watch` or `drishya top` | A live view of the same list |
+| `drishya stop` | Stop the Drishya on this data folder |
+| `drishya stop <id\|port\|folder>` | Stop the one `ps` shows with that ID, port or data folder |
+| `drishya stop --session <id>` | Stop following one session; Drishya keeps running |
+| `drishya stop --all [--yes]` | Stop every running Drishya. Without `--yes` it asks first |
+
+In `drishya top`: **↑ ↓** (or **j k**) select a row, **s** stops the selected instance or session, **S** stops all of them (it asks **y** or **n**), **q** or Ctrl+C quits.
+
+`serve` runs until you stop it. The Drishya that `/drishya` starts in the background stops by itself about ten minutes after the last view closes. While a remembered pane exists it stays up for 24 hours after its last use, so a saved tab keeps working through a working day. After a restart of your computer nothing listens until `/drishya` or `drishya` runs again.
 
 <details>
 <summary>Requirements</summary>
 <br>
 
-- **Node.js 24 or newer** (`>=24`). Drishya uses Node's built-in SQLite and has no runtime dependencies.
+- **Node.js 24 or newer** (`>=24`). Drishya uses Node's built-in SQLite and has no runtime dependencies. On Node 20 or 22 it stops before it creates anything and prints the command that runs it on Node 24 with Volta, mise, fnm or nvm; the same commands are under [Quick start](#quick-start).
 - A desktop browser, at least 600 px wide.
 - `git`, for Files and Changes. The GitHub CLI (`gh`) is optional, for pull requests.
 - To send prompts: `claude` or `codex` installed and signed in.
@@ -237,6 +291,10 @@ With the npm install use `drishya <command>`; from a checkout use `corepack pnpm
 | Command | What it does |
 |---|---|
 | `serve [--port 7878] [--no-open]` | Start the app |
+| `setup [--harness H] [--project] [--print] [--remove]` | Add or remove `/drishya` for your agents ([details](#open-it-from-your-agent)) |
+| `open [--session ID] [--home]` | Open this folder's newest session in your browser, or in the app's pane when run inside one |
+| `ps [--watch] [--json]` | List every running Drishya (also `status`; `top` is `ps --watch`) |
+| `stop [id\|port\|folder]`, `stop --session ID`, `stop --all [--yes]` | Stop a Drishya, or one session it follows |
 | `sources [--json]` | List the sessions found on this machine |
 | `import <path>` | Import one session journal |
 | `import --latest [claude-code\|codex]` | Import the most recent session |
@@ -251,9 +309,10 @@ With the npm install use `drishya <command>`; from a checkout use `corepack pnpm
 <summary>Uninstall</summary>
 <br>
 
-1. Stop Drishya (`drishya stop`, or Ctrl+C in its terminal).
-2. Delete its data directory: `~/.drishya` (`%USERPROFILE%\.drishya` on Windows), or wherever `DRISHYA_HOME` points.
-3. Delete your checkout, or run `npm uninstall -g drishya`.
+1. If you ran `drishya setup`, run `drishya setup --remove` first. It takes out the hooks and skills it added and revokes remembered panes.
+2. Stop Drishya (`drishya stop`, or Ctrl+C in its terminal).
+3. Delete its data directory: `~/.drishya` (`%USERPROFILE%\.drishya` on Windows), or wherever `DRISHYA_HOME` points.
+4. Delete your checkout, or run `npm uninstall -g drishya`.
 
 To remove a single session, use `drishya forget <recording>`. Removing Drishya's data does not remove the original harness journals or changes made by a native harness after you sent it a prompt.
 
@@ -263,7 +322,8 @@ To remove a single session, use `drishya forget <recording>`. Removing Drishya's
 
 <table>
   <tr><td><b>Reads</b></td><td>Your agents' journals, read-only. A repository's files only after you allow it, and its Git data through fixed <code>git</code> commands with no shell.</td></tr>
-  <tr><td><b>Stores</b></td><td>Redacted copies of what it imports, in <code>~/.drishya</code>. Nothing is written to your repositories or your agents' folders.</td></tr>
+  <tr><td><b>Stores</b></td><td>Redacted copies of what it imports, in <code>~/.drishya</code>. Nothing is written to your repositories. Only <code>drishya setup</code> writes to your agents' folders, and only the files it lists.</td></tr>
+  <tr><td><b>Logs</b></td><td>A local diagnostics log of crashes and stalls, with secrets redacted. Open its folder from Settings → Privacy → Open log folder. Nothing sends it anywhere.</td></tr>
   <tr><td><b>Sends</b></td><td>Nothing. No telemetry, analytics, crash reports or update checks. The page loads nothing from other hosts.</td></tr>
   <tr><td><b>Listens</b></td><td>On <code>127.0.0.1</code> only (port 7878 by default). Every request for your data needs the launch token or an authenticated session cookie.</td></tr>
   <tr><td><b>Redacts</b></td><td>Matched keys, tokens, JWTs, URL credentials, strings in structured secret fields and protected-file contents such as <code>.env</code>, <i>before</i> storage, indexing, export or display. Redaction is best effort; review exports before sharing.</td></tr>
