@@ -43,8 +43,10 @@ test.describe('branch selection fixture',()=>{
     await expect(dialog.getByText('No matching references.',{exact:true})).toBeVisible();
     expect(await picker.locator('option').first().textContent()).toBe('main · checked out');
     const topic=await picker.locator('option').filter({hasText:/^topic$/}).getAttribute('value');expect(!!topic).toBe(true);await picker.selectOption(topic!);
-    await expect(dialog.getByLabel('Local branch details')).toContainText('Current · main: ahead 2 · behind 1');
-    await expect(dialog.getByLabel('Local branch details')).toContainText('Default · main (local convention): ahead 2 · behind 1');
+    const facts=dialog.getByLabel('Local branch details');
+    await expect(facts.getByText('topic vs main (current) · 2 ahead · 1 behind',{exact:true})).toBeInViewport();
+    const defaultLine=facts.getByText('topic vs main (default, local convention) · 2 ahead · 1 behind',{exact:true});
+    await expect(defaultLine).toBeInViewport({ratio:0.99});
     await expect(dialog.getByLabel('Local branch details')).toContainText('Checked out · main');await expect(dialog.getByLabel('Local branch details')).toContainText('No upstream configured');
     await expect(dialog.getByLabel('Local branch details')).toContainText('Last commit');
     await dialog.locator(`[data-row-hash="${git(root,'rev-parse','topic^')}"]`).click();
@@ -80,7 +82,7 @@ for(const [index,source] of sources.entries())for(const width of [1440,600])test
       const [behind,ahead]=git(root,'rev-list','--left-right','--count',`${before}...${topic.tip}`).split(/\s+/).map(Number);
       expect(result.branchComparison?.current?.ahead===ahead&&result.branchComparison.current.behind===behind).toBe(true);
       expect(result.branchComparison?.default?.ahead===ahead&&result.branchComparison.default.behind===behind).toBe(true);
-      await expect(dialog.getByLabel('Local branch details')).toContainText('ahead 2 · behind 1');
+      await expect(dialog.getByLabel('Local branch details')).toContainText('topic vs main (current) · 2 ahead · 1 behind');
       await expect(dialog.getByRole('combobox',{name:'Read local Git branch'})).toBeEnabled();
     }
     const branch=source.case==='unrelated'?branches.find(ref=>ref.name==='unrelated'):source.case==='shallow'?branches.find(ref=>ref.name==='other'):branches.find(ref=>!ref.current&&ref.tip!==before)??branches.find(ref=>!ref.current)??branches[0]!;
@@ -94,6 +96,10 @@ for(const [index,source] of sources.entries())for(const width of [1440,600])test
       const base=kind==='current'?before:initial.references.find(ref=>ref.name===comparison.name)?.tip;
       expect(!!base).toBe(true);const [behind,ahead]=git(root,'rev-list','--left-right','--count',`${base}...${branch!.tip}`).split(/\s+/).map(Number);
       expect(comparison.ahead===ahead&&comparison.behind===behind).toBe(true);
+      const lines=dialog.getByLabel('Local branch details').locator(':scope > span');
+      const pair=branch!.name+' vs '+comparison.name+' ('+kind;
+      const result=ahead||behind?ahead+' ahead · '+behind+' behind':'same commit';
+      await expect.poll(async()=>(await lines.allTextContents()).some(line=>line.startsWith(pair)&&line.endsWith(result))).toBe(true);
     }
     const facts=dialog.getByLabel('Local branch details');
     if(source.case==='unrelated'){expect(selected.branchComparison?.current?.state==='unrelated').toBe(true);await expect(facts).toContainText('no merge-base');await expect(facts).toContainText('No upstream configured');}
