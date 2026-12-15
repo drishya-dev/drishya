@@ -32,7 +32,14 @@ What `/drishya` does depends on the app you are in. A hook cannot open a Browser
 
 ## Platform verification
 
-PLATFORM_VERIFICATION
+- **Windows 11, Node.js 24, Edge, 15 December, on the release candidate (`main` at `d8924c9c`):**
+  - typecheck clean; 322 unit files (2,171 passed, 2 skipped); the security suite (816 passed, 5 skipped); `package:verify` (offline install of the packed tarball, Claude Code and Codex import, demo bundle, authenticated API, persisted restart);
+  - the browser suite with 3 workers: 1,048 + 79 passed and 28 skipped. One spec, `investigation-finishing.spec.ts:98`, fails every time in this Edge build (a computed `align-items` value of `flow-start` where the spec expects `flex-start`); it fails the same without this release's changes. Four timing-sensitive `conversation-switch` specs failed once in the full run and passed when run alone.
+- **The packed tarball** (`npm pack`, then installed into a scratch folder with its own data folder): `drishya --version` prints 0.2.0, `serve` answers and refuses data requests without the launch token, and `ps`, `stop` and `open --json --home-if-missing` behave as documented. `stop` frees the port.
+- **`release.yml` dry run** (publish off) passed on Ubuntu with Node 24: install, `package:verify`, `pnpm audit` and `npm pack --dry-run`.
+- Continuous integration runs the build, type checks, unit and security tests, package checks and the browser suite on Windows, Ubuntu and macOS. The macOS browser job has load-related flakes, and a macOS runner that was abandoned made two `main` runs red with no test failing.
+- macOS and Linux were not run by hand for 0.2.0. Node 20 and 22 are covered by a CI job that installs the packed tarball on them; they were not run by hand either.
+- The fixes in `drishya ps`/`stop`, the Files explorer and the workers were each checked on real Claude Code and Codex sessions in their pull requests (#605, #610, #604, #623); Antigravity live following was measured on one 47.9 MB session (#593, #615).
 
 ## Known limits and planned for 0.2.x
 
