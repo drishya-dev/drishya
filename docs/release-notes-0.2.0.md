@@ -6,7 +6,7 @@ Set it up once with `npx drishya setup`; it prints every file it writes, and `dr
 
 ## What is new
 
-- **`/drishya` in your agent's app.** One Drishya runs per data folder, and a second `serve` reuses it. [The guide](embed.md) has the per-host details.
+- **`/drishya` in your agent's app.** One Drishya runs per data folder, and a second `serve` reuses it. [The guide](guides/embed.md) has the per-host details.
 - **Files is the folder on disk.** Ignored and generated folders are dimmed and collapsed, and what the session read, edited or created is marked on the real rows. A 10,000-entry folder lists in about 33 ms.
 - **`drishya ps` and `drishya stop`** list and end every running Drishya, whichever data folder it uses.
 - **Large live sessions stay responsive.** Reading and the repository map run in workers. On 158 MB, 304 MB and 1,037 MB journals, event-loop stalls while a session grows fell from 142–735 ms to 24–37 ms, and a new step on a 1.09 GB session shows in about 0.7 s instead of 1.5 s. A failed read fails that session only, with Retry, and a redacted local log records crashes (Settings → About → Open log folder).
@@ -28,7 +28,7 @@ What `/drishya` does depends on the app you are in. A hook cannot open a Browser
 - Each pane belongs to the app that opened it, so the ChatGPT app never moves Claude's tab.
 - Measured cost of a first open, in tokens: a long session (about 288k context) took 3 calls, about 1.7k new input and output tokens plus 863k cache reads; a short fresh session after the 2-call change took about 116k cache reads and about 150 output tokens.
 - **Antigravity stays read-only.** It has no supported way for another program to resume a conversation and send a prompt. Drishya follows and replays Antigravity sessions; it does not prompt them.
-- Not yet confirmed: the pane switch as it looks inside the ChatGPT app. The hook, the link and the model-free switch were checked on Windows with the Claude desktop app, and the hook in the ChatGPT app; see [the guide](embed.md) for what each check covered.
+- Not yet confirmed: the pane switch as it looks inside the ChatGPT app. The hook, the link and the model-free switch were checked on Windows with the Claude desktop app, and the hook in the ChatGPT app; see [the guide](guides/embed.md) for what each check covered.
 
 ## Platform verification
 
