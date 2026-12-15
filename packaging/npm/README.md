@@ -35,6 +35,8 @@ drishya serve
 
 `serve` opens Drishya in your browser. **Home** lists the sessions it finds on this machine; open one to follow it live or replay it. No sessions yet? Open `http://127.0.0.1:7878/?demo` for a sample.
 
+**Open it from inside your agent.** Run `npx drishya setup` once, then type `/drishya` (Codex app: `$drishya`) in Claude Code or Codex. In the Claude desktop app and the ChatGPT app it opens the session you are in, live, in the app's own Browser pane; once a Drishya tab is open there, every later `/drishya` switches it with no model call. In a terminal, or in Antigravity, it opens your normal browser (`drishya` or `drishya open` does the same). [The guide](https://github.com/drishya-dev/drishya/blob/main/docs/guides/embed.md) says what each app does.
+
 ## What you get
 
 - **Watch live:** every read, search, command, test and edit, as the agent takes it, shown as the real content.

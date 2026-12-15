@@ -6,10 +6,38 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+Headline: Drishya opens beside your agent.
+
 ### Added
 
+- **`/drishya` opens the session you are in, beside your agent.** Run `npx drishya setup` once, then type `/drishya` (Codex app: `$drishya`). In the Claude desktop app and the ChatGPT app it opens in the app's own Browser pane, and once a Drishya tab is open there, every later `/drishya` switches it with no model call. In a terminal, or in Antigravity, it opens your normal browser; `drishya` or `drishya open` does the same. One Drishya runs per data folder, and a second `serve` reuses it. See the [guide](docs/guides/embed.md) for what each host does and which parts could not be checked.
+- **A real folder explorer in Files.** The tree is the folder on disk, with ignored and generated folders dimmed and collapsed. What the session read, edited or created is marked on the real rows, and files that are gone are listed once under "Not on disk". It needs the same per-checkout approval as reading files.
 - **`drishya ps`** (also `status`) lists every Drishya running for you, whichever data folder it uses, with the sessions each is following. **`drishya ps --watch`** (or `drishya top`) keeps that view open and stops the selected session or instance with a key.
 - **`drishya stop`** ends the Drishya on this data folder, one named by its ID, port or folder, or every one with `--all`, and frees the port. `drishya stop --session ID` stops following one session.
+- **A local, redacted log** of crashes and stalls, opened from Settings → About → Open log folder. Nothing leaves your machine.
+
+### Changed
+
+- **Large live sessions stay responsive.** Reading, parsing and the repository map now run in worker threads. On 158 MB, 304 MB and 1,037 MB journals, event-loop stalls while a session grows fell from 142–735 ms to 24–37 ms. A new step on a 1.09 GB session appears in about 0.7 s instead of 1.5 s, and history updates and Follow keep the visible passages while new work arrives.
+- **Antigravity live following costs much less.** On a 47.9 MB session, total CPU fell from 278 s to 90 s and rebuilds from 62 to 1, and its reading runs in the same workers, so it no longer holds up the page. Existing history indexes rebuild once after upgrading.
+- **Node 20 and 22 get one clear message.** Below Node 24, Drishya stops before it creates anything and prints the command that runs it on Node 24 with Volta, mise, fnm or nvm. Node 24 and newer are unchanged.
+- **Clearer cards and history:** recorded and live Screen frames are told apart; a recorded answer shows the label that was chosen; file history names reads and edits and returns focus when it closes; focusing a tool shows its first use and total; Git comparisons name both branches; a finding shows its shared command once; structured data that cannot be shown as a table says why; long card previews scroll at rest; one answer form is shown per waiting agent question.
+- **Reading:** Markdown for web and tool output, one line-number column on Antigravity reads, and only the request shown for Antigravity prompts that carry its own blocks.
+
+### Fixed
+
+- Interrupting `serve` while it starts no longer leaves an orphan process holding the database, and a second `serve` on one data folder warns instead of fighting over it.
+- A failed import or read now fails only that session, with a "read failed" state and a Retry button, instead of taking Drishya down.
+- A file chosen in Files before the tree knew of the approval opens in Workspace instead of the captured reader.
+- A busy Drishya is given time to prove itself before `/drishya` gives up, and it proves itself before any claim is sent.
+
+### Known limits
+
+- Antigravity stays read-only: it has no supported way to send it a prompt. It has no built-in browser pane, so `/drishya` there opens your system browser.
+- The pane routes were tried by hand on Windows only, and the ChatGPT app's pane switch is not yet confirmed end to end; see the [0.2.0 release notes](docs/release-notes-0.2.0.md#hosts).
+- Planned for 0.2.x: a Stop button in Settings, a size cap on the task log, and a clearer message when Windows still holds the port after a forced stop.
 
 ## [0.1.1] - 2026-11-18
 
@@ -37,5 +65,7 @@ The first public release.
 - Antigravity sessions are read after the fact; live following is planned (see the [roadmap](ROADMAP.md)).
 - Agent journals are not a stable, documented format, so unknown records are shown as unknown rather than guessed.
 
-[Unreleased]: https://github.com/drishya-dev/drishya/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/drishya-dev/drishya/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/drishya-dev/drishya/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/drishya-dev/drishya/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/drishya-dev/drishya/releases/tag/v0.1.0
