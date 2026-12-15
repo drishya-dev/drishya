@@ -21,10 +21,15 @@
 
 
 .finding-member-intro h3 {flex:1 1 65%;font:var(--weight-medium) var(--text-md)/1.5 var(--sans);margin:0;color:var(--t1);outline:none;}
+.finding-member-intro .finding-member-command {font:var(--text-xs)/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:5.1em;overflow:auto;}
 .finding-member-intro label {display:grid;gap:6px;flex:1 1 100%;font:var(--text-2xs)/1.5 var(--sans);color:var(--t3);}
 .finding-member-intro input {padding:9px 10px;min-height:36px;background:var(--bg);border:1px solid var(--line);border-radius:var(--round-sm);color:var(--t1);font:var(--text-xs) var(--sans);}
-.finding-member p {font:var(--text-xs)/1.7 var(--mono);max-height:8.5em;overflow:auto;scrollbar-gutter:stable;}
-.finding-member>footer {align-items:center;justify-content:space-between;}
+.finding-member {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 0;}
+.finding-member h3 {overflow-wrap:anywhere;}
+.finding-member p {font:var(--text-xs)/1.7 var(--mono);max-height:8.5em;overflow:auto;scrollbar-gutter:stable;margin:4px 0;}
+.finding-member-meta {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;color:var(--t3);font:var(--text-2xs)/1.6 var(--sans);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
+.finding-member-failed {color:var(--fail);}
+.finding-member>.btn {font-size:var(--text-2xs);min-height:var(--control-lg);padding:5px 8px;white-space:nowrap;}
 
 
 .finding-member-intro>span {flex:1;min-width:0;}
