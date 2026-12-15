@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {findingMembers,type FindingMember,type FindingMembers as Members,type ReviewFinding} from '../../../../packages/scene/src/review-insights.ts';
 import {useApp} from '../state.ts';
+import {CapturedTime} from './common.tsx';
 
 const outcomes: Record<NonNullable<FindingMember['status']>, string> = {
   ok: 'Tool returned',
@@ -31,7 +32,7 @@ function MemberRow({item,kind,open}:{item:FindingMember;kind:ReviewFinding['kind
       {detail && <p>{detail}</p>}
       <div className="finding-member-meta">
         {!repeated && <span>{position}</span>}
-        {item.time && <time dateTime={item.time}>{new Date(item.time).toLocaleString()}</time>}
+        {item.time && <CapturedTime iso={item.time}/>}
         {item.status && <span className={item.status === 'error' ? 'finding-member-failed' : undefined}>{outcomes[item.status]}</span>}
         {item.tool && <span>{item.kind} · {item.tool}</span>}
       </div>
