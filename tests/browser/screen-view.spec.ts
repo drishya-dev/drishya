@@ -1,4 +1,4 @@
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {appendFileSync,copyFileSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve,join,sep} from 'node:path';
 import {crc32,deflateSync} from 'node:zlib';
@@ -40,7 +40,7 @@ test.beforeAll(async()=>{
 });
 test.beforeEach(async({page})=>{await page.route('**/v1/working-locations',route=>route.request().method()==='GET'?route.fulfill({json:{version:1,sessions:[]}}):route.continue());});
 test.afterAll(async()=>{await server?.close();await app?.close();if(!resolve(dir).startsWith(resolve(tmpdir())+sep))throw Error('Unsafe temporary path');rmSync(dir,{recursive:true,force:true});});
-async function open(page:Page){await page.goto(server.launchUrl);await expect(page.locator('.home')).toBeVisible();await page.goto(`${server.url}/?experience=modern&motion=0#/r/${id}`);}
+async function open(page:Page,recordingId=id,replay=false){await page.goto(server.launchUrl);await expect(page.locator('.home')).toBeVisible();await page.goto(`${server.url}/?experience=modern&motion=0${replay?'&at=end':''}#/r/${recordingId}`);}
 /** Where the marker's centre sits on the frame, as fractions of the displayed image. */
 async function markAt(page:Page,selector='.screen-mark:not(.start)'){
  const frame=(await page.locator('.screen-image').boundingBox())!,mark=(await page.locator(selector).first().boundingBox())!;
@@ -55,6 +55,7 @@ for(const width of [600,1440])test(`the screen reader draws each recorded action
  await open1.click();
  const reader=page.locator('dialog.screen-view');await expect(reader).toBeVisible();
  await expect(reader.locator('.screen-count')).toContainText('of 7');
+ await expect(reader.locator('.screen-count')).not.toContainText('following');
  // Opened on a step of the run; Home goes to the first, a screenshot with its tab recorded.
  await page.keyboard.press('Home');
  await expect(reader.locator('.screen-caption strong')).toHaveText('Screenshot');
@@ -136,13 +137,33 @@ test('the session menu opens the same reader, and reduced motion keeps the swap 
  await entry.click();
  const reader=page.locator('dialog.screen-view');await expect(reader).toBeVisible();
  // Opened without a step: the newest frame.
+ await expect(reader.locator('.screen-count')).toHaveText('Step 6 of 7 · latest recorded frame');
  await expect(reader.locator('.screen-meta')).toContainText('Frame returned by this step');
  await expect(page.locator('.screen-image')).toHaveCSS('animation-name','none');
  await page.keyboard.press('Home');await page.keyboard.press('End');
+ await expect(reader.locator('.screen-count')).toHaveText('Step 7 of 7');
  await expect(reader.locator('.screen-leaving')).toHaveCount(0);
  await reader.getByRole('button',{name:'Open operation'}).click();
  await expect(reader).toHaveCount(0);
  await expect(page.getByRole('region',{name:'Operation detail'})).toBeVisible();
+});
+
+test('only the default Screen view of a currently active session follows live',async({page})=>{
+ const journal=join(dir,'screen-live.jsonl');
+ copyFileSync(join(dir,'screen.jsonl'),journal);
+ appendFileSync(journal,JSON.stringify({
+  sessionId:'screen-story',cwd:dir,timestamp:new Date().toISOString(),type:'assistant',uuid:'a-live',
+  message:{id:'m-live',role:'assistant',content:[{type:'tool_use',id:'live',name:'mcp__Claude_Browser__computer',input:{action:'wait',duration:10}}]},
+ })+'\n');
+ const liveId=(await app.ingest.importSource('claude-code',journal)).recordingId;
+ await page.setViewportSize({width:600,height:900});
+ await open(page,liveId);
+ await page.getByLabel('More workspace options',{exact:true}).click();await page.locator('.screen-entry').click();
+ const reader=page.getByRole('dialog',{name:'Screen view',exact:true});
+ await expect(reader.locator('.screen-count')).toHaveText('Step 6 of 8 · following live');
+ await open(page,liveId,true);
+ await page.getByLabel('More workspace options',{exact:true}).click();await page.locator('.screen-entry').click();
+ await expect(reader.locator('.screen-count')).toHaveText('Step 6 of 8');
 });
 
 test('playback advances through steps and stops at the end',async({page})=>{
