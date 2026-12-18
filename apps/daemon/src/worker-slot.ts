@@ -5,6 +5,7 @@
 import { Worker, type ResourceLimits } from 'node:worker_threads';
 import { errorFields, reportDiagnostic, type DiagnosticKind } from '@drishya/contracts';
 import { restartDelay } from './history.ts';
+import { HeapBudget, OUT_OF_MEMORY, outOfMemoryError, type HeapPolicy } from './worker-limits.ts';
 
 interface Pending { resolve(value: unknown): void; reject(error: Error): void }
 type Message = { id?: number; value?: unknown; error?: string; code?: string; event?: string; kind?: DiagnosticKind; fields?: Record<string, unknown> };
@@ -16,6 +17,10 @@ export interface WorkerSlotOptions {
   entry: string;
   workerData?: unknown;
   resourceLimits?: ResourceLimits;
+  /** #632: the old-generation heap limit follows this policy, and grows after a worker has reached it. */
+  heap?: HeapPolicy;
+  /** Tests only: a worker file of their own. */
+  entryUrl?: URL;
   /** End the worker after this long with nothing to do (default: keep it). */
   idleMs?: number;
 }
@@ -31,8 +36,12 @@ export class WorkerSlot {
   private retiring = new WeakSet<Worker>();
   private closed = false;
   private readonly opts: WorkerSlotOptions;
+  private readonly budget?: HeapBudget;
 
-  constructor(opts: WorkerSlotOptions) { this.opts = opts; }
+  constructor(opts: WorkerSlotOptions, budget = opts.heap ? new HeapBudget(opts.heap) : undefined) { this.opts = opts; this.budget = budget; }
+
+  /** The heap limit (MB) the running or next worker has. */
+  get heapLimitMb(): number | undefined { return this.budget?.limitMb; }
 
   /** Whether a worker is running now (nothing is started to answer this). */
   get running(): boolean { return !!this.worker; }
@@ -67,7 +76,9 @@ export class WorkerSlot {
     if (this.failures) await new Promise((resolve) => setTimeout(resolve, restartDelay(this.failures)));
     if (this.closed) throw new Error(`${this.opts.name} worker is closed`);
     const extension = import.meta.url.endsWith('.mjs') ? 'mjs' : 'ts';
-    const worker = new Worker(new URL(`./${this.opts.entry}.${extension}`, import.meta.url), { workerData: this.opts.workerData, resourceLimits: this.opts.resourceLimits });
+    const limitMb = this.budget?.limitMb;
+    const resourceLimits = limitMb === undefined ? this.opts.resourceLimits : { ...this.opts.resourceLimits, maxOldGenerationSizeMb: limitMb };
+    const worker = new Worker(this.opts.entryUrl ?? new URL(`./${this.opts.entry}.${extension}`, import.meta.url), { workerData: this.opts.workerData, resourceLimits });
     this.worker = worker;
     this.startedAt = Date.now();
     let ended = false;
@@ -75,6 +86,12 @@ export class WorkerSlot {
       if (ended) return;
       ended = true;
       if (this.worker === worker) this.worker = undefined;
+      // #632: a worker that reached its heap limit is replaced by one with more room, and what was in flight is told so.
+      if ((error as { code?: unknown }).code === OUT_OF_MEMORY && limitMb !== undefined) {
+        const grew = this.budget!.grow();
+        fields = { ...fields, outOfMemory: true, heapLimitMb: limitMb, nextHeapLimitMb: this.budget!.limitMb };
+        error = outOfMemoryError(this.opts.name, limitMb, grew ? this.budget!.limitMb : undefined, error);
+      }
       if (fields && !this.closed && !this.retiring.has(worker)) {
         // A worker that ran for a minute was healthy: its end starts the back-off afresh.
         this.failures = Date.now() - this.startedAt > 60_000 ? 1 : this.failures + 1;
