@@ -163,10 +163,11 @@
   overflow-wrap: normal;
 }
 
-.fenced-material .md-code.code-nowrap > div {
-  min-width: 100%;
-  width: max-content;
-  box-sizing: border-box;
+/* The same shared width as .code rows: the widest line sets it for every line (#631). */
+.fenced-material .md-code.code-nowrap {
+  display: grid;
+  grid-template-columns: minmax(min-content, 1fr);
+  align-content: start;
 }
 
 :root .fenced-material .md-code.md-code-diff {

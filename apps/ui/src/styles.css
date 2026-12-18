@@ -235,6 +235,9 @@ code, kbd, pre, .mono { font-family: var(--mono); font-size: var(--text-sm); }
 
 /* ── code, diff, output ───────────────────────────────────────────────────── */
 .code { font: var(--text-xs)/1.6 var(--mono); overflow-x: auto; }
+/* Every row is as wide as the widest line, so its colour follows the whole sideways scroll (#631). min-content is the
+   widest line when lines do not wrap and next to nothing when they do. WholeSource sizes its own virtual rows. */
+.code:not(.whole-source) { display: grid; grid-template-columns: minmax(min-content, 1fr); align-content: start; }
 .ln { display: flex; white-space: pre; }
 .ln-no { flex: none; width: 3.2em; padding-right: 10px; text-align: right; color: var(--t4); user-select: none; }
 .ln-sign { flex: none; width: 1.2em; color: var(--t3); user-select: none; }
