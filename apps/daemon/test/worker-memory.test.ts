@@ -59,7 +59,10 @@ describe('the heap limit of a worker', () => {
 });
 
 describe('a worker that reaches its heap limit', () => {
-  it('fails what was asked of it, is logged, and the next request is served by a worker with more room', async () => {
+  // On macOS (Node 24, arm64) V8 can end the whole process with a fatal "Reached heap limit" instead of ending only the
+  // worker, which took the test runner down with it on CI (18 Dec). Linux and Windows end only the worker, as here; the
+  // recovery path itself is also covered on every platform by the simulated exit in the next block.
+  it.skipIf(process.platform === 'darwin')('fails what was asked of it, is logged, and the next request is served by a worker with more room', async () => {
     const limits: HeapPolicy = { env: 'TEST_HEAP_MB', baseMb: 48, share: 0, ceilingMb: 512 };
     const slot = new WorkerSlot({ name: 'memory-test', entry: 'unused', entryUrl: new URL('./memory-worker.fixture.ts', import.meta.url), heap: limits }, new HeapBudget(limits, {}, 100_000));
     try {
