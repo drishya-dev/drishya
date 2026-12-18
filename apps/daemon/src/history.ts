@@ -10,6 +10,7 @@ import type {ToolInventory,ToolTrail,ToolFilter} from '../../../packages/scene/s
 import { Worker } from 'node:worker_threads';
 import { errorFields, reportDiagnostic } from '@drishya/contracts';
 import {defaultAdapters} from '@drishya/ingest';
+import { HEAP, HeapBudget, OUT_OF_MEMORY, outOfMemoryError } from './worker-limits.ts';
 import { join } from 'node:path';
 import type { ArtifactSlice } from '@drishya/contracts';
 import type { BlobSearchResult } from '@drishya/store';
@@ -46,6 +47,8 @@ export class HistoryService {
   /** #603: unexpected exits in a row; each restart waits longer, and a worker that stays up a minute clears it. */
   private failures = 0;
   private startedAt = 0;
+  /** #632: the heap limit of the next worker; it grows after one has reached it. */
+  private readonly heap = new HeapBudget(HEAP.history);
   constructor(privateDir: string, onRead?: (id: string) => void, onFullReady?: (id: string) => void) { this.dir = privateDir; this.onRead = onRead; this.onFullReady = onFullReady; }
   private readonly onRead?: (id: string) => void;
   /** PERF-4: the worker finished folding a large recording in the background; its whole view is ready to replace the recent-first one. */
@@ -67,9 +70,10 @@ export class HistoryService {
       if (this.closed) throw new Error('History service is closed');
 
       const extension = import.meta.url.endsWith('.mjs') ? 'mjs' : 'ts';
+      const limitMb = this.heap.limitMb;
       const worker = new Worker(new URL(`./history-worker.${extension}`, import.meta.url), {
         workerData: { dir: this.dir,adapters:Object.fromEntries(defaultAdapters().map(adapter=>[adapter.descriptor.id,adapter.descriptor])) },
-        resourceLimits: { maxOldGenerationSizeMb: 384, maxYoungGenerationSizeMb: 16 },
+        resourceLimits: { maxOldGenerationSizeMb: limitMb, maxYoungGenerationSizeMb: 16 },
       });
 
       let resolveExit!: () => void;
@@ -106,9 +110,17 @@ export class HistoryService {
         if (err instanceof Error && (err.message.includes('database is locked') || err.message.includes('busy'))) {
           console.error(`history: cache database ${join(this.dir, 'history', 'index.db')} remained locked after 5s wait`);
         }
-        unexpected(errorFields(err));
+        // #632: it reached its heap limit. The next worker gets more room, and what was asked of this one is told so.
+        let failure: Error = err;
+        const fields = errorFields(err);
+        if ((err as { code?: unknown }).code === OUT_OF_MEMORY && !reported) {
+          const grew = this.heap.grow();
+          Object.assign(fields, { outOfMemory: true, heapLimitMb: limitMb, nextHeapLimitMb: this.heap.limitMb });
+          failure = outOfMemoryError('history', limitMb, grew ? this.heap.limitMb : undefined, err);
+        }
+        unexpected(fields);
         void worker.terminate().catch(() => {});
-        fail(err);
+        fail(failure);
       });
       worker.on('exit', (code) => {
         unexpected({ code });
@@ -131,7 +143,9 @@ export class HistoryService {
     if (this.closed) throw new Error('History service is closed');
     const viewId = (args as { id?: unknown } | undefined)?.id;
     if (typeof viewId === 'string' && method !== 'forget') this.onRead?.(viewId);
-    const worker = await this.ensureWorker();
+    let worker = await this.ensureWorker();
+    // A worker that ended while this request waited for it is replaced, not written to (#632).
+    if (worker !== this.worker) worker = await this.ensureWorker();
     const id = ++this.sequence;
     const result = new Promise<T>((resolve, reject) => this.pending.set(id, { resolve: (value) => resolve(value as T), reject }));
     worker.ref();

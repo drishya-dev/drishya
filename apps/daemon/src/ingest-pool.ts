@@ -7,6 +7,7 @@ import { availableParallelism } from 'node:os';
 import type { RemoteReader, RemoteReadRequest, RemoteSourceRequest, ReadResult, WorkerReader } from '@drishya/ingest';
 import type { Store } from '@drishya/store';
 import { WorkerSlot } from './worker-slot.ts';
+import { HEAP } from './worker-limits.ts';
 
 type Notes = { blobs: string[]; images: boolean; versions: string[] };
 
@@ -27,8 +28,9 @@ export class IngestPool implements RemoteReader {
       name: `ingest-${index + 1}`,
       entry: 'ingest-worker',
       workerData: { dir: store.dataDir },
-      // A parser's state for a very long session, plus one bounded read of records, fits well inside this.
-      resourceLimits: { maxOldGenerationSizeMb: 1024 },
+      // A parser's state for a very long session, plus one bounded read of records, fits well inside this (#632: 85-137 MB
+      // measured with six 150-1,045 MB journals read at once); a worker that still reaches it is replaced with a larger one.
+      heap: HEAP.ingest,
       idleMs: 5 * 60_000,
     }));
   }

@@ -8,6 +8,7 @@ import {queuedInputChunk} from './queued-inputs.ts';
 import {recordedFileRoots,withFileRootDiskState} from './file-roots.ts';
 import { folderRoute } from './folder-listing.ts';
 import { HistoryLoading } from './history.ts';
+import { OUT_OF_MEMORY } from './worker-limits.ts';
 import {commandCursor} from '../../../packages/scene/src/commands.ts';
 // Local HTTP API. Loopback only; per-launch token exchanged for an HttpOnly session cookie;
 // strict Host and Origin checks; no generic filesystem access; passive capture plus explicitly opted-in native harness clients.
@@ -1080,12 +1081,14 @@ function serveStatic(uiDir: string, pathname: string, res: ServerResponse) {
  * The response for a failed request. Messages are redacted: an upstream error (a model endpoint,
  * a parser) can quote content, and an error body is a sink like any other (audit A02).
  */
-export function errorBody(e: unknown): { status: number; body: { error: string; loading?: true; busy?: true } } {
+export function errorBody(e: unknown): { status: number; body: { error: string; loading?: true; busy?: true; workerFailed?: true } } {
   if (e instanceof HistoryLoading) return { status: 202, body: { error: 'loading', loading: true } };
   // SEC-4: a malformed percent-escape (`/%`, `/%zz`) makes decodeURIComponent throw. That is the caller's mistake, not a server fault.
   if (e instanceof URIError) return { status: 400, body: { error: 'malformed URL' } };
   // #603: the request thread does not wait long for a lock; the page asks again shortly.
   if (isBusyError(e)) return { status: 503, body: { error: 'The local database is busy. Try again in a moment.', busy: true } };
+  // #632: a worker reached its heap limit. Only this request fails; the next one meets a worker with more room.
+  if ((e as { code?: unknown } | null)?.code === OUT_OF_MEMORY) return { status: 503, body: { error: redactText(e instanceof Error ? e.message : 'A worker ran out of memory.').text.slice(0, 2000), workerFailed: true } };
   const status = e instanceof HttpError ? e.status : 500;
   const message = e instanceof Error ? e.message : 'error';
   return { status, body: { error: redactText(message).text.slice(0, 2000) } };
