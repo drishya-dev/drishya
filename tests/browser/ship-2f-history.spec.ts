@@ -112,6 +112,7 @@ test('SHIP-2f: history separates thinking, quiet notices, compaction seams, full
           cls: op.className,
           w: Math.round(op.getBoundingClientRect().width),
           rowW: Math.round(op.closest('.ops-row')!.getBoundingClientRect().width),
+          wrapped: !!op.closest('.ops-row[data-wrapped]'),
         }));
         const planProv = document.querySelector('article.op-plan .prov')!.textContent ?? '';
         return {
@@ -157,7 +158,8 @@ test('SHIP-2f: history separates thinking, quiet notices, compaction seams, full
       for (const card of metrics.cardWidths) {
         if (width === 600) {
           expect(card.w).toBeGreaterThanOrEqual(card.rowW - 4);
-        } else if (card.cls.includes('op-read')) {
+        } else if (card.cls.includes('op-read') && !card.wrapped) {
+          // #633: in a wrapped passage the cards fill each row so the rows share edges; the bound holds for a single row.
           expect(card.w).toBeLessThanOrEqual(450);
         }
       }

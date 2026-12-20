@@ -56,6 +56,14 @@ export function violations({ passages, wires, viewport }: Snapshot): string[] {
       const first = row[0]!;
       if (!first.wideDiff && used + gap + (first.r - first.l) <= room + .5) found.push(`passage ${pi}: ${first.id} wrapped although it fits row ${ri - 1}`);
     });
+    // #633: a wrapped passage reads as one group, so every row shares the first row's left and right edges.
+    if (rows.length > 1) {
+      const left = rows[0]![0]!.l, right = rows[0]!.at(-1)!.r;
+      rows.forEach((row, ri) => {
+        if (Math.abs(row[0]!.l - left) > 1 || Math.abs(row.at(-1)!.r - right) > 1) found.push(`passage ${pi}: row ${ri} edges ${Math.round(row[0]!.l)}..${Math.round(row.at(-1)!.r)} differ from row 0 ${Math.round(left)}..${Math.round(right)}`);
+        for (let k = 1; k < row.length; k++) if (Math.abs(row[k]!.l - row[k - 1]!.r - gap) > 1) found.push(`passage ${pi}: row ${ri} gap before ${row[k]!.id} is not ${gap}px`);
+      });
+    }
     // Wires: one per consecutive pair, edge to edge, never through a card.
     for (let i = 1; i < cards.length; i++) {
       const a = cards[i - 1]!, b = cards[i]!;

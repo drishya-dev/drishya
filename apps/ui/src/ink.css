@@ -246,6 +246,11 @@
 
 /* Developer refinement: one prompt, quiet utilities, distinct window-like materials. */
 .connected-workspace .history .ops-row { justify-content: safe center; }
+/* #633: a row that has wrapped (marked by lib/wrapped-row.ts) fills the passage width, so every row shares the same left and
+   right edges and the gaps stay equal. Cards keep their content-shaped basis and share the free space; growing never moves
+   a line break. A single-row passage stays centred at its natural width. */
+:root[data-experience] .connected-workspace .history .ops-row[data-wrapped] { justify-content: flex-start; }
+:root[data-experience] .connected-workspace .history .ops-row[data-wrapped] > :is(.op, .browser-strip) { flex-grow: 1; }
 .connected-workspace .history .op { border-radius: var(--round-lg); overflow: hidden; border-color: color-mix(in srgb, var(--material) 42%, var(--line-2)); }
 :root[data-palette] .connected-workspace .history .op-head { background: color-mix(in srgb, var(--material) 10%, var(--s2)); border-bottom: 1px solid color-mix(in srgb, var(--material) 25%, var(--line-2)); padding: 8px 10px; min-height: 36px; }
 .file-format { flex: 0 0 16px; color: var(--source); }
