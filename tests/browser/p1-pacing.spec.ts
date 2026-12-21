@@ -149,7 +149,7 @@ test('a single delayed read result keeps its request readable in a bounded mater
   } finally { release(); await page.unroute('**/artifacts/**'); }
 });
 
-test('actions share stable reading widths, wrap when full and restart after agent prose', async ({ page }) => {
+test('actions fill wrapped rows and restart after agent prose', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(server.launchUrl);
@@ -161,16 +161,18 @@ test('actions share stable reading widths, wrap when full and restart after agen
   const first = page.locator('article.op-shell').filter({ hasText: 'row-allocation-0' });
   await expect(first).toBeAttached();
   await first.scrollIntoViewIfNeeded();
-  const width = (await first.boundingBox())!.width;
   append({ type: 'assistant', message: { id: 'row-more', role: 'assistant', content: [call(1), call(2), call(3), call(4)] } });
   await app.ingest.sync(recordingId);
   const last = page.locator('article.op-shell').filter({ hasText: 'row-allocation-4' });
   await expect(last).toBeAttached();
+  await expect(first.locator('xpath=ancestor::div[contains(@class,"ops-row")]')).toHaveAttribute('data-wrapped', '');
   const boxes = await Promise.all([0, 1, 2, 3, 4].map((n) => page.locator('article.op-shell').filter({ hasText: `row-allocation-${n}` }).boundingBox()));
-  expect(Math.abs(boxes[0]!.width - width)).toBeLessThan(1);
   expect(Math.abs(boxes[0]!.y - boxes[1]!.y)).toBeLessThan(1);
   expect(Math.abs(boxes[0]!.y - boxes[2]!.y)).toBeLessThan(1);
+  expect(Math.abs(boxes[3]!.y - boxes[4]!.y)).toBeLessThan(1);
   expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
+  expect(Math.abs(boxes[0]!.x - boxes[3]!.x)).toBeLessThan(1);
+  expect(Math.abs(boxes[2]!.x + boxes[2]!.width - boxes[4]!.x - boxes[4]!.width)).toBeLessThan(1);
   expect(boxes[4]!.y).toBeGreaterThan(boxes[0]!.y + boxes[0]!.height);
   const passageId = await last.locator('xpath=ancestor::*[contains(@class,"passage-slot")]').getAttribute('data-passage-id');
   append({ type: 'assistant', message: { id: 'row-prose', role: 'assistant', content: [{ type: 'text', text: 'Reasoning punctuates this action row.' }] } });
@@ -420,8 +422,11 @@ test('content gets reading width and origin tethers use the visible instrument',
   await expect(edit).toBeVisible();
   const sourceWidth = (await edit.boundingBox())!.width;
   expect(sourceWidth).toBeGreaterThanOrEqual(280);
-  expect(sourceWidth).toBeLessThanOrEqual(420);
-  expect(sourceWidth).toBeGreaterThan((await verification.boundingBox())!.width);
+  const wrapped = await edit.evaluate((el) => el.closest('.ops-row')?.hasAttribute('data-wrapped') ?? false);
+  if (!wrapped) {
+    expect(sourceWidth).toBeLessThanOrEqual(420);
+    expect(sourceWidth).toBeGreaterThan((await verification.boundingBox())!.width);
+  }
   await page.mouse.move(0, 0);
   await page.locator('.instrument.k-test').scrollIntoViewIfNeeded();
   await verification.locator('.op-head').hover();

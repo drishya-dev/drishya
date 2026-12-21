@@ -413,8 +413,10 @@ test('substantial external results retain structured evidence and adapt to narro
   await expect(external).toBeAttached();
   await external.scrollIntoViewIfNeeded();
   await expect(external).toHaveClass(/shape-reading/);
-  expect((await external.boundingBox())!.width).toBeGreaterThanOrEqual(350);
-  expect((await external.boundingBox())!.width).toBeLessThanOrEqual(600);
+  const externalWidth = (await external.boundingBox())!.width;
+  expect(externalWidth).toBeGreaterThanOrEqual(350);
+  const wrapped = await external.evaluate((el) => el.closest('.ops-row')?.hasAttribute('data-wrapped') ?? false);
+  if (!wrapped) expect(externalWidth).toBeLessThanOrEqual(600);
   await expect(external.locator('tbody tr')).toHaveCount(5);
   await expect(external.locator('tbody')).toContainText('synthetic/file-4.ts');
   await expect(external.locator('tbody')).toContainText('null');
