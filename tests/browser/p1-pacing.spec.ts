@@ -161,16 +161,20 @@ test('actions fill wrapped rows and restart after agent prose', async ({ page })
   const first = page.locator('article.op-shell').filter({ hasText: 'row-allocation-0' });
   await expect(first).toBeAttached();
   await first.scrollIntoViewIfNeeded();
+  const width = (await first.boundingBox())!.width;
   append({ type: 'assistant', message: { id: 'row-more', role: 'assistant', content: [call(1), call(2), call(3), call(4)] } });
   await app.ingest.sync(recordingId);
   const last = page.locator('article.op-shell').filter({ hasText: 'row-allocation-4' });
   await expect(last).toBeAttached();
-  await expect(first.locator('xpath=ancestor::div[contains(@class,"ops-row")]')).toHaveAttribute('data-wrapped', '');
+  const row = first.locator('xpath=ancestor::div[contains(@class,"ops-row")]');
+  await expect(row).toHaveAttribute('data-wrapped', '');
   const boxes = await Promise.all([0, 1, 2, 3, 4].map((n) => page.locator('article.op-shell').filter({ hasText: `row-allocation-${n}` }).boundingBox()));
+  expect(boxes[0]!.width).toBeGreaterThan(width);
   expect(Math.abs(boxes[0]!.y - boxes[1]!.y)).toBeLessThan(1);
   expect(Math.abs(boxes[0]!.y - boxes[2]!.y)).toBeLessThan(1);
   expect(Math.abs(boxes[3]!.y - boxes[4]!.y)).toBeLessThan(1);
   expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
+  expect(boxes[3]!.y).toBeGreaterThan(boxes[0]!.y + boxes[0]!.height);
   expect(Math.abs(boxes[0]!.x - boxes[3]!.x)).toBeLessThan(1);
   expect(Math.abs(boxes[2]!.x + boxes[2]!.width - boxes[4]!.x - boxes[4]!.width)).toBeLessThan(1);
   expect(boxes[4]!.y).toBeGreaterThan(boxes[0]!.y + boxes[0]!.height);
@@ -422,10 +426,10 @@ test('content gets reading width and origin tethers use the visible instrument',
   await expect(edit).toBeVisible();
   const sourceWidth = (await edit.boundingBox())!.width;
   expect(sourceWidth).toBeGreaterThanOrEqual(280);
-  const wrapped = await edit.evaluate((el) => el.closest('.ops-row')?.hasAttribute('data-wrapped') ?? false);
-  if (!wrapped) {
+  const [sourceWrapped, verificationWrapped] = await Promise.all([edit, verification].map(card => card.evaluate(el => el.closest('.ops-row')?.hasAttribute('data-wrapped') ?? false)));
+  if (!sourceWrapped) {
     expect(sourceWidth).toBeLessThanOrEqual(420);
-    expect(sourceWidth).toBeGreaterThan((await verification.boundingBox())!.width);
+    if (!verificationWrapped) expect(sourceWidth).toBeGreaterThan((await verification.boundingBox())!.width);
   }
   await page.mouse.move(0, 0);
   await page.locator('.instrument.k-test').scrollIntoViewIfNeeded();
@@ -721,7 +725,11 @@ test('sequence replay arrivals keep a steady forward camera', async ({ page }) =
   await page.getByRole('button', { name: 'Play', exact: true }).click();
   await page.waitForTimeout(8200);
   const samples = await page.evaluate(() => (window as any).replayCameraSamples as { top: number; extent: number; layout: number; step: string | null }[]);
-  const reverse = Math.max(0, ...samples.slice(1).map((sample, i) => samples[i]!.top - sample.top));
+  // Wider wrapped rows can shrink scrollHeight; the browser's matching scrollTop clamp is not camera motion backward.
+  const reverse = Math.max(0, ...samples.slice(1).map((sample, i) => {
+    const previous = samples[i]!;
+    return previous.top - sample.top - Math.max(0, previous.extent - sample.extent);
+  }));
   expect(reverse, JSON.stringify(samples.filter((_, i) => i % 5 === 0))).toBeLessThan(3);
 });
 test('paged replay retains its history and camera while the next page loads', async ({ page }) => {
