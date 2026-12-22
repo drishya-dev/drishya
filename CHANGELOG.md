@@ -6,6 +6,15 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 ## [Unreleased]
 
+### Added
+
+- **Stop Drishya in Settings → About.** A confirmed Stop ends this Drishya the same way `drishya stop` does, and the page then says how to start it again. It is offered only on the page opened from `drishya serve`, never to a remembered pane or a pane an agent opened. Finishes #598.
+
+### Fixed
+
+- **Long Antigravity task logs keep showing new output.** Only the first 256 KiB of a background task log was read, so anything written later never appeared. A longer log now shows its newest 256 KiB after an "Earlier output not shown" line; each read stays bounded and still happens only when the log changes.
+- **A taken port is explained.** `drishya serve` and `drishya stop` now name the port, what holds it (a Drishya that has just ended, another Drishya, or another program) and what to do next, instead of a raw `EADDRINUSE` error.
+
 ## [0.2.0] - 2026-12-15
 
 Headline: Drishya opens beside your agent.
