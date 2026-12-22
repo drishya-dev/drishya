@@ -4,6 +4,7 @@
 // serves, so its limit is a ceiling that fits the computer and grows after a worker has hit it, never a number that was
 // right for one journal.
 import { totalmem } from 'node:os';
+import type { Worker } from 'node:worker_threads';
 
 const MB = 1024 * 1024;
 /** The error code Node gives a worker that reached its heap limit. */
@@ -54,6 +55,40 @@ export class HeapBudget {
     return true;
   }
 
+}
+
+/**
+ * V8's own limit is not safe to reach. Node then asks the worker to stop and allows it a little more heap, but a step that
+ * cannot be interrupted (one large `JSON.parse`) may need more than that, and V8 answers by ending the whole process: the
+ * daemon, with every session in it. So V8's limit lies two margins above the one the worker is meant to have, and Drishya
+ * stops the worker itself one margin above it. The first margin is for garbage: V8 lets a heap grow about halfway from what
+ * is in use to its limit before it collects, so a worker within its limit never gets there. The second is for what one step
+ * allocates before the worker can be stopped.
+ */
+const MARGIN_MB = 256;
+export const v8LimitMb = (limitMb: number): number => limitMb + 2 * MARGIN_MB;
+
+/** Ends a worker that has outgrown its limit, as an `error` event with Node's own out-of-memory code. Ends with the worker. */
+export function watchHeap(worker: Worker, limitMb: number): void {
+  let timer: NodeJS.Timeout | undefined, ended = false, last = 0;
+  const look = async () => {
+    // Answered between two steps of the worker's code, also while it is busy.
+    const used = (await worker.getHeapStatistics().catch(() => undefined))?.used_heap_size;
+    if (ended || used === undefined) return;
+    if (used > (limitMb + MARGIN_MB) * MB) {
+      ended = true;
+      worker.emit('error', Object.assign(new Error('Worker stopped at its memory limit'), { code: OUT_OF_MEMORY }));
+      return;
+    }
+    // A heap that hardly changes belongs to a worker with nothing to do; each look itself takes about a hundred bytes of it.
+    timer = setTimeout(look, Math.abs(used - last) < 64 * 1024 ? 1000 : used > limitMb * MB / 2 ? 50 : 250);
+    timer.unref();
+    last = used;
+  };
+  const end = () => { ended = true; clearTimeout(timer); };
+  worker.once('online', () => void look());
+  worker.once('error', end);
+  worker.once('exit', end);
 }
 
 /** What a person is told, and what the diagnostics log keeps, when a worker ended because it ran out of heap. */

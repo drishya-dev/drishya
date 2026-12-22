@@ -59,22 +59,32 @@ describe('the heap limit of a worker', () => {
 });
 
 describe('a worker that reaches its heap limit', () => {
-  // On macOS (Node 24, arm64) V8 can end the whole process with a fatal "Reached heap limit" instead of ending only the
-  // worker, which took the test runner down with it on CI (18 Dec). Linux and Windows end only the worker, as here; the
-  // recovery path itself is also covered on every platform by the simulated exit in the next block.
-  it.skipIf(process.platform === 'darwin')('fails what was asked of it, is logged, and the next request is served by a worker with more room', async () => {
+  // Left to V8's own limit, both ways of filling the heap could end this whole process (seen on macOS and Linux in CI, and
+  // 11 times of 12 on Windows with large JSON.parse steps). If the test runner dies here, that is back.
+  it.each(['hold', 'parse'])('fails what was asked of it, is logged, and the next request is served by a worker with more room (%s)', async (method) => {
     const limits: HeapPolicy = { env: 'TEST_HEAP_MB', baseMb: 48, share: 0, ceilingMb: 512 };
-    const slot = new WorkerSlot({ name: 'memory-test', entry: 'unused', entryUrl: new URL('./memory-worker.fixture.ts', import.meta.url), heap: limits }, new HeapBudget(limits, {}, 100_000));
+    const slot = new WorkerSlot({ name: `memory-${method}`, entry: 'unused', entryUrl: new URL('./memory-worker.fixture.ts', import.meta.url), heap: limits }, new HeapBudget(limits, {}, 100_000));
     try {
       expect(await slot.request('ping', {})).toBe('pong');
       expect(slot.heapLimitMb).toBe(48);
-      const failure = await slot.request('hold', { mb: 4000 }).then(() => undefined, (error: Error & { code?: string }) => error);
+      const failure = await slot.request(method, { mb: 4000 }).then(() => undefined, (error: Error & { code?: string }) => error);
       expect(failure?.code).toBe(OUT_OF_MEMORY);
-      expect(failure?.message).toMatch(/memory-test worker ran out of memory at 48 MB.*72 MB; try again/);
+      expect(failure?.message).toMatch(new RegExp(`memory-${method} worker ran out of memory at 48 MB.*72 MB; try again`));
       expect(slot.heapLimitMb).toBe(72);
       expect(await slot.request('ping', {})).toBe('pong'); // restarted with 72 MB; the process never stopped
-      const exit = log().find((entry) => entry.kind === 'worker-exit' && entry.worker === 'memory-test');
+      const exit = log().find((entry) => entry.kind === 'worker-exit' && entry.worker === `memory-${method}`);
       expect(exit).toMatchObject({ outOfMemory: true, heapLimitMb: 48, nextHeapLimitMb: 72, code: OUT_OF_MEMORY });
+    } finally { await slot.close(); }
+  }, 30_000);
+});
+
+describe('a busy worker within its heap limit', () => {
+  it('is not stopped for the garbage it makes', async () => {
+    const limits: HeapPolicy = { env: 'TEST_HEAP_MB', baseMb: 256, share: 0, ceilingMb: 512 };
+    const slot = new WorkerSlot({ name: 'memory-churn', entry: 'unused', entryUrl: new URL('./memory-worker.fixture.ts', import.meta.url), heap: limits }, new HeapBudget(limits, {}, 100_000));
+    try {
+      expect(await slot.request('churn', { mb: 240 })).toBeGreaterThan(0);
+      expect(slot.heapLimitMb).toBe(256);
     } finally { await slot.close(); }
   }, 30_000);
 });
