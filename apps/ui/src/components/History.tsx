@@ -20,6 +20,7 @@ import { reasoningGap } from '../lib/reasoning-gap.ts';
 import './reasoning-gap.css';
 import { ToolInput } from './ToolInput.tsx';
 import { LineClamp } from '../lib/line-clamp.tsx';
+import { flushMeasures } from '../lib/measure-batch.ts';
 import { CardBody } from './CardBody.tsx';
 import { QuestionCard } from './QuestionCard.tsx';
 import { isQuestionTool } from '../lib/ask-question.ts';
@@ -204,6 +205,8 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
   const motion = useApp(s => s.motion);
   const materialPositions = useRef(new Map<string, DOMRect>());
   const isProgrammaticScroll = useCallback(() => programmatic.current && Math.abs((ref.current?.scrollTop ?? 0) - lastScrollTop.current) < .5, []);
+  // The cards of this commit take their final heights before anything below measures the rows. First on purpose.
+  useLayoutEffect(flushMeasures);
   useLayoutEffect(() => {
     const history = ref.current;
     if (!history) return;
