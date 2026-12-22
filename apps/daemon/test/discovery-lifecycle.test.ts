@@ -112,3 +112,16 @@ it('leaves copied/custom adapters in their original owner',async()=>{
     expect(discover).toHaveBeenCalledOnce();expect(state.workers).toHaveLength(0);
   }finally{await customService.close();}
 });
+
+it('hands the last result to the next look, untouched by what callers add to it',async()=>{
+  const source={adapterId:'codex',harness:'codex',path:'a',bytes:1,modifiedAt:'2026-01-01T00:00:00.000Z',companions:[]};
+  const first=service.adapters[1]!.discover();
+  await tick();
+  state.workers[0].emit('message',[{id:'codex',sources:[source]}]);
+  (await first)[0]!.importedRecordingId='rec_added';
+  const second=service.adapters[1]!.discover();
+  await tick();
+  expect(state.workers[1].options.workerData.known).toEqual({codex:[source]});
+  state.workers[1].emit('message',[{id:'codex',sources:[source]}]);
+  expect((await second)[0]).not.toHaveProperty('importedRecordingId');
+});

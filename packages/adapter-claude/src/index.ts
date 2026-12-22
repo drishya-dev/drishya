@@ -14,7 +14,9 @@ import {
   textOf,
   touchesProtectedFile,
   usageTokens,
+  unchangedSource,
   type Adapter,
+  type KnownSources,
   type ParseContext,
   type RawHunk,
   type RawObservation,
@@ -436,7 +438,7 @@ async function sourceSet(mainPath: string): Promise<SourceSet> {
   };
 }
 
-async function discover(): Promise<DiscoveredSource[]> {
+async function discover(known?: KnownSources): Promise<DiscoveredSource[]> {
   const root = join(claudeHome(), 'projects');
   const files = await listFiles(root, (n) => n.endsWith('.jsonl'), 0, 1);
   const out: DiscoveredSource[] = [];
@@ -445,6 +447,9 @@ async function discover(): Promise<DiscoveredSource[]> {
     if (basename(dirname(dirname(path))) === 'subagents' || basename(dirname(path)) === 'subagents') continue;
     const info = await fileInfo(path);
     if (!info || info.bytes === 0) continue;
+    const before = unchangedSource(known, path, info);
+    // A sub-agent's file can appear without its session's journal changing, so companions are always listed.
+    if (before) { out.push({ ...before, companions: (await sourceSet(path)).companions.map((c) => c.path) }); continue; }
     const { head, tail } = await headAndTailRecords(path, info.bytes) as { head: Rec[]; tail: Rec[] };
     const cwd = head.find((r) => typeof r.cwd === 'string')?.cwd as string | undefined;
     let titled: string | undefined;
