@@ -154,7 +154,9 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
   // Hold the old extent until the reader scrolls back inside the real one (see onScroll).
   const [extentFloor, setExtentFloor] = useState(0);
   const extent = useRef<HTMLDivElement>(null);
-  const [viewport, setViewport] = useState({ top: memory.get('history/top') as number ?? 0, height: 900 });
+  // A view that follows opens at its newest work, so the first commit mounts that. Starting at the top drew the oldest passages,
+  // asked the daemon for their page, and threw both away when the camera went to the end.
+  const [viewport, setViewport] = useState(() => ({ top: follow ? scene.passages.length * ESTIMATED_PASSAGE_HEIGHT : memory.get('history/top') as number ?? 0, height: 900 }));
   const followWindow = useRef<{ projection: Projection; range: ReturnType<typeof passageWindow>['viewport'] } | undefined>(undefined);
   const [measurementVersion, setMeasurementVersion] = useState(0);
   const [focusedPassageId, setFocusedPassageId] = useState<string | undefined>();
