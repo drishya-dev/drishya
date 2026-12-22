@@ -144,3 +144,44 @@ test('stepping a replay back never blanks the page or takes the focus from the t
   await expect(page.getByText('Loading history…')).toBeVisible();
   await expect(position).toContainText('300 /');
 });
+
+for (const [where, side] of [['above', -1], ['below', 1]] as const) test(`material that grows ${where} the reader while they scroll moves them by the scroll only`, async ({ page }) => {
+  await open(page, 1440);
+  await scrollBack(page, 20);
+  await settle(page);
+  // A long reply arrives in two pieces. Its second piece can land in the frame of a scroll the page has not been told of yet.
+  const moved = await page.locator('.history').evaluate(async (el, side) => {
+    const frame = () => new Promise(requestAnimationFrame);
+    const top = el.getBoundingClientRect().top;
+    const slots = [...el.querySelectorAll<HTMLElement>('.passage-slot')];
+    const reading = slots.findIndex(node => node.getBoundingClientRect().bottom > top + 150);
+    const place = () => slots[reading]!.getBoundingClientRect().top;
+    const before = place();
+    await frame();
+    el.scrollTop -= 100;
+    slots[reading + side]!.style.paddingBottom = '700px';
+    for (let i = 0; i < 20; i++) await frame();
+    return Math.round(place() - before);
+  }, side);
+  expect(moved).toBe(100);
+});
+
+test('two page updates inside one scroll count that scroll once', async ({ page }) => {
+  await open(page, 1440);
+  await scrollBack(page, 20);
+  await settle(page);
+  const moved = await page.locator('.history').evaluate(async el => {
+    const frame = () => new Promise(requestAnimationFrame);
+    const cards = [...el.querySelectorAll<HTMLElement>('article.op[data-op-id]')].slice(0, 3);
+    const top = el.getBoundingClientRect().top;
+    const slot = [...el.querySelectorAll<HTMLElement>('.passage-slot')].find(node => node.getBoundingClientRect().bottom > top + 250)!;
+    const before = slot.getBoundingClientRect().top;
+    await frame();
+    el.scrollTop -= 100;
+    // Each focus is a page update of its own, before the scroll is reported.
+    for (const card of cards) { card.focus({ preventScroll: true }); await Promise.resolve(); }
+    for (let i = 0; i < 20; i++) await frame();
+    return Math.round(slot.getBoundingClientRect().top - before);
+  });
+  expect(moved).toBe(100);
+});

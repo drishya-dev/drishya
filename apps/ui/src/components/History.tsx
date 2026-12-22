@@ -11,6 +11,7 @@ import { injectedLine, injectedMessage, type InjectedKind, type InjectedMessage 
 import { browserStep, groupBrowserSteps } from '../lib/browser-evidence.ts';
 import { passageArtifacts, passageItems, samePassageContent, type PassageContent } from '../lib/passage-content.ts';
 import { HistoryArtifacts } from '../lib/history-artifacts.ts';
+import { useNearbyProse } from '../lib/nearby-prose.ts';
 import { ReadingKeys } from './ReadingKeys.tsx';
 import { CommandText } from './CommandText.tsx';
 import { ExecPatchMaterial } from './ExecPatchMaterial.tsx';
@@ -170,6 +171,8 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
   const navigationFrame = useRef<number | undefined>(undefined);
   const navigating = useRef(false);
   const readingAnchor = useRef(memory.get('history/anchor') as { id: string; offset: number } | undefined);
+  // The scroll position at which that place was true, so a scroll the page has not been told of can be told from material that moved.
+  const anchorTaken = useRef<{ anchor: object; top: number } | undefined>(undefined);
   const readingAtStart = useRef(memory.get('history/top') === 0);
   const pendingNavigation = useRef<string | undefined>(undefined);
   const lastNavigation = useRef<string | undefined>(undefined);
@@ -343,6 +346,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
   useLayoutEffect(() => {
     followWindow.current = stableFollow ? { projection, range: layout.viewport } : undefined;
   }, [stableFollow, projection, layout.viewport]);
+  useNearbyProse(scene.passages, layout.viewport.start, layout.viewport.end - 1, prose, artifacts);
 
   // Opening a turn to show a selection is the reader's choice from then on, so it stays open after the selection clears.
   useEffect(() => {
@@ -487,6 +491,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     // still settling. Only preserve an upward start intent; a downward move wins.
     readingAtStart.current = el.scrollTop < 1 || navigating.current && readingAtStart.current && el.scrollTop <= lastScrollTop.current + .5;
     readingAnchor.current = node?.dataset.passageId ? { id: node.dataset.passageId, offset: node.getBoundingClientRect().top - viewport.top } : undefined;
+    anchorTaken.current = readingAnchor.current && { anchor: readingAnchor.current, top: el.scrollTop };
     memory.set('history/top', el.scrollTop);
     memory.set('history/anchor', readingAnchor.current);
     memory.set('history/heights', [...measurements.current].slice(-96));
@@ -503,6 +508,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     programmatic.current = true;
     el.scrollTop = top;
     lastScrollTop.current = el.scrollTop;
+    if (anchorTaken.current) anchorTaken.current.top = el.scrollTop;
     setViewport((old) => old.top === el.scrollTop && old.height === el.clientHeight ? old : { top: el.scrollTop, height: el.clientHeight });
     if (scrollFrame.current !== undefined) cancelAnimationFrame(scrollFrame.current);
     scrollFrame.current = requestAnimationFrame(() => { programmatic.current = false; scrollFrame.current = undefined; });
@@ -571,6 +577,14 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     // Switching Work and Conversation reflows everything at once; the browser clamping the scroll to the new, shorter document
     // is not the reader scrolling, so it must not become the new anchor (UI-41c).
     if(!modeAnchor.current&&!switching.current&&committedLayout&&!programmatic.current&&Math.abs(el.scrollTop-lastScrollTop.current)>.5) {
+      // The passage being read should have moved by that delta alone. Anything more is material that grew or shrank above it in
+      // the same frame (the rest of a long reply), and is taken back here: remembering it as the place would lose the reader's.
+      const taken = anchor && anchorTaken.current?.anchor === anchor ? anchorTaken.current.top : undefined;
+      const reading = anchor && taken !== undefined && !readingAtStart.current ? [...el.querySelectorAll<HTMLElement>('.passage-slot[data-passage-id]')].find((item) => item.dataset.passageId === anchor.id) : undefined;
+      if (anchor && taken !== undefined && reading) {
+        const grown = reading.getBoundingClientRect().top - el.getBoundingClientRect().top - (anchor.offset - (el.scrollTop - taken));
+        if (Math.abs(grown) > .5 && correctionRoom()) setScrollTop(el.scrollTop + grown);
+      }
       rememberReading();return;
     }
     // At the document start, late allocation changes must preserve the boundary,
