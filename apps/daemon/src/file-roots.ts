@@ -9,16 +9,17 @@ import {isAbsolute,join} from 'node:path';
 export interface RecordedRoot {root:string;prefix:string;recordedRoot?:string;branch?:string;fileCount?:number;lastFileSequence?:number;agents?:{id:string;label:string}[];onDisk?:'present'|'removed'|'unavailable';checkout?:boolean}
 interface RootCache {count:number;revision:number;roots:Map<string,RecordedRoot>;truncated:boolean}
 const caches=new WeakMap<Store,Map<string,RootCache>>();
-const reading=new WeakMap<Store,Promise<unknown>>();
+const reading=new WeakMap<Store,Map<string,Promise<unknown>>>();
 
 /**
  * Navigation metadata from already redacted observations; never a filesystem inventory. Opening a session asks several times
- * at once: the calls take turns, so the first reads the rows and the others find them read.
+ * at once: calls for the same session take turns, so the first reads the rows and the others find them read.
  */
 export async function recordedFileRoots(store: Store, ids: string[]) {
-  const before=reading.get(store),turn=(async()=>{await before?.catch(()=>undefined);return readFileRoots(store,ids);})();
-  reading.set(store,turn);
-  return turn;
+  let turns=reading.get(store);if(!turns){turns=new Map();reading.set(store,turns);}
+  const key=ids.join(),before=turns.get(key),turn=(async()=>{await before?.catch(()=>undefined);return readFileRoots(store,ids);})();
+  turns.set(key,turn);
+  try{return await turn;}finally{if(turns.get(key)===turn)turns.delete(key);}
 }
 
 async function readFileRoots(store: Store, ids: string[]) {
