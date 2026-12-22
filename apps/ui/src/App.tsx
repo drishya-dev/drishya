@@ -153,6 +153,13 @@ export function App() {
           <p className="muted">This page needs the launch link printed by <code>drishya serve</code>. It keeps other websites from reading your sessions.</p><button className="btn" onClick={() => location.assign(`${location.pathname}?demo`)}>Open sample workspace</button>
         </div>
       );
+    if (screen === 'stopped')
+      return (
+        <div className="center notice">
+          <h2>Drishya stopped</h2>
+          <p className="muted">Sessions are no longer followed. Your saved sessions stay on this computer. Start Drishya again with <code>drishya serve</code> and open the link it prints.</p>
+        </div>
+      );
     if (screen === 'no-daemon' && isEmbedded())
       return (
         <div className="center notice">

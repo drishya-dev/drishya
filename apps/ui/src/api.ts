@@ -55,6 +55,8 @@ export interface Config {
   adapters: { id: string; label: string; capabilities: Record<string, string> }[];
   /** #603: where the local diagnostics log is kept. */
   logDir?: string;
+  /** #598 (0.2.1): this sign-in may stop Drishya from Settings (a full page on a Drishya the CLI started, not an agent pane). */
+  stoppable?: boolean;
 }
 
 export interface StoredResultChunk { artifact?: import('@drishya/contracts').Artifact; available: boolean; reason?: string; fields?: ('text'|'structured')[]; field?: 'text'|'structured'; partial?: string; text?: string; start?: number; next?: number; totalBytes?: number; hasMore?: boolean }
@@ -203,6 +205,8 @@ export const workspaceApi = {
   compareEvidence: (id: string, paths: string[]) => req<import('../../daemon/src/git-compare-types.ts').CompareEvidence>(`/v1/recordings/${encodeURIComponent(id)}/compare-evidence?${new URLSearchParams(paths.map(path => ['path', path]))}`),
   /** #603: the local diagnostics log folder, in the system file manager. */
   openLogFolder: () => req<{ opened: boolean }>('/v1/diagnostics/open-log-folder', { method: 'POST', json: {} }),
+  /** #598 (0.2.1): stops this Drishya. The server replies, then ends itself. */
+  stopDrishya: () => req<{ stopping: true }>('/v1/instance/stop', { method: 'POST', json: { confirm: true } }),
   /** #603: reads a session's journal again after its import, follow or fold failed. */
   retryCapture: (id: string) => req<{ added: number; more: boolean }>(`/v1/recordings/${encodeURIComponent(id)}/retry`, { method: 'POST', json: {} }),
   githubStatus: () => req<{ enabled: boolean; available?: boolean }>('/v1/github/status'),
