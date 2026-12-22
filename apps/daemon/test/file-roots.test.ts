@@ -21,3 +21,18 @@ describe('FILES-15 session checkout and captured worktree evidence',()=>{
   }finally{await app.close();if(!resolve(dir).startsWith(resolve(tmpdir())+sep))throw Error('Unsafe fixture');rmSync(dir,{recursive:true,force:true});}
  });
 });
+
+describe('reading the recorded folders once',()=>{
+ it('answers simultaneous requests alike, in a stable order, and picks up later rows',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'drishya-roots-once-')),app=new App(join(dir,'data'));
+  try{
+   const line=(cwd:string,i:number)=>JSON.stringify({type:'assistant',uuid:`r${i}`,sessionId:'once',cwd,timestamp:'2026-10-28T01:00:00Z',message:{content:[{type:'text',text:'Done.'}]}})+'\n';
+   const journal=join(dir,'once.jsonl');writeFileSync(journal,['C:\\b','C:\\a','C:\\B','C:\\c'].map(line).join(''));
+   const id=(await app.ingest.importSource('claude-code',journal)).recordingId;
+   const [one,two]=await Promise.all([recordedFileRoots(app.store,[id]),recordedFileRoots(app.store,[id])]);
+   expect(two).toEqual(one);expect(one.roots.map(root=>root.root)).toEqual(['C:\\B','C:\\a','C:\\c']);
+   appendFileSync(journal,line('C:\\d',9));await app.ingest.importSource('claude-code',journal);
+   expect((await recordedFileRoots(app.store,[id])).roots.map(root=>root.root)).toContain('C:\\d');
+  }finally{await app.close();if(!resolve(dir).startsWith(resolve(tmpdir())+sep))throw Error('Unsafe temp cleanup');rmSync(dir,{recursive:true,force:true});}
+ });
+});

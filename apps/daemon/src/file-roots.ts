@@ -9,9 +9,19 @@ import {isAbsolute,join} from 'node:path';
 export interface RecordedRoot {root:string;prefix:string;recordedRoot?:string;branch?:string;fileCount?:number;lastFileSequence?:number;agents?:{id:string;label:string}[];onDisk?:'present'|'removed'|'unavailable';checkout?:boolean}
 interface RootCache {count:number;revision:number;roots:Map<string,RecordedRoot>;truncated:boolean}
 const caches=new WeakMap<Store,Map<string,RootCache>>();
+const reading=new WeakMap<Store,Promise<unknown>>();
 
-/** Navigation metadata from already redacted observations; never a filesystem inventory. */
+/**
+ * Navigation metadata from already redacted observations; never a filesystem inventory. Opening a session asks several times
+ * at once: the calls take turns, so the first reads the rows and the others find them read.
+ */
 export async function recordedFileRoots(store: Store, ids: string[]) {
+  const before=reading.get(store),turn=(async()=>{await before?.catch(()=>undefined);return readFileRoots(store,ids);})();
+  reading.set(store,turn);
+  return turn;
+}
+
+async function readFileRoots(store: Store, ids: string[]) {
   let cache=caches.get(store);if(!cache){cache=new Map();caches.set(store,cache);}
   const roots=new Map<string,RecordedRoot>();let truncated=false;
   for(const id of ids){
@@ -24,16 +34,17 @@ export async function recordedFileRoots(store: Store, ids: string[]) {
       // must not be scanned again whenever Files or its historical reader rerenders.
       for(let from=saved.count;from<count&&!saved.truncated;from+=256){
       const through=Math.min(count,from+256);
-      const rows=store.db.prepare(`SELECT DISTINCT json_extract(body, '$.workspaceRoot') AS root FROM observations WHERE recording_id=? AND seq>=? AND seq<?
-        UNION SELECT DISTINCT json_extract(body, '$.payload.cwd') AS root FROM observations WHERE recording_id=? AND seq>=? AND seq<?
-        UNION SELECT DISTINCT json_extract(body, '$.payload.intent.cwd') AS root FROM observations WHERE recording_id=? AND seq>=? AND seq<?`).iterate(id,from,through,id,from,through,id,from,through);
-      for(const row of rows){
-        if(typeof row.root!=='string'||!row.root)continue;
-        const path=row.root.replace(/\\/g,'/').replace(/\/+$/,'');
+      // One read per row for all three places a folder is recorded; the bodies are large and parsing them is the cost.
+      const recorded=new Set<string>();
+      for(const row of store.db.prepare(`SELECT DISTINCT json_extract(body,'$.workspaceRoot','$.payload.cwd','$.payload.intent.cwd') AS found
+        FROM observations WHERE recording_id=? AND seq>=? AND seq<?`).iterate(id,from,through))
+        for(const value of JSON.parse(String(row.found)) as unknown[])if(typeof value==='string'&&value)recorded.add(value);
+      for(const root of [...recorded].sort()){
+        const path=root.replace(/\\/g,'/').replace(/\/+$/,'');
         const normalized=/^[a-z]:\//i.test(path)?path.toLowerCase():path;
         if(!saved.roots.has(normalized)&&saved.roots.size===256){saved.truncated=true;break;}
-        const decoded=localFileUrlPath(row.root);
-        if(!saved.roots.has(normalized))saved.roots.set(normalized,{root:decoded??row.root,...(decoded?{recordedRoot:row.root}:{}),prefix:`worktree-${createHash('sha256').update(normalized).digest('hex').slice(0,10)}`});
+        const decoded=localFileUrlPath(root);
+        if(!saved.roots.has(normalized))saved.roots.set(normalized,{root:decoded??root,...(decoded?{recordedRoot:root}:{}),prefix:`worktree-${createHash('sha256').update(normalized).digest('hex').slice(0,10)}`});
       }
       // Branch names are captured session metadata, never a current Git lookup.
       const branches=store.db.prepare(`SELECT json_extract(body,'$.payload.cwd') AS root,json_extract(body,'$.payload.branch') AS branch FROM observations WHERE recording_id=? AND seq>=? AND seq<? AND kind='session.meta' ORDER BY seq`).iterate(id,from,through);
