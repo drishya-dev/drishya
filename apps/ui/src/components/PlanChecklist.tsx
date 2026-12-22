@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { Operation, Projection } from '@drishya/contracts';
-import { planThreads, type PinnedPlan, type PlanPosition, type PlanRevision } from '@drishya/scene';
+import { planPositions, planThreads, type PinnedPlan, type PlanPart, type PlanPosition, type PlanRevision } from '@drishya/scene';
 import { useApp } from '../state.ts';
 import './plan-checklist.css';
 import { Markdown } from '../lib/markdown.tsx';
@@ -10,6 +10,13 @@ const threadCache = new WeakMap<Projection, Map<string, PlanPosition>>();
 const threadsOf = (projection: Projection) => {
   let found = threadCache.get(projection);
   if (!found) threadCache.set(projection, found = planThreads(projection));
+  return found;
+};
+
+const partCache = new WeakMap<PlanPart, Map<string, PlanPosition>>();
+const positionsOf = (part: PlanPart) => {
+  let found = partCache.get(part);
+  if (!found) partCache.set(part, found = planPositions(part));
   return found;
 };
 
@@ -28,9 +35,11 @@ function Items({ revision }: { revision: Pick<PlanRevision, 'items'> }) {
 export function PlanChecklist({ op, full = false }: { op: Operation; full?: boolean }) {
   const projection = useApp((s) => s.projection);
   const mode = useApp(s => s.mode), step = useApp(s => s.step);
-  const position = useMemo(() => (projection ? (mode === 'replay'
+  // A session read in parts: the daemon counted over the whole of it (and up to the replay step).
+  const paged = useApp(s => !!s.historyPage), part = useApp(s => s.historyPage?.plans);
+  const position = useMemo(() => paged ? part && positionsOf(part).get(op.id) : (projection ? (mode === 'replay'
     ? planThreads(projection, candidate => (candidate.detail.kind === 'plan' && candidate.detail.scope ? candidate.endSequence ?? Infinity : candidate.startSequence) < step)
-    : threadsOf(projection)).get(op.id) : undefined), [projection, op.id, mode, step]);
+    : threadsOf(projection)).get(op.id) : undefined), [paged, part, projection, op.id, mode, step]);
   const [at, setAt] = useState<number>();
   const [artifactAt, setArtifactAt] = useState<number>();
   if (op.detail.kind === 'plan' && op.detail.document?.source === 'native-call') {
@@ -57,7 +66,8 @@ export function PlanChecklist({ op, full = false }: { op: Operation; full?: bool
   if (!position && op.detail.kind === 'plan' && op.detail.scope && op.endSequence === undefined) return <small className="plan-basis">Waiting for the task result</small>;
   if (!position) return <div className="plan-card"><Items revision={{ items: op.detail.kind === 'plan' ? op.detail.items : [] }} /></div>;
   const { thread, index } = position;
-  const shownIndex = full ? Math.min(at ?? index, index, thread.revisions.length - 1) : index;
+  const chosen = full ? Math.min(at ?? index, index, thread.revisions.length - 1) : index;
+  const shownIndex = thread.revisions[chosen] ? chosen : index;
   const revision = thread.revisions[shownIndex]!;
   const heading = <span className="plan-head"><b>Revision {shownIndex + 1}</b> · {revision.done} of {revision.total}{revision.omittedItems ? ' shown' : ''} done</span>;
 
@@ -66,7 +76,7 @@ export function PlanChecklist({ op, full = false }: { op: Operation; full?: bool
     <div className="plan-bar">
       {heading}
       {full && thread.revisions.length > 1 && <span className="plan-steps">
-        <button type="button" className="link" disabled={shownIndex === 0} onClick={() => setAt(shownIndex - 1)} aria-label="Earlier revision">‹</button>
+        <button type="button" className="link" disabled={!thread.revisions[shownIndex - 1]} onClick={() => setAt(shownIndex - 1)} aria-label="Earlier revision">‹</button>
         <button type="button" className="link" disabled={shownIndex >= index} onClick={() => setAt(shownIndex + 1)} aria-label="Later revision">›</button>
       </span>}
     </div>

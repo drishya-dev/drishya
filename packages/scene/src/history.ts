@@ -1,6 +1,14 @@
 import type { Projection } from '@drishya/contracts';
 import { materialOperations, operationFailed } from '@drishya/contracts';
 import type { ComposeInput, Marker, Scene } from './index.ts';
+import type { PlanPart } from './plan-threads.ts';
+
+/**
+ * Whether a session is read a part at a time, newest work first, instead of whole. Reading it whole means the daemon folds it
+ * on its main thread and the page takes every step again after each update: for a 24 MB session about 5 MB each time. The
+ * page and the daemon both ask here, so they always agree.
+ */
+export const readInParts = (observations: number, sourceBytes: number) => observations > 2_000 || sourceBytes > 8 * 1024 * 1024;
 
 /** Local reader API, separate from the immutable capture/event schema. */
 export interface HistoryQuery {
@@ -43,6 +51,8 @@ export interface HistoryPage {
   operationCount: number;
   summary: HistorySummary;
   references: Record<string, { title: string; step: number }>;
+  /** The loaded checklists' places among all revisions of their prompt. */
+  plans?: PlanPart;
   projection: Projection;
   scene: Scene;
   start: number;

@@ -10,6 +10,7 @@ const MAX_IN_FLIGHT = 4;
 interface Entry {
   scope: MaterialScope;
   promise: Promise<ArtifactSlice>;
+  settled?: ArtifactSlice;
   bytes: number;
 }
 
@@ -38,6 +39,7 @@ export class ArtifactCache {
             const bytes = slice.text.length * 2;
             if (bytes <= this.budget[scope]) {
               entry.bytes = bytes;
+              entry.settled = slice;
               this.used[scope] += bytes;
               this.evict(scope);
             } else this.entries.delete(key);
@@ -57,6 +59,9 @@ export class ArtifactCache {
     else this.pending.push(start);
     return promise;
   }
+
+  /** What is already here, for a first drawing that need not wait a turn for it. */
+  settled(key: string): ArtifactSlice | undefined { return this.entries.get(key)?.settled; }
 
   private evict(scope: MaterialScope) {
     for (const [key, entry] of this.entries) {

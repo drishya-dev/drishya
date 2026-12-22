@@ -11,6 +11,7 @@ import { Ingestor, defaultAdapters } from '@drishya/ingest';
 import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
 import { retryBusy, SHORT_BUSY_TIMEOUT_MS, Store } from '@drishya/store';
 import { HistoryService } from './history.ts';
+import { readInParts } from '../../../packages/scene/src/history.ts';
 import { DiscoveryService } from './discovery.ts';
 import { ComputeService } from './compute.ts';
 import { IngestPool, poolSize } from './ingest-pool.ts';
@@ -157,8 +158,8 @@ export class App {
   }
   paged(idOrIds: string): boolean {
     const ids = this.readingId(idOrIds).split('+');
-    return ids.reduce((count, id) => count + this.recording(id).observationCount, 0) > 10_000 ||
-      ids.reduce((bytes, id) => bytes + this.store.sourceBytes(id), 0) > 32 * 1024 * 1024;
+    return readInParts(ids.reduce((count, id) => count + this.recording(id).observationCount, 0),
+      ids.reduce((bytes, id) => bytes + this.store.sourceBytes(id), 0));
   }
 
   artifactText(projection: Projection, artifactId: string): { artifact: Artifact; text: string } {

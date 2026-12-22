@@ -343,7 +343,8 @@ function useLiveUpdates() {
           const now = useApp.getState();
           useApp.setState({ recordings, recording: recordings.find(r => r.id === now.recordingId) ?? now.recording });
         }).catch(error => { if (current()) useApp.setState({ error: error.message }); });
-        if (s.recordingId && s.projection && needsReload(s.recordingId, s.renderedRevisions, revisions)) refresh.schedule();
+        // A part that failed to load while the daemon was away is asked for again, without waiting for new work or a click.
+        if (s.recordingId && s.projection && (s.error || needsReload(s.recordingId, s.renderedRevisions, revisions))) refresh.schedule();
       },
     });
     return () => {
