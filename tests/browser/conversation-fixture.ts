@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * A Claude Code journal big enough that the daemon pages its history (over 10,000 observations): `turns` prompts, each answered
+ * A Claude Code journal big enough that the daemon pages its history (over 2,000 observations): `turns` prompts, each answered
  * by two messages with one run of reads between them. Every message names its turn, so a reader can check which ones are shown.
  */
 export function writeLongSession(dir: string, session: string, turns = 700, reads = 7): string {

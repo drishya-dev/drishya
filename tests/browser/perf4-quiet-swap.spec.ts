@@ -9,7 +9,7 @@ import { startServer } from './browser-server.ts';
 // reader does not notice: the passage on screen stays at the same pixels, nothing is requested again, nothing arrives or
 // flashes. The size is tuned down (and the background fold held for a moment) so a synthetic journal takes the path a
 // 300 MB one does and the page can be looked at before and after.
-// Past the 10,000 observations at which the page reads a recording through the paged history.
+// Well past the 2,000 observations at which the page reads a recording through the paged history.
 const TURNS = 3200;
 
 function journalText(): string {
