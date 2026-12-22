@@ -1,5 +1,6 @@
 import { open, readdir, stat, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { DiscoveredSource } from '@drishya/contracts';
 import {sanitize} from '@drishya/privacy';
 
 /** Keep bounded discovery metadata independent of the potentially huge parsed prompt.
@@ -114,4 +115,13 @@ export async function fileInfo(path: string): Promise<{ bytes: number; modifiedA
   } catch {
     return undefined;
   }
+}
+
+/** Sources an earlier discovery already read, by path. */
+export type KnownSources = ReadonlyMap<string, DiscoveredSource>;
+
+/** The earlier result for a journal that has not changed since, so its first and last records need not be read again. */
+export function unchangedSource(known: KnownSources | undefined, path: string, info: { bytes: number; modifiedAt: string }): DiscoveredSource | undefined {
+  const before = known?.get(path);
+  return before && before.bytes === info.bytes && before.modifiedAt === info.modifiedAt ? before : undefined;
 }

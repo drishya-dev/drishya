@@ -25,6 +25,8 @@ export class DiscoveryService {
   private queued=new Map<string,Pending>();
   private running:Promise<void>|undefined;
   private closed=false;
+  /** What each journal said when it was last read. Home looks every few seconds, and hardly any of hundreds of journals has changed. */
+  private readonly read=new Map<string,DiscoveredSource[]>();
 
   constructor(adapters:Adapter[]){
     this.adapters=adapters.map(adapter=>stock.get(adapter)===adapter.discover
@@ -76,7 +78,7 @@ export class DiscoveryService {
     }
     if(!admitted.length)return empty;
     const extension=import.meta.url.endsWith('.mjs')?'mjs':'ts';
-    const worker=new Worker(new URL(`./discovery-worker.${extension}`,import.meta.url),{workerData:{ids:admitted}});
+    const worker=new Worker(new URL(`./discovery-worker.${extension}`,import.meta.url),{workerData:{ids:admitted,known:Object.fromEntries(admitted.map(id=>[id,this.read.get(id)??[]]))}});
     try{
       const results=await new Promise<DiscoveryResult[]>((resolve,reject)=>{
         // Only an end before the answer is a failure worth logging; terminate() below ends every worker.
@@ -85,6 +87,8 @@ export class DiscoveryService {
         worker.once('error',error=>{if(answered)return;answered=true;reportDiagnostic('worker-exit',{worker:'discovery',...errorFields(error)});reject(Error(sanitize(error.message).value));});
         worker.once('exit',code=>{if(answered)return;answered=true;reportDiagnostic('worker-exit',{worker:'discovery',code});reject(Error(`Discovery worker exited before returning sources (${code})`));});
       });
+      // Callers add to what they receive, so they get copies.
+      for(const result of results)if(result.sources){this.read.set(result.id,result.sources);result.sources=structuredClone(result.sources);}
       return [...empty,...results];
     }finally{
       // Resolve callers only after the worker's heap and read handles are gone.

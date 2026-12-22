@@ -199,7 +199,7 @@ export function installDiagnostics(dataDir: string, opts: DiagnosticsOptions = {
   // The histogram gives the distribution; the drift timer catches each long pause as it ends, while the tasks that ran
   // during it are still remembered.
   const stallMs = opts.stallMs ?? 500;
-  const histogram: IntervalHistogram = monitorEventLoopDelay({ resolution: 10 });
+  const histogram: IntervalHistogram = monitorEventLoopDelay({ resolution: 20 });
   histogram.enable();
   const tick = 100;
   let last = performance.now();

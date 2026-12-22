@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -82,4 +82,16 @@ it('parses short journals once and preserves highest-rank latest-wins titles', a
     expect(source?.title).toBe('Latest custom');
     for (const line of lines) expect(parse.mock.calls.filter(([text]) => text === line)).toHaveLength(1);
   } finally { parse.mockRestore(); }
+});
+
+it('reuses an unchanged journal, reads a changed one, and always lists sub-agents', async () => {
+  const first = await titleFrom([{ type: 'custom-title', customTitle: 'Recorded' }]);
+  const known = new Map([[first!.path, { ...first!, title: 'From the last look' }]]);
+  mkdirSync(join(dir, 'projects', 'synthetic', 'fixture', 'subagents'), { recursive: true });
+  writeFileSync(join(dir, 'projects', 'synthetic', 'fixture', 'subagents', 'agent-a.jsonl'), '{}\n');
+  const [same] = await claudeAdapter.discover(known);
+  expect(same?.title).toBe('From the last look');
+  expect(same?.companions).toHaveLength(1);
+  appendFileSync(first!.path, JSON.stringify({ type: 'custom-title', customTitle: 'Renamed' }) + '\n');
+  expect((await claudeAdapter.discover(known))[0]?.title).toBe('Renamed');
 });
