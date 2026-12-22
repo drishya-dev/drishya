@@ -293,9 +293,12 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
         task.readKey = key;
         const receipt = taskReceipt(task, result);
         if (receipt) {
-          // Output is moving: look again next turn (a finished task gets a short bounded follow-up instead).
+          // Output is moving. A short log is looked at again next turn. Each look stores the whole captured text again, so
+          // a log over 16 KB waits: about 16 KB is stored a second, which is 16 s between looks at the read limit. The
+          // task's end is read at once (a finished task then gets a short bounded follow-up).
           task.postTerminalPolls = 0;
-          task.nextPollAt = task.terminal ? now + 5000 : undefined;
+          const captured = (receipt.payload.text as string).length;
+          task.nextPollAt = task.terminal ? now + 5000 : captured > 16_384 ? now + captured / 16 : undefined;
           out.push(receipt);
           if (task.terminal) out.push(matched({ ...task.call, args: task.call.input, intent: { kind: 'other' }, step: Number.parseInt(task.call.id.split(':')[1] ?? '', 10) }, { agentId }));
         } else afterQuietPoll(task, now, mtimeMs, result?.available === true);

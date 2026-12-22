@@ -316,3 +316,22 @@ describe('a live Antigravity fold is not rebuilt by rows that change nothing bef
     expect(store.rewriteVersion(id)).toBe(rewrites);
   });
 });
+
+it('stores a long running log at a bounded rate, and its end at once', async () => {
+  writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'serve' })] })) + line(row(1, 'GENERIC', 'Task ID: 5', { status: 'RUNNING' })));
+  const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-5.log'); mkdirSync(join(log, '..'), { recursive: true });
+  writeFileSync(log, 'request handled\n'.repeat(10_000)); // 160 KB: 10 s between looks
+  let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const result = await ingest.importSource('antigravity', journal);
+  const count = () => store.observationsOfKinds(result.recordingId, ['tool.result']).filter(o => (o.payload as any).resultUpdate).length;
+  expect(count()).toBe(1);
+  // Five seconds of looks every 100 ms at a log that grows each time: none of them stores the 160 KB again.
+  for (let i = 0; i < 50; i++) { now += 100; appendFileSync(log, `line ${i}\n`); await ingest.sync(result.recordingId); }
+  expect(count()).toBe(1);
+  now += 6000; await ingest.sync(result.recordingId); expect(count()).toBe(2); // then the newest text, although the log is quiet
+  appendFileSync(log, 'last words\n');
+  appendFileSync(journal, line(row(2, 'PLANNER_RESPONSE', '', { tool_calls: [call('manage_task', { TaskId: 'task-5', Action: 'status' })] })) + line(row(3, 'GENERIC', 'Status: COMPLETED\nExit code: 0\nfinal output')));
+  now += 100; await ingest.sync(result.recordingId); expect(count()).toBe(3);
+  expect(ingest.projection(result.recordingId).operations[0]!.status).toBe('ok');
+  vi.restoreAllMocks();
+});
