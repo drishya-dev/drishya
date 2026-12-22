@@ -1,6 +1,7 @@
 import type { Projection } from '@drishya/contracts';
 import { materialOperations, operationFailed } from '@drishya/contracts';
 import type { ComposeInput, Marker, Scene } from './index.ts';
+import type { PlanPart } from './plan-threads.ts';
 
 /**
  * Whether a session is read a part at a time, newest work first, instead of whole. Reading it whole means the daemon folds it
@@ -50,6 +51,8 @@ export interface HistoryPage {
   operationCount: number;
   summary: HistorySummary;
   references: Record<string, { title: string; step: number }>;
+  /** The loaded checklists' places among all revisions of their prompt. */
+  plans?: PlanPart;
   projection: Projection;
   scene: Scene;
   start: number;
