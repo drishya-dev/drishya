@@ -38,3 +38,19 @@ describe('daemon change stream authentication', () => {
     stop();
   });
 });
+
+describe('a busy daemon', () => {
+  const busy = { status: 503, ok: false, text: async () => JSON.stringify({ busy: true, error: 'busy' }) };
+  it('asks for a part of the history again, since asking only reads', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(busy).mockResolvedValueOnce({ status: 200, ok: true, text: async () => JSON.stringify({ start: 7 }) });
+    vi.stubGlobal('fetch', fetch);
+    expect(await daemon.history!('rec_1', { start: 7 })).toEqual({ start: 7 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('never repeats a request that changes something', async () => {
+    const fetch = vi.fn().mockResolvedValue(busy);
+    vi.stubGlobal('fetch', fetch);
+    await expect(daemon.setBoundary!('rec_1', 3)).rejects.toThrow('busy');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});

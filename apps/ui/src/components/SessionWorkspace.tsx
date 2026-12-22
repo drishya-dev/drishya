@@ -291,7 +291,7 @@ export function FolderExplorer({ scene, projection }: { scene: Scene; projection
   const pickerListRef=useRef<HTMLDivElement>(null);
   const [touchedOnly, setTouchedOnly] = useState(false);
   const [rootRefresh,setRootRefresh]=useState(0);
-  const fileRoots=useFileRoots(projection.observationCount+rootRefresh);
+  const fileRoots=useFileRoots(projection.observationCount,rootRefresh);
   useEffect(() => { setTouchedOnly(false); setPickerOpen(false); setPickerQuery(''); if (pickerRef.current) pickerRef.current.open = false; }, [id]);
   const hidden = useApp(s => s.foldersHidden);
   const narrow = useNarrowWorkspace(), developerWorkspace = useApp(s => s.developerWorkspace);
