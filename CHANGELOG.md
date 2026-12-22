@@ -10,6 +10,10 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 - **Lighter in use and at rest.** Sessions open sooner and scroll with fewer slow frames, an open session that nobody touches uses less than half the page CPU, and Home no longer reads every unchanged journal again each time it looks. Nothing looks or moves differently. [Measurements](docs/review/perf-5-use-and-rest.md)
 
+### Fixed
+
+- A worker that runs out of memory on a very large session no longer takes the whole of Drishya down with it. Only that request fails, and the next one gets a worker with more room.
+
 ## [0.2.0] - 2026-12-15
 
 Headline: Drishya opens beside your agent.

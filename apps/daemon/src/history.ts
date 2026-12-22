@@ -10,7 +10,7 @@ import type {ToolInventory,ToolTrail,ToolFilter} from '../../../packages/scene/s
 import { Worker } from 'node:worker_threads';
 import { errorFields, reportDiagnostic } from '@drishya/contracts';
 import {defaultAdapters} from '@drishya/ingest';
-import { HEAP, HeapBudget, OUT_OF_MEMORY, outOfMemoryError } from './worker-limits.ts';
+import { HEAP, HeapBudget, OUT_OF_MEMORY, outOfMemoryError, v8LimitMb, watchHeap } from './worker-limits.ts';
 import { join } from 'node:path';
 import type { ArtifactSlice } from '@drishya/contracts';
 import type { BlobSearchResult } from '@drishya/store';
@@ -73,9 +73,10 @@ export class HistoryService {
       const limitMb = this.heap.limitMb;
       const worker = new Worker(new URL(`./history-worker.${extension}`, import.meta.url), {
         workerData: { dir: this.dir,adapters:Object.fromEntries(defaultAdapters().map(adapter=>[adapter.descriptor.id,adapter.descriptor])) },
-        resourceLimits: { maxOldGenerationSizeMb: limitMb, maxYoungGenerationSizeMb: 16 },
+        resourceLimits: { maxOldGenerationSizeMb: v8LimitMb(limitMb), maxYoungGenerationSizeMb: 16 },
       });
 
+      watchHeap(worker, limitMb);
       let resolveExit!: () => void;
       this.exitPromise = new Promise<void>((resolve) => { resolveExit = resolve; });
 
