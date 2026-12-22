@@ -167,7 +167,7 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
         outputFingerprint: outputHash,
         observedAfterNativeStep: lastStep, terminalNativeStep: terminal?.step, terminalTime: terminal?.time, derived: 'antigravity-task-reference-v1',
         resultAvailability: terminal ? 'recorded' : 'not-recorded',
-        outputSource: available ? { path: output.path, bytes: output.bytes, truncated: output.truncated, source: 'captured-harness-file' } : { unavailable: output?.reason ?? 'not-recorded' },
+        outputSource: available ? { path: output.path, bytes: output.bytes, truncated: output.truncated, ...(output.omittedBytes !== undefined ? { omittedBytes: output.omittedBytes } : {}), source: 'captured-harness-file' } : { unavailable: output?.reason ?? 'not-recorded' },
         outcome: { kind: 'shell', stdout: body, run: { backgroundTaskId: task.id } } } };
   };
   return {
@@ -289,7 +289,8 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
       let looked = 0;
       for (; looked < changed.length && (looked < 8 || performance.now() - began < 150); looked++) {
         const { task, path, key, mtimeMs } = changed[(first + looked) % changed.length]!;
-        const result = path ? await readOutput(root, id, path) : undefined;
+        // A log past the limit shows its newest part, so output written after the first 256 KiB still appears.
+        const result = path ? await readOutput(root, id, path, undefined, { tail: true }) : undefined;
         task.readKey = key;
         const receipt = taskReceipt(task, result);
         if (receipt) {

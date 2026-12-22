@@ -3,8 +3,10 @@ import { join, relative, resolve } from 'node:path';
 import { localPath, readablePath, openObservation } from './paths.ts';
 
 export const OUTPUT_LIMIT = 256 * 1024;
+/** How far into a tail window a line break is looked for, so the shown part starts at a whole line. */
+const LINE_SEARCH = 16 * 1024;
 export type CapturedOutput =
-  | { available: true; path: string; text: string; bytes: number; truncated: boolean; signature: string }
+  | { available: true; path: string; text: string; bytes: number; truncated: boolean; signature: string; omittedBytes?: number }
   | { available: false; reason: 'not-recorded' | 'removed' | 'outside-harness-folder' | 'unreadable' };
 
 /** Task identity is recorded explicitly. Never associate commands by time or output similarity. */
@@ -40,8 +42,27 @@ export function outputReferences(content: string): string[] {
   return [...new Set(content.match(/(?:file:\/\/\/|[a-zA-Z]:[\\/]|\/)[^\r\n`"<>]*?\.system_generated[\\/](?:steps[\\/]\d+[\\/]output\.txt|tasks[\\/]task-\d+\.log)/g) ?? [])];
 }
 
-/** Raw text stays private to ingest; the caller must seal it before storage or presentation. */
-export async function readOutput(root: string, conversation: string, reference: string, limit = OUTPUT_LIMIT): Promise<CapturedOutput> {
+/** The one line put before the newest part of a log that is larger than the read limit. */
+export function omittedMarker(omitted: number, total: number): string {
+  return `[Earlier output not shown: the first ${omitted} of ${total} bytes. The newest output follows.]\n`;
+}
+
+/** Where a tail window should start: after the first line break near its start, else at a whole UTF-8 character. */
+function tailStart(buffer: Buffer): number {
+  const newline = buffer.subarray(0, LINE_SEARCH).indexOf(0x0a);
+  if (newline >= 0 && newline + 1 < buffer.length) return newline + 1;
+  let skip = 0;
+  while (skip < 3 && skip < buffer.length && (buffer[skip]! & 0xc0) === 0x80) skip++;
+  return skip;
+}
+
+/**
+ * Raw text stays private to ingest; the caller must seal it before storage or presentation.
+ * By default the first `limit` bytes are read (a step's persisted output is written once). With `tail`, a file
+ * larger than `limit` gives its newest `limit` bytes instead, behind `omittedMarker`, so a background task log
+ * that keeps growing keeps showing its new output. Either way it is one bounded read, never the whole file.
+ */
+export async function readOutput(root: string, conversation: string, reference: string, limit = OUTPUT_LIMIT, options: { tail?: boolean } = {}): Promise<CapturedOutput> {
   const candidate = localPath(reference);
   if (!candidate) return { available: false, reason: 'outside-harness-folder' };
   let path: string;
@@ -54,11 +75,21 @@ export async function readOutput(root: string, conversation: string, reference: 
     const info = await handle.stat();
     if (!info.isFile()) return { available: false, reason: 'outside-harness-folder' };
     const ceiling = Math.max(1, Math.min(OUTPUT_LIMIT, Number.isFinite(limit) ? Math.floor(limit) : OUTPUT_LIMIT));
+    const signature = `${info.size}:${info.mtimeMs}`;
+    if (options.tail && info.size > ceiling) {
+      // One byte before the window is read too: if it ends a line, the window already starts at a whole line.
+      const buffer = Buffer.alloc(ceiling + 1), from = info.size - ceiling;
+      const { bytesRead } = await handle.read(buffer, 0, ceiling + 1, from - 1);
+      const window = buffer.subarray(1, bytesRead), skip = bytesRead > 0 && buffer[0] === 0x0a ? 0 : tailStart(window), omittedBytes = from + skip;
+      // Hold back a character the writer has not finished yet; it is shown on the next read.
+      const text = omittedMarker(omittedBytes, info.size) + new TextDecoder('utf-8', { fatal: false }).decode(window.subarray(skip), { stream: true });
+      return { available: true, path, text, bytes: info.size, truncated: true, signature, omittedBytes };
+    }
     const buffer = Buffer.alloc(Math.min(info.size, ceiling));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     // Decode only complete UTF-8 sequences if a bounded read splits a character.
     const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer.subarray(0, bytesRead), { stream: bytesRead < info.size });
-    return { available: true, path, text, bytes: info.size, truncated: bytesRead < info.size, signature: `${info.size}:${info.mtimeMs}` };
+    return { available: true, path, text, bytes: info.size, truncated: bytesRead < info.size, signature };
   } catch { return { available: false, reason: 'unreadable' }; }
   finally { await handle.close(); }
 }
