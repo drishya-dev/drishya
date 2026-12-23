@@ -1,5 +1,7 @@
 # CI usage policy — 6 October 2026
 
+> **macOS on Intel, 23 December 2026.** GitHub is short of Apple-chip macOS machines and cancels jobs that wait 15 minutes for one, so the macOS jobs run on `macos-15-intel`. The nightly run also runs the platform check on `macos-latest` (Apple chip). Go back to `macos-latest` when GitHub has added machines, planned for January 2027 ([GitHub's answer](https://github.com/orgs/community/discussions/211885)).
+>
 > **Added, 23 December 2026.** `ci-no-runner.yml` reruns a push or nightly run on `main`, up to three times, only when every unfinished job was cancelled before GitHub gave it a machine (macOS capacity). A run with any real failure is never rerun automatically.
 
 > **Current, 18 November 2026 (CI-2).** The repository is public, so hosted minutes are free on standard runners, and `ci.yml` runs on every pull request, every push to `main`, nightly and on dispatch. What runs on each, and why, is the "CI runs by event" entry in [the decisions log](decisions/log.md). In short: pull requests run `check` on all three systems, the whole browser suite on Linux in four shards, and affected specs plus a smoke list on Windows and macOS; `main` and nightly run the whole suite on all three. The rest of this page is the earlier private-repository history and no longer describes the triggers.

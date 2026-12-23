@@ -70,7 +70,7 @@ jobs:
         run: |
           if [ "$EVENT" != pull_request ]; then
             code=true; [ "$CHECKS_ONLY" = true ] && code=false
-            { echo "code=$code"; echo "whole=true"; echo "specs="; echo 'systems=["ubuntu-latest","windows-latest","macos-latest"]'; echo 'shards=[1,2,3]'; echo total=3; } >> "$GITHUB_OUTPUT"
+            { echo "code=$code"; echo "whole=true"; echo "specs="; echo 'systems=["ubuntu-latest","windows-latest","macos-15-intel"]'; echo 'shards=[1,2,3]'; echo total=3; } >> "$GITHUB_OUTPUT"
             echo "$EVENT: whole suite on all three systems (browser: $code)"; exit 0
           fi
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
@@ -95,7 +95,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # GitHub is short of Apple-chip (arm64) macOS machines and cancels a job that waits 15 minutes for one; it plans more for
+        # January 2027 (github.com/orgs/community/discussions/211885). Until then macOS runs on Intel, which rarely waits, and
+        # the nightly run also checks an Apple-chip machine.
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest","windows-latest","macos-15-intel","macos-latest"]' || '["ubuntu-latest","windows-latest","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -173,7 +176,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     name: browser (${{ matrix.os }}, ${{ matrix.shard }}/${{ needs.changes.outputs.total }})
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -196,11 +199,12 @@ jobs:
       - name: Playwright browser location
         shell: bash
         run: echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ms-playwright" >> "$GITHUB_ENV"
-      # Downloading Chromium took 3.5 minutes on Windows; the cache is keyed on the lockfile, so a Playwright upgrade refetches.
+      # Downloading Chromium took 3.5 minutes on Windows; the cache is keyed on the lockfile, so a Playwright upgrade refetches,
+      # and on the processor: Intel and Apple-chip Macs need different builds.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       # Linux needs Chromium's system libraries as well as the browser; the flag is harmless elsewhere. The suite runs
       # headless only, so the headless shell is enough.
       - run: pnpm exec playwright install --with-deps --only-shell chromium
@@ -224,7 +228,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     env:
       DRISHYA_WORKERS: ${{ matrix.os == 'macos-latest' && 1 || 2 }}
@@ -245,7 +249,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       - run: pnpm exec playwright install --with-deps --only-shell chromium
       - name: pnpm test:browser (smoke and affected specs)
         shell: bash
