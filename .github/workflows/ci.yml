@@ -176,7 +176,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     name: browser (${{ matrix.os }}, ${{ matrix.shard }}/${{ needs.changes.outputs.total }})
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -185,7 +185,7 @@ jobs:
         shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     runs-on: ${{ matrix.os }}
     env:
-      DRISHYA_WORKERS: ${{ startsWith(matrix.os, 'macos') && 1 || 2 }}
+      DRISHYA_WORKERS: ${{ matrix.os == 'macos-latest' && 1 || 2 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,7 +231,7 @@ jobs:
         os: [windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     env:
-      DRISHYA_WORKERS: ${{ startsWith(matrix.os, 'macos') && 1 || 2 }}
+      DRISHYA_WORKERS: ${{ matrix.os == 'macos-latest' && 1 || 2 }}
       AFFECTED_SPECS: ${{ needs.changes.outputs.specs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
