@@ -5,10 +5,14 @@ const changed=()=>{if(typeof window!=='undefined')window.dispatchEvent(new Event
  * graphs, credentials, grants or attachment bytes in navigation memory. */
 class LocationMemory extends Map<string, unknown> {
   override set(key: string, value: unknown) {
-    this.delete(key); super.set(key, value);
-    if (this.size > 64) this.delete(this.keys().next().value!);
+    this.keep(key, value);
     changed();
     return this;
+  }
+  /** Remembers a value without asking for a save: it is written with the next change, or when the page is left. */
+  keep(key: string, value: unknown) {
+    this.delete(key); super.set(key, value);
+    if (this.size > 64) this.delete(this.keys().next().value!);
   }
 }
 export class WorkspaceMemory {
@@ -46,6 +50,10 @@ export class WorkspaceMemory {
       }
     }
   }
+}
+/** Remembers what the app itself keeps changing (the turning map), without a save each time. */
+export function keepQuietly(memory:Map<string,unknown>,key:string,value:unknown) {
+  if(memory instanceof LocationMemory)memory.keep(key,value);else memory.set(key,value);
 }
 const sources = new WeakMap<object, WorkspaceMemory>();
 export function workspaceMemory(source: object) {

@@ -10,8 +10,21 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 - **Stop Drishya in Settings → About.** A confirmed Stop ends this Drishya the same way `drishya stop` does, and the page then says how to start it again. It is offered only on the page opened from `drishya serve`, never to a remembered pane or a pane an agent opened. Finishes #598.
 
+### Changed
+
+- **Lighter in use and at rest.** Sessions open sooner and scroll with fewer slow frames, an open session that nobody touches uses less than half the page CPU, and Home no longer reads every unchanged journal again each time it looks. Nothing looks or moves differently. [Measurements](docs/review/perf-5-use-and-rest.md)
+- **Middle-sized sessions load a part at a time.** Sessions over 8 MB or 2,000 recorded events now open at the newest work, or at the place you left, and load earlier parts when you reach them, as very large ones already did. On a 24 MB session the work appears in 1.3 s instead of 4 s, and each new step costs a tenth of the reading. [Measurements](docs/review/perf-6-parts-first.md)
+
 ### Fixed
 
+- A worker that runs out of memory on a very large session no longer takes the whole of Drishya down with it. Only that request fails, and the next one gets a worker with more room.
+- Every session opens without first drawing its oldest work and throwing it away.
+- A part of the history that fails to load is asked for again when Drishya is reachable, without a click, and the page keeps its place.
+- A long reply that finishes loading above you while you scroll no longer moves the page. Nearby long replies are read before you reach them.
+- Checklists in large sessions show their real revision number and what changed. Both were counted from the loaded part only.
+- Stepping a replay back no longer blanks the page for a moment.
+- A long Antigravity task log that keeps growing is stored at a bounded rate instead of whole at every look.
+- The Git graph no longer jumps down a line when its branch facts load.
 - **Long Antigravity task logs keep showing new output.** Only the first 256 KiB of a background task log was read, so anything written later never appeared. A longer log now shows its newest 256 KiB after an "Earlier output not shown" line; each read stays bounded and still happens only when the log changes.
 - **A taken port is explained.** `drishya serve` and `drishya stop` now name the port, what holds it (a Drishya that has just ended, another Drishya, or another program) and what to do next, instead of a raw `EADDRINUSE` error.
 

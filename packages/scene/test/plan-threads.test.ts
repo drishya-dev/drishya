@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Operation, Projection } from '@drishya/contracts';
-import { pinnedPlans, planThreads } from '../src/index.ts';
+import { pinnedPlans, planPart, planPositions, planThreads } from '../src/index.ts';
 
 // CONTENT-4: repeated TodoWrite lists become one thread of revisions per agent and turn.
 const plan = (id: string, seq: number, items: [string, string][], agentId = 'a'): Operation => ({
@@ -97,4 +97,29 @@ describe('pinnedPlans', () => {
     expect([...pins.keys()]).toEqual([1]);
     expect(pins.get(1)).toMatchObject({ operationId: 'p1', revision: 1, done: 0 });
   });
+});
+
+describe('planPart', () => {
+  const ops = Array.from({ length: 15 }, (_, i) => plan(`p${i}`, i + 2, [['A', i > 12 ? 'completed' : 'pending'], ['B', 'pending']]));
+  const whole = projection(ops, [1]);
+  it('numbers and compares a loaded part exactly as the whole session does', () => {
+    const all = planThreads(whole), part = planPositions(JSON.parse(JSON.stringify(planPart(whole, new Set(['p13', 'p14'])))));
+    expect([...part.keys()]).toEqual(['p13', 'p14']);
+    for (const [id, { thread, index }] of part) {
+      expect(index).toBe(all.get(id)!.index);
+      expect(thread.revisions).toEqual(all.get(id)!.thread.revisions);
+    }
+    expect(part.get('p13')!.index).toBe(13);
+    expect(part.get('p13')!.thread.revisions[13]!.items[0]).toMatchObject({ change: 'completed' });
+  });
+  it('bounds what it carries for very long lists and keeps the numbers', () => {
+    const long = projection(Array.from({ length: 40 }, (_, i) => plan(`q${i}`, i + 2, Array.from({ length: 100 }, (_, n) => [`task ${n}`, 'pending']))), [1]);
+    const { thread, index } = planPositions(planPart(long, new Set(['q39']))).get('q39')!;
+    expect(index).toBe(39);
+    expect(thread.revisions.length).toBe(40);
+    expect(thread.revisions.filter(Boolean).length).toBe(11);
+    expect(thread.revisions[29]).toBeDefined();
+    expect(thread.revisions[28]).toBeUndefined();
+  });
+  it('is absent when the part has no checklist', () => { expect(planPart(whole, new Set(['x']))).toBeUndefined(); });
 });

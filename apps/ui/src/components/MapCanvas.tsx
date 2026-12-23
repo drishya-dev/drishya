@@ -75,7 +75,8 @@ export function MapCanvas({ graph, heat, passagePaths = [], readingRect }: { gra
   const lowResource = useApp(s => s.lowResource);
   const depth = useApp(s => s.mapDepth);
   const orbit = useApp(s => s.mapOrbit);
-  const [yaw, setYaw] = useWorkspaceState('map/yaw', .25);
+  // The map turns by itself, so its angle is remembered with the next real change or on leaving, never saved for its own sake.
+  const [yaw, setYaw] = useWorkspaceState('map/yaw', .25, undefined, true);
   const [pitch, setPitch] = useWorkspaceState('map/pitch', .18);
   const manualUntil = useRef(0);
   const spatialActive = depth && !lowResource && gpuReady;
@@ -189,15 +190,21 @@ export function MapCanvas({ graph, heat, passagePaths = [], readingRect }: { gra
     const preference = matchMedia('(prefers-reduced-motion: reduce)');
     let frame = 0, last = 0;
     const enabled = () => displayNodes.length > 0 && spatialActive && orbit && motion && document.visibilityState === 'visible' && !preference.matches && displayNodes.length <= 1500;
+    let pause: ReturnType<typeof setTimeout> | undefined;
     const tick = (time: number) => {
-      if (!enabled()) { frame = 0; last = 0; return; }
-      if (last && time - last >= 1000 / 15) { const elapsed = Math.min(100, time - last); if (time >= manualUntil.current && !wrap.current?.contains(document.activeElement)) setYaw(value => (value + elapsed * .000035) % (Math.PI * 2)); last = time; }
+      frame = 0;
+      if (!enabled()) { last = 0; return; }
+      const due = !last || time - last >= 1000 / 15;
+      if (last && due) { const elapsed = Math.min(100, time - last); if (time >= manualUntil.current && !wrap.current?.contains(document.activeElement)) setYaw(value => (value + elapsed * .000035) % (Math.PI * 2)); last = time; }
       if (!last) last = time;
-      frame = requestAnimationFrame(tick);
+      // The map turns 15 times a second. Asking for every frame in between made the browser produce up to 120 a second for nothing.
+      if (due) pause = setTimeout(() => { frame = requestAnimationFrame(tick); }, 1000 / 15 - 8);
+      else frame = requestAnimationFrame(tick);
     };
-    const resume = () => { cancelAnimationFrame(frame); frame = 0; last = 0; if (enabled()) frame = requestAnimationFrame(tick); };
+    const stop = () => { clearTimeout(pause); cancelAnimationFrame(frame); frame = 0; last = 0; };
+    const resume = () => { stop(); if (enabled()) frame = requestAnimationFrame(tick); };
     resume(); document.addEventListener('visibilitychange', resume); preference.addEventListener('change', resume);
-    return () => { cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', resume); preference.removeEventListener('change', resume); };
+    return () => { stop(); document.removeEventListener('visibilitychange', resume); preference.removeEventListener('change', resume); };
   }, [spatialActive, orbit, motion, displayNodes.length]);
   const displayById = useMemo(() => new Map(displayNodes.map(n => [n.id, n])), [detail]);
   const activity = useMemo(() => mapActivity(viewGraph, heat), [viewGraph, heat]);
@@ -462,7 +469,10 @@ export function MapCanvas({ graph, heat, passagePaths = [], readingRect }: { gra
     if (!map || !viewer || explore) { setActivityObstacles(undefined); return; }
     const selector = `${SIDE_PANELS}, ${FILE_READER_SELECTOR}, .history-transport, .modern-replay-transport, .catalog-toggle, .history-inner, .prompt-rail, .workspace-header, .workspace-bar, .workspace-navigation, .workbench-station, .modern-toolbox, .folder-explorer, .prompt-composer, .map-reader, .reading-window, [role="dialog"], [role="menu"], [popover]:popover-open, details[open] > :not(summary), .search, .follow-pill`;
     const watched = new Set<Element>();
-    const resize = new ResizeObserver(() => measure());
+    // Scrolling and arriving work change the page many times within a frame; the labels only need where things end up.
+    let frame = 0;
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); }); };
+    const resize = new ResizeObserver(schedule);
     const measure = () => {
       const world = map.getBoundingClientRect();
       const elements = [...document.querySelectorAll<HTMLElement>(selector)].filter(el => !map.contains(el));
@@ -479,12 +489,12 @@ export function MapCanvas({ graph, heat, passagePaths = [], readingRect }: { gra
       for (const el of next) if (!watched.has(el)) { watched.add(el); resize.observe(el); }
     };
     const observer = new MutationObserver(records => {
-      if (records.some(r => !map.contains(r.target))) measure();
+      if (records.some(r => !map.contains(r.target))) schedule();
     });
     measure(); observer.observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:['style','class','hidden','open']});
-    window.addEventListener('scroll', measure, true);
-    document.addEventListener('toggle', measure, true);
-    return () => {resize.disconnect();observer.disconnect();window.removeEventListener('scroll', measure, true);document.removeEventListener('toggle', measure, true);};
+    window.addEventListener('scroll', schedule, true);
+    document.addEventListener('toggle', schedule, true);
+    return () => {cancelAnimationFrame(frame);resize.disconnect();observer.disconnect();window.removeEventListener('scroll', schedule, true);document.removeEventListener('toggle', schedule, true);};
   }, [explore, size.w, size.h, readingRect]);
   const activityLabels = useMemo(() => {
     if (explore || !activityObstacles) return [];

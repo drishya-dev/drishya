@@ -23,7 +23,13 @@ export function WorkspaceBar() {
     const viewer = element?.closest<HTMLElement>('.viewer');
     if (!element || !viewer) return;
     // Demo controls and focus controls can wrap; the explorer must start below them.
-    const measure = () => { const groups=[...element.querySelectorAll<HTMLElement>('.workspace-leading,.workspace-secondary')]; const bottom=Math.max(element.getBoundingClientRect().bottom,...groups.map(group=>group.getBoundingClientRect().bottom)); viewer.style.setProperty('--workspace-tools-bottom', `${bottom-viewer.getBoundingClientRect().top+12*interfaceScale}px`); const leading=element.querySelector('.workspace-leading');if(leading)viewer.style.setProperty('--workspace-leading-bottom',`${leading.getBoundingClientRect().bottom-viewer.getBoundingClientRect().top+12*interfaceScale}px`); };
+    // Reads first: every value set on the viewer makes the browser restyle all of it before the next read.
+    const measure = () => {
+      const groups=[...element.querySelectorAll<HTMLElement>('.workspace-leading,.workspace-secondary')],leading=element.querySelector<HTMLElement>('.workspace-leading');
+      const top=viewer.getBoundingClientRect().top,bottom=Math.max(element.getBoundingClientRect().bottom,...groups.map(group=>group.getBoundingClientRect().bottom)),leadingBottom=leading?.getBoundingClientRect().bottom;
+      viewer.style.setProperty('--workspace-tools-bottom',`${bottom-top+12*interfaceScale}px`);
+      if(leadingBottom!==undefined)viewer.style.setProperty('--workspace-leading-bottom',`${leadingBottom-top+12*interfaceScale}px`);
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(element); for(const group of element.querySelectorAll('.workspace-leading,.workspace-secondary'))observer.observe(group);observer.observe(viewer);const header=viewer.querySelector('.workspace-header');if(header)observer.observe(header);measure();
     return () => { observer.disconnect(); viewer.style.removeProperty('--workspace-tools-bottom');viewer.style.removeProperty('--workspace-leading-bottom'); };

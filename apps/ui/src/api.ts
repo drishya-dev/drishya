@@ -257,7 +257,8 @@ const whenWholeHistory = () => new Promise<void>((resolve) => {
   wholeHistoryWaiters.push(() => { clearTimeout(timer); resolve(); });
 });
 
-async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+/** `read`: a request that only reads although it is a POST (its query is a body), so it may be asked again like a GET. */
+async function req<T>(path: string, init?: RequestInit & { json?: unknown; read?: boolean }): Promise<T> {
   for (let busy = 0; ; ) {
     const res = await fetch(path, {
       ...init,
@@ -269,7 +270,7 @@ async function req<T>(path: string, init?: RequestInit & { json?: unknown }): Pr
     const body = text ? JSON.parse(text) : {};
     if (res.status === 202 && body.loading) { await whenWholeHistory(); continue; }
     // #603: the daemon refuses rather than freezing while its database is locked; a read asks again a few times.
-    if (res.status === 503 && body.busy && (init?.method ?? 'GET') === 'GET' && busy++ < 3) { await new Promise(resolve => setTimeout(resolve, 250 * busy)); continue; }
+    if (res.status === 503 && body.busy && (init?.read || (init?.method ?? 'GET') === 'GET') && busy++ < 3) { await new Promise(resolve => setTimeout(resolve, 250 * busy)); continue; }
     if (!res.ok) throw new HttpError(res.status, body.error ?? res.statusText, body);
     return body as T;
   }
@@ -340,7 +341,7 @@ export const daemon: DataSource = {
   imports: async () => (await req<{ imports: { path: string; bytes: number; total: number }[] }>('/v1/imports')).imports,
   projection: (id) => req(`/v1/recordings/${encodeURIComponent(id)}/projection`),
   // PERF-4: the open page can show a large recording's latest work first; the whole page replaces it when ready.
-  history: (id, query = {}) => req(`/v1/recordings/${encodeURIComponent(id)}/history`, { method: 'POST', json: { tailFirst: true, ...query } }),
+  history: (id, query = {}) => req(`/v1/recordings/${encodeURIComponent(id)}/history`, { method: 'POST', read: true, json: { tailFirst: true, ...query } }),
   historyMarker: async (id, step, types, direction) => (await req<{ step?: number }>(`/v1/recordings/${encodeURIComponent(id)}/history-marker`, { method: 'POST', json: { step, types, direction } })).step,
   fileOperations: (id, path, start, count, step, query = '', selectedOperationId) => req(`/v1/recordings/${encodeURIComponent(id)}/file-operations?${new URLSearchParams({ path, start: String(start), count: String(count), ...(step === undefined ? {} : { step: String(step) }), q: query, ...(selectedOperationId ? { selected: selectedOperationId } : {}) })}`),
   graph: async (id, refresh) => {

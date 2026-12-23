@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -87,6 +87,28 @@ describe('SourceWatch', () => {
     expect(await watch.poll()).toBe(true);
     expect(await watch.poll()).toBe(false);
     expect(notices).toBe(2);
+  });
+
+  it('sees new and removed journals in a folder it has already listed', async () => {
+    const root = join(dir, 'projects'), project = join(root, 'one');
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, 'old.jsonl'), 'x'.repeat(100 * 1024));
+    const past = new Date(Date.now() - 60_000);
+    for (const folder of [project, root]) utimesSync(folder, past, past); // long settled, so its listing is reused
+    const watch = new SourceWatch([{ dir: root, depth: 1, match: (n) => n.endsWith('.jsonl') }], () => undefined);
+    await watch.poll(true);
+    expect(await watch.poll()).toBe(false);
+    writeFileSync(join(project, 'new.jsonl'), '{"a":1}\n');
+    expect(await watch.poll()).toBe(true);
+    // Two journals within one tick of the folder's clock: a folder that just changed is listed again.
+    writeFileSync(join(project, 'newer.jsonl'), '{"a":1}\n');
+    expect(await watch.poll()).toBe(true);
+    rmSync(join(project, 'new.jsonl'));
+    expect(await watch.poll()).toBe(true);
+    mkdirSync(join(root, 'two'));
+    writeFileSync(join(root, 'two', 'first.jsonl'), '{"a":1}\n');
+    expect(await watch.poll()).toBe(true);
+    expect(await watch.poll()).toBe(false);
   });
 
   it('tolerates a missing folder', async () => {

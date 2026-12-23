@@ -5,6 +5,7 @@ import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
 export * from './jsonl.ts';
 export * from './intent.ts';
 export * from './discover.ts';
+import type { KnownSources } from './discover.ts';
 export * from './code-mode.ts';
 export * from './literal-plan.ts';
 export * from './usage.ts';
@@ -70,8 +71,8 @@ export interface Adapter {
   checkpoint?(path: string): unknown;
   /** Nonfatal discovery diagnostics; never substitute an importable source for an unreadable one. */
   diagnostics?(): { code: string; message: string }[];
-  /** Lists sources without importing them. Reads only the first records of each. */
-  discover(): Promise<DiscoveredSource[]>;
+  /** Lists sources without importing them. Reads only the first records of each, and nothing of a journal `known` already has unchanged. */
+  discover(known?: KnownSources): Promise<DiscoveredSource[]>;
   /** Resolves a main journal to its companion files. */
   sourceSet(mainPath: string): Promise<SourceSet>;
   createParser(ctx: ParseContext): RecordParser;

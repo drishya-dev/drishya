@@ -5,7 +5,7 @@
 import { Worker, type ResourceLimits } from 'node:worker_threads';
 import { errorFields, reportDiagnostic, type DiagnosticKind } from '@drishya/contracts';
 import { restartDelay } from './history.ts';
-import { HeapBudget, OUT_OF_MEMORY, outOfMemoryError, type HeapPolicy } from './worker-limits.ts';
+import { HeapBudget, OUT_OF_MEMORY, outOfMemoryError, v8LimitMb, watchHeap, type HeapPolicy } from './worker-limits.ts';
 
 interface Pending { resolve(value: unknown): void; reject(error: Error): void }
 type Message = { id?: number; value?: unknown; error?: string; code?: string; event?: string; kind?: DiagnosticKind; fields?: Record<string, unknown> };
@@ -77,8 +77,9 @@ export class WorkerSlot {
     if (this.closed) throw new Error(`${this.opts.name} worker is closed`);
     const extension = import.meta.url.endsWith('.mjs') ? 'mjs' : 'ts';
     const limitMb = this.budget?.limitMb;
-    const resourceLimits = limitMb === undefined ? this.opts.resourceLimits : { ...this.opts.resourceLimits, maxOldGenerationSizeMb: limitMb };
+    const resourceLimits = limitMb === undefined ? this.opts.resourceLimits : { ...this.opts.resourceLimits, maxOldGenerationSizeMb: v8LimitMb(limitMb) };
     const worker = new Worker(this.opts.entryUrl ?? new URL(`./${this.opts.entry}.${extension}`, import.meta.url), { workerData: this.opts.workerData, resourceLimits });
+    if (limitMb !== undefined) watchHeap(worker, limitMb);
     this.worker = worker;
     this.startedAt = Date.now();
     let ended = false;

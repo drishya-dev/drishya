@@ -123,7 +123,9 @@
 .connected-workspace .crown-sample { position: static; grid-column: 1; grid-row: 1; align-self: end; font-size: var(--text-2xs); transform: translateY(9px); }
 .connected-workspace .history-transport { justify-content: flex-end; }
 .workspace-menu .prompt-popup { top: 0; bottom: auto; left: auto; right: 0; position: relative; width: min(520px, 76vw); box-shadow: none; }
-.workspace-menu:has(.prompt-menu[open]) > div { width: min(540px, 80vw); }
+/* Browsers keep one list of everything any `:has()` rule can change. A bare `div` or `button` after `:has()` puts every one of them on it,
+   and each passage that mounted while scrolling then restyled the whole window. Name the target with a class instead. */
+.workspace-menu:has(.prompt-menu[open]) > .workspace-menu-panel { width: min(540px, 80vw); }
 .connected-workspace .prompt-composer.open { left: 50%; transform: translateX(-50%); width: min(680px, calc(100vw - 2 * var(--stage-rail))); padding: 8px; animation: none; }
 .prompt-composer .composer-actions { gap: 6px; padding-top: 6px; margin: 0; }
 .prompt-composer .composer-actions label { margin-left: auto; }

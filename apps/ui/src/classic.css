@@ -109,7 +109,7 @@
 .station-agents button { width: 100%; }
 .station-agents button > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 /* A disclosure inside the utility menu belongs to its scrollable flow, never a clipped flyout. */
-.workspace-menu:has(.usage-peek[open]) > div { width: min(340px, calc(100vw - 32px)); }
+.workspace-menu:has(.usage-peek[open]) > .workspace-menu-panel { width: min(340px, calc(100vw - 32px)); }
 .workspace-menu .usage-peek > div { position: static; width: auto; min-width: 0; padding: 10px 6px; border: 0; border-radius: 0; background: none; }
 .workspace-menu .usage-peek dl { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .workspace-menu .usage-peek :is(dt, dd) { min-width: 0; overflow-wrap: anywhere; }

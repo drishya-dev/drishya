@@ -30,6 +30,7 @@ import type { HistoryPage, HistoryQuery } from '../../../packages/scene/src/hist
 import { historySummary } from '../../../packages/scene/src/history.ts';
 import { nowFacts } from '../../../packages/scene/src/now.ts';
 import { turnLedgers } from '../../../packages/scene/src/turns.ts';
+import { planPart } from '../../../packages/scene/src/plan-threads.ts';
 import { contextReportCandidates } from './context-report-turns.ts';
 import { SqliteBlobStore, Store, type LineageSeen } from '@drishya/store';
 import { PRIVACY_POLICY_VERSION, sanitize } from '@drishya/privacy';
@@ -565,8 +566,9 @@ async function page(id: string, query: HistoryQuery): Promise<HistoryPage> {
   scene.passages = scene.passages.map((ps) => selected.has(ps.id) ? ps : { ...ps, ops: [], prose: [], turnPrompt: ps.turnPrompt && (ps.turnPrompt.length > 240 ? `${ps.turnPrompt.slice(0, 240)}…` : ps.turnPrompt), unloaded: true });
   const allMarkers = markers(full);
   const stride = Math.max(1, Math.ceil(allMarkers.length / 500));
+  const plans = planPart(historical, opIds);
   const lastQueue = full.timeline.slice(0, step).findLast(item => item.type === 'queue');
-  return { ...(view.partial ? { partial: view.partial } : {}), ...(since !== undefined ? { since: Math.max(0, Math.min(step, since)) } : {}), ...(lastQueue?.type === 'queue' ? {queueBoundary: {ownerRecordingId: lastQueue.ownerRecordingId, observationId: lastQueue.sourceObservationId}} : {}), projection, scene, start, operationCount: historical.operations.length, summary: historySummary(historical), references, loadedPassageIds: passages.map((ps) => ps.id), revisions,
+  return { ...(view.partial ? { partial: view.partial } : {}), ...(since !== undefined ? { since: Math.max(0, Math.min(step, since)) } : {}), ...(lastQueue?.type === 'queue' ? {queueBoundary: {ownerRecordingId: lastQueue.ownerRecordingId, observationId: lastQueue.sourceObservationId}} : {}), projection, scene, start, operationCount: historical.operations.length, summary: historySummary(historical), references, ...(plans ? { plans } : {}), loadedPassageIds: passages.map((ps) => ps.id), revisions,
     markers: allMarkers.filter((_, i) => i % stride === 0), dwell: dwellFor(full, step) };
 }
 

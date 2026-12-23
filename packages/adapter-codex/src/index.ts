@@ -18,7 +18,9 @@ import {
   usageTokens,
   primaryUsageLimits,
   secondaryUsageLimits,
+  unchangedSource,
   type Adapter,
+  type KnownSources,
   type ParseContext,
   type RawObservation,
   type RecordParser,
@@ -373,13 +375,15 @@ export function createParser(_ctx: ParseContext): RecordParser {
   };
 }
 
-async function discover(): Promise<DiscoveredSource[]> {
+async function discover(known?: KnownSources): Promise<DiscoveredSource[]> {
   const root = join(codexHome(), 'sessions');
   const files = await listFiles(root, (n) => n.startsWith('rollout-') && n.endsWith('.jsonl'), 0, 4);
   const out: DiscoveredSource[] = [];
   for (const path of files) {
     const info = await fileInfo(path);
     if (!info || info.bytes === 0) continue;
+    const before = unchangedSource(known, path, info);
+    if (before) { out.push({ ...before }); continue; }
     const eligibleUser=(r:Rec)=>r?.type==='response_item' && r.payload?.type==='message' && r.payload.role==='user' && !isInjectedUserText(textOf(r.payload.content)??'<');
     let sawMeta=false,sawUser=false;
     const head = (await headRecords(path,undefined,undefined,record=>{
