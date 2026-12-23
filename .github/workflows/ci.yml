@@ -70,7 +70,7 @@ jobs:
         run: |
           if [ "$EVENT" != pull_request ]; then
             code=true; [ "$CHECKS_ONLY" = true ] && code=false
-            { echo "code=$code"; echo "whole=true"; echo "specs="; echo 'systems=["ubuntu-latest","windows-latest","macos-latest"]'; echo 'shards=[1,2,3]'; echo total=3; } >> "$GITHUB_OUTPUT"
+            { echo "code=$code"; echo "whole=true"; echo "specs="; echo 'systems=["ubuntu-latest","windows-latest","macos-15-intel"]'; echo 'shards=[1,2,3]'; echo total=3; } >> "$GITHUB_OUTPUT"
             echo "$EVENT: whole suite on all three systems (browser: $code)"; exit 0
           fi
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
@@ -95,7 +95,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # GitHub is short of Apple-chip (arm64) macOS machines and cancels a job that waits 15 minutes for one; it plans more for
+        # January 2027 (github.com/orgs/community/discussions/211885). Until then macOS runs on Intel, which rarely waits, and
+        # the nightly run also checks an Apple-chip machine.
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest","windows-latest","macos-15-intel","macos-latest"]' || '["ubuntu-latest","windows-latest","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,7 +185,7 @@ jobs:
         shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     runs-on: ${{ matrix.os }}
     env:
-      DRISHYA_WORKERS: ${{ matrix.os == 'macos-latest' && 1 || 2 }}
+      DRISHYA_WORKERS: ${{ startsWith(matrix.os, 'macos') && 1 || 2 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -224,10 +227,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     env:
-      DRISHYA_WORKERS: ${{ matrix.os == 'macos-latest' && 1 || 2 }}
+      DRISHYA_WORKERS: ${{ startsWith(matrix.os, 'macos') && 1 || 2 }}
       AFFECTED_SPECS: ${{ needs.changes.outputs.specs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
