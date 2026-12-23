@@ -1,0 +1,35 @@
+name: ci no runner
+
+# GitHub sometimes has no macOS machine free: a job then waits 15 minutes, is cancelled without running a single step, and
+# main turns red though nothing failed. This reruns such a run on main. A run with any real failure is left alone.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  rerun:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4 &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # No checkout: it runs no code from the repository, only two API calls about the finished run.
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+        run: |
+          # The final `ci` job only reports the others, so it is not counted.
+          jobs=$(gh api --paginate "$RUN/jobs?per_page=100" --jq '.jobs[] | select(.name != "ci" and .conclusion != "success" and .conclusion != "skipped") | if .conclusion == "cancelled" and (.steps | length) == 0 then "no-runner" else "failed" end')
+          echo "${jobs:-none}"
+          if [ -z "$jobs" ] || grep -q failed <<< "$jobs"; then echo "Not a missing machine; left alone."; exit 0; fi
+          gh api -X POST "$RUN/rerun-failed-jobs"
+          echo "::notice::Every unfinished job was cancelled before it got a machine; rerunning them."
