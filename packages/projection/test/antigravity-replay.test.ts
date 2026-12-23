@@ -34,7 +34,8 @@ it('keeps successive late task outputs and exits at their own replay boundaries'
     writeFileSync(log, 'A'.repeat(7000) + ' second suffix');
     clock.mockReturnValue(Date.now() + 12000);
     await ingest.sync(recordingId);
-    writeFileSync(log, 'A'.repeat(300 * 1024));
+    // Whole lines: a log past the read limit with no line break or space shows nothing past the marker (#639 review).
+    writeFileSync(log, ('A'.repeat(63) + '\n').repeat(300 * 16));
     clock.mockReturnValue(Date.now() + 18000);
     await ingest.sync(recordingId);
     const p = ingest.projection(recordingId), op = p.operations.find(o => o.id === command.id)!;
