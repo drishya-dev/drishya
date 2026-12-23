@@ -46,7 +46,8 @@ test('upward scrolling keeps visible material steady across delayed, variable-he
     // Only the parts that arrive while scrolling count here: opening asks for its own.
     const opening = pages;
     await beginReadingSamples(page);
-    for (let n = 0; n < 150; n++) {
+    // Two parts arrive after about 130 steps here and a little later on a slower machine, so keep going until they have.
+    for (let n = 0; n < 150 || (pages - opening < 2 && n < 250); n++) {
       await page.mouse.wheel(0, -145);
       // Include pauses beyond the old two-RAF stability check: page responses and
       // ResizeObserver were otherwise absent from the assertion window.
