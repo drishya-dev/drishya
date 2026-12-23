@@ -199,11 +199,12 @@ jobs:
       - name: Playwright browser location
         shell: bash
         run: echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ms-playwright" >> "$GITHUB_ENV"
-      # Downloading Chromium took 3.5 minutes on Windows; the cache is keyed on the lockfile, so a Playwright upgrade refetches.
+      # Downloading Chromium took 3.5 minutes on Windows; the cache is keyed on the lockfile, so a Playwright upgrade refetches,
+      # and on the processor: Intel and Apple-chip Macs need different builds.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       # Linux needs Chromium's system libraries as well as the browser; the flag is harmless elsewhere. The suite runs
       # headless only, so the headless shell is enough.
       - run: pnpm exec playwright install --with-deps --only-shell chromium
@@ -248,7 +249,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       - run: pnpm exec playwright install --with-deps --only-shell chromium
       - name: pnpm test:browser (smoke and affected specs)
         shell: bash
