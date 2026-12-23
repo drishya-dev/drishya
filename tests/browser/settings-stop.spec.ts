@@ -68,14 +68,54 @@ for (const width of [600, 1440]) {
   });
 }
 
-test('a refused stop says so in the confirmation and keeps the page', async ({ page }) => {
+test('a failed stop says so in the confirmation and keeps the page', async ({ page }) => {
   const before = stops;
   const row = await openAbout(page, 1000);
-  await page.route('**/v1/instance/stop', (route) => route.fulfill({ status: 403, json: { error: 'only the full Drishya page can stop Drishya' } }));
+  await page.route('**/v1/instance/stop', (route) => route.fulfill({ status: 500, json: { error: 'something went wrong' } }));
   await row.getByRole('button', { name: 'Stop Drishya', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Stop Drishya?' });
   await dialog.getByRole('button', { name: 'Stop Drishya', exact: true }).click();
   await expect(dialog.getByRole('alert')).toContainText('Drishya did not stop');
+  await expect(page.getByRole('heading', { name: 'Drishya stopped' })).toHaveCount(0);
+  expect(stops).toBe(before);
+});
+
+// An agent pane opened in the same browser replaces the full page's sign-in cookie, so the server stops counting the full page
+// as one that may stop Drishya. The page must not keep offering Stop on the answer it got at load.
+async function openAgentPane(page: Page) {
+  const pane = await page.context().newPage();
+  await pane.goto(`${server.url}/?embed=1&recording=${claude}&motion=0#launch=${codes.mint(claude)}`);
+  await expect(pane.getByRole('region', { name: 'Session work' })).toBeVisible();
+  await pane.close();
+  expect((await page.evaluate(async () => (await (await fetch('/v1/config')).json()) as { stoppable?: boolean })).stoppable).toBe(false);
+}
+
+test('Settings asks again whether this page may stop Drishya, and hides Stop once it may not', async ({ page }) => {
+  const row = await openAbout(page, 1000);
+  await expect(row).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await openAgentPane(page);
+  await page.getByRole('button', { name: 'Workspace settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Privacy', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Your data stays here' })).toBeVisible();
+  await expect(page.locator('.stop-setting')).toHaveCount(0);
+});
+
+test('a stop refused because the sign-in changed takes Stop away and says how to get it back', async ({ page }) => {
+  const before = stops;
+  const row = await openAbout(page, 1000);
+  await row.getByRole('button', { name: 'Stop Drishya', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Stop Drishya?' });
+  await expect(dialog).toBeVisible();
+  await openAgentPane(page); // the sign-in changes while the confirmation is open
+  const refused = page.waitForResponse((r) => r.url().endsWith('/v1/instance/stop'));
+  await dialog.getByRole('button', { name: 'Stop Drishya', exact: true }).click();
+  expect((await refused).status()).toBe(403);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Stop Drishya', exact: true })).toHaveCount(0);
+  await expect(page.locator('.stop-setting')).toHaveText('This page is no longer signed in as the full Drishya page. Open the drishya serve link again to stop Drishya.');
+  await expect(page.getByText(/remembered pane/)).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Drishya stopped' })).toHaveCount(0);
   expect(stops).toBe(before);
 });
