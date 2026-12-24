@@ -11,8 +11,11 @@
  * the stylesheet then starts every row at that offset. The first row still fits (it is narrower than the room that is
  * left), so it keeps the same cards and the same position.
  *
- * If a later card is too wide to start at the first row's left edge without shrinking, the row is not marked and all
- * rows stay centred, as before #633. Nothing is ever squeezed to make the edges line up.
+ * A later card can be too wide to start at that edge without shrinking (a wide diff takes the whole passage). Only that
+ * card then starts further left, by exactly the width it lacks, and ends at the passage's right edge; every other row
+ * keeps the shared edge, so a wide card that arrives live moves nothing already on screen. The card gets that shift as
+ * `--row-out` and its measured width as `--row-width`, with a `data-row-out` mark. The width has to be pinned: card
+ * widths are capped at 100% of the room, and the room is narrower once the row starts at the offset.
  */
 
 /**
@@ -29,9 +32,11 @@ function layoutBox(el: HTMLElement, style: CSSStyleDeclaration): DOMRect | undef
   return new DOMRect(box.left - m.e - ox * (1 - m.a), box.top - m.f - oy * (1 - m.d), box.width / m.a, box.height / m.d);
 }
 
+interface Laid { el: HTMLElement; box: DOMRect }
+
 /** In-flow children: a hover-reading card is lifted out as position:fixed while its slot holds the line. */
-function laidOut(row: HTMLElement): DOMRect[] | undefined {
-  const boxes: DOMRect[] = [];
+function laidOut(row: HTMLElement): Laid[] | undefined {
+  const laid: Laid[] = [];
   for (const child of row.children) {
     const el = child as HTMLElement;
     if (el.getClientRects().length === 0) continue; // display:none takes no line
@@ -39,46 +44,60 @@ function laidOut(row: HTMLElement): DOMRect[] | undefined {
     if (style.position === 'fixed' || style.position === 'absolute') continue;
     const box = layoutBox(el, style);
     if (!box) return;
-    boxes.push(box);
+    laid.push({ el, box });
   }
-  return boxes;
+  return laid;
 }
 
 /** No decision yet: a card is drawn through a transform that cannot be measured back to its layout box. */
-export const UNSETTLED = Symbol('unsettled');
+const UNSETTLED = Symbol('unsettled');
+
+interface WrappedRow { start: number; cards: { el: HTMLElement; width: number; out: number }[] }
 
 /**
- * Reads a row laid out without the mark (centred). Returns the first row's left offset inside the content box when
- * the row has wrapped and every later card fits from that offset at its current width; otherwise undefined.
+ * Reads a row laid out without the mark (centred). When the row has wrapped, returns the first row's left offset inside
+ * the content box, and for each card how far left of that offset it has to start to keep its width (0 when it fits).
  */
-export function rowStart(row: HTMLElement): number | undefined | typeof UNSETTLED {
-  const boxes = laidOut(row);
-  if (!boxes) return UNSETTLED;
-  if (boxes.length < 2) return;
-  const top = boxes[0]!.top;
-  const first = boxes.filter(box => Math.abs(box.top - top) <= 2);
-  if (first.length === boxes.length) return;
+function wrappedRow(row: HTMLElement): WrappedRow | undefined | typeof UNSETTLED {
+  const laid = laidOut(row);
+  if (!laid) return UNSETTLED;
+  if (laid.length < 2) return;
+  const top = laid[0]!.box.top;
+  const first = laid.filter(({ box }) => Math.abs(box.top - top) <= 2);
+  if (first.length === laid.length) return;
   const style = getComputedStyle(row);
   const padLeft = parseFloat(style.paddingLeft) || 0, padRight = parseFloat(style.paddingRight) || 0;
   const contentLeft = row.getBoundingClientRect().left + row.clientLeft + padLeft;
   const room = row.clientWidth - padLeft - padRight;
-  const offset = Math.max(0, Math.min(...first.map(box => box.left)) - contentLeft);
-  const later = boxes.filter(box => !first.includes(box));
-  if (later.some(box => box.width > room - offset + .5)) return;
-  return offset;
+  const start = Math.max(0, Math.min(...first.map(({ box }) => box.left)) - contentLeft);
+  return { start, cards: laid.map(({ el, box }) => {
+    // Never past the passage's own left edge: a card wider than the whole passage runs over on the right, as it did centred.
+    const lacks = Math.min(start, box.width - (room - start));
+    return { el, width: box.width, out: lacks > .5 ? lacks : 0 };
+  }) };
 }
 
-/** Returns false when the row could not be measured yet; the mark then stays as it was. */
+/** Writes only real changes: FlowConnections and the observer below both watch style. */
+function setVar(el: HTMLElement, name: string, value: string | undefined) {
+  if (el.style.getPropertyValue(name) === (value ?? '')) return;
+  if (value === undefined) el.style.removeProperty(name); else el.style.setProperty(name, value);
+}
+
+/** Returns false when the row could not be measured yet; the marks then stay as they were. */
 function update(row: HTMLElement): boolean {
-  // Measure the centred layout (the mark's only effect is to move later rows), then mark it again in the same task,
-  // before the browser paints.
+  // Measure the centred layout (a card's mark has no effect without the row's), then mark it again in the same task,
+  // before the browser paints. Measuring centred each time is also what keeps the marks from feeding back into it.
   const was = row.hasAttribute('data-wrapped');
   row.removeAttribute('data-wrapped');
-  const start = rowStart(row);
-  if (start === UNSETTLED) { row.toggleAttribute('data-wrapped', was); return false; }
-  if (start === undefined) { row.style.removeProperty('--row-start'); return true; }
-  row.style.setProperty('--row-start', `${start}px`);
-  row.setAttribute('data-wrapped', '');
+  const wrapped = wrappedRow(row);
+  if (wrapped === UNSETTLED) { row.toggleAttribute('data-wrapped', was); return false; }
+  setVar(row, '--row-start', wrapped && `${wrapped.start}px`);
+  for (const { el, width, out } of wrapped?.cards ?? []) {
+    setVar(el, '--row-out', out ? `${out}px` : undefined);
+    setVar(el, '--row-width', out ? `${width}px` : undefined);
+    el.toggleAttribute('data-row-out', out > 0);
+  }
+  row.toggleAttribute('data-wrapped', !!wrapped);
   return true;
 }
 
@@ -93,10 +112,19 @@ export function markWrappedRow(row: HTMLElement | null): (() => void) | undefine
   const later = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (!update(row)) later(); }); };
   if (!update(row)) later();
   const resize = new ResizeObserver(() => { if (!update(row)) later(); });
-  const watch = () => { resize.disconnect(); resize.observe(row, { box: 'border-box' }); for (const child of row.children) resize.observe(child); };
+  // A marked card's width is pinned, so a new natural width (its reading width, or a shape or expanded class) would not
+  // reach the ResizeObserver. A card lifted for hover reading is out of the row, and its style changes on every scroll.
+  const restyled = new MutationObserver(records => {
+    if (records.some(({ target }) => (target as HTMLElement).matches('[data-row-out]:not([data-hover-reading])')) && !update(row)) later();
+  });
+  const watch = () => {
+    resize.disconnect(); restyled.disconnect();
+    resize.observe(row, { box: 'border-box' });
+    for (const child of row.children) { resize.observe(child); restyled.observe(child, { attributes: true, attributeFilter: ['class', 'style'] }); }
+  };
   watch();
   // A card arriving runs before the next paint, so the row is already marked the first time a wrapped row is drawn.
   const children = new MutationObserver(() => { watch(); if (!update(row)) later(); });
   children.observe(row, { childList: true });
-  return () => { resize.disconnect(); children.disconnect(); cancelAnimationFrame(frame); };
+  return () => { resize.disconnect(); children.disconnect(); restyled.disconnect(); cancelAnimationFrame(frame); };
 }

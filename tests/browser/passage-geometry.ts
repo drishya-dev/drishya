@@ -58,13 +58,14 @@ export function violations({ passages, wires, viewport }: Snapshot): string[] {
       if (!first.wideDiff && used + gap + (first.r - first.l) <= room + .5) found.push(`passage ${pi}: ${first.id} wrapped although it fits row ${ri - 1}`);
     });
     // #633: a wrapped passage reads as one group, so every row starts at the first row's left edge, with equal gaps. Cards
-    // keep their own widths, so right edges stay uneven. The one exception: when a later card is too wide to start at that
-    // edge without shrinking, all rows stay centred as before #633 (lib/wrapped-row.ts), and the edges are not checked.
+    // keep their own widths, so right edges stay uneven. Only a card too wide to start at that edge without shrinking may
+    // start further left, by exactly the width it lacks: it has the row to itself and ends at the passage's right edge.
     if (rows.length > 1) {
       const left = rows[0]![0]!.l;
-      const fits = rows.slice(1).every(row => row.every(c => c.r - c.l <= right - left + .5));
       rows.forEach((row, ri) => {
-        if (fits && Math.abs(row[0]!.l - left) > 1) found.push(`passage ${pi}: row ${ri} starts at ${Math.round(row[0]!.l)}, not at row 0's left edge ${Math.round(left)}`);
+        const head = row[0]!, start = Math.min(left, right - (head.r - head.l));
+        if (Math.abs(head.l - start) > 1) found.push(`passage ${pi}: row ${ri} starts at ${Math.round(head.l)}, not at ${Math.round(start)} (row 0's left edge is ${Math.round(left)})`);
+        if (start < left - 1 && row.length > 1) found.push(`passage ${pi}: row ${ri} puts a card beside the too wide ${head.id}`);
         for (let k = 1; k < row.length; k++) if (Math.abs(row[k]!.l - row[k - 1]!.r - gap) > 1) found.push(`passage ${pi}: row ${ri} gap before ${row[k]!.id} is not ${gap}px`);
       });
     }

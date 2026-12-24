@@ -250,6 +250,8 @@
    --row-start holds. Cards keep their natural width; the first row keeps its centred place, so nothing already on
    screen moves when a card makes the passage wrap. The right edge of the last row stays uneven. */
 :root[data-experience] .connected-workspace .history .ops-row[data-wrapped] { justify-content: flex-start; padding-inline-start: var(--row-start, 0px); }
+/* A card too wide for that edge keeps its measured width and alone starts further left. A lifted hover-reading card places itself. */
+:root[data-experience] .connected-workspace .history .ops-row[data-wrapped] > [data-row-out]:not([data-hover-reading]) { flex: 0 0 var(--row-width); max-width: none; margin-inline-start: calc(-1 * var(--row-out)); }
 .connected-workspace .history .op { border-radius: var(--round-lg); overflow: hidden; border-color: color-mix(in srgb, var(--material) 42%, var(--line-2)); }
 :root[data-palette] .connected-workspace .history .op-head { background: color-mix(in srgb, var(--material) 10%, var(--s2)); border-bottom: 1px solid color-mix(in srgb, var(--material) 25%, var(--line-2)); padding: 8px 10px; min-height: 36px; }
 .file-format { flex: 0 0 16px; color: var(--source); }
