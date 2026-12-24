@@ -6,6 +6,10 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/drishya` no longer fails now and then on Windows.** Starting Drishya could lose its own "ready" note if it was being read at that instant; the opening command then waited 30 seconds and gave up although Drishya was running.
+
 ## [0.2.1] - 2026-12-24
 
 Headline: lighter, steadier on large sessions, and Stop in Settings.

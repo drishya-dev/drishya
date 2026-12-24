@@ -1,8 +1,9 @@
 // Advisory server PID tracking, clean interrupt teardown, and SQLite lock diagnostics.
 
-import { linkSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { linkSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerInstance } from './registry.ts';
+import { replaceFile } from './replace-file.ts';
 
 export interface ServeLockInfo {
   pid: number;
@@ -65,7 +66,7 @@ function writeServeLockAtomic(dir: string, info: ServeLockInfo) {
   const temp = join(dir, `.serve-${info.pid}-${Date.now()}.pid.tmp`);
   writeFileSync(temp, `${JSON.stringify(info)}\n`, 'utf8');
   try {
-    renameSync(temp, target);
+    replaceFile(temp, target);
   } catch (error) {
     try { rmSync(temp, { force: true }); } catch { /* best-effort cleanup */ }
     throw error;

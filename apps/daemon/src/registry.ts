@@ -3,10 +3,11 @@
 // asking an instance anything still takes a claim in that instance's own data folder.
 
 import { randomBytes } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { VERSION } from './version.ts';
+import { replaceFile } from './replace-file.ts';
 
 export type InstanceKind = 'serve' | 'embed';
 
@@ -47,7 +48,7 @@ function write(dir: string, entry: InstanceEntry) {
   if (process.platform !== 'win32') chmodSync(dir, 0o700);
   const temp = `${entryPath(dir, entry.pid)}.${randomBytes(3).toString('hex')}.tmp`;
   writeFileSync(temp, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  try { renameSync(temp, entryPath(dir, entry.pid)); }
+  try { replaceFile(temp, entryPath(dir, entry.pid)); }
   catch (error) { rmSync(temp, { force: true }); throw error; }
 }
 
