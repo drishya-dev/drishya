@@ -18,6 +18,7 @@ import { ExecPatchMaterial } from './ExecPatchMaterial.tsx';
 import {commandDisplay} from '../lib/command-display.ts';
 import {operationOutcome} from '../lib/operation-outcome.ts';
 import { reasoningGap } from '../lib/reasoning-gap.ts';
+import { markWrappedRow } from '../lib/wrapped-row.ts';
 import './reasoning-gap.css';
 import { ToolInput } from './ToolInput.tsx';
 import { LineClamp } from '../lib/line-clamp.tsx';
@@ -1117,7 +1118,7 @@ const PassageView = memo(function PassageView({ ps, artifacts, ops, prose, notic
             {agents.length > 1 && <><span className="agent-dot" /><span className="passage-agent">{agentName(agent)}</span></>}
             {first?.startTime && <CapturedTime iso={first.startTime} />}
           </div>
-          <div className="ops-row">
+          <div className="ops-row" ref={markWrappedRow}>
             {groupBrowserSteps(ps.ops, ops).map((group) => {
               const first = group[0]!;
               const op = ops.get(first.id);

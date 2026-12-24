@@ -15,7 +15,7 @@ import { startServer, type RunningServer } from './browser-server.ts';
 const WIDTHS = [1024, 1280, 1440, 1920] as const;
 type Recording = 'claude' | 'codex' | 'wrap';
 
-let dir: string, app: App, server: RunningServer, pinnedId: string; const ids = {} as Record<Recording, string>;
+let dir: string, app: App, server: RunningServer, pinnedId: string, live: string, liveId: string; const ids = {} as Record<Recording, string>;
 test.beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'drishya-passage-layout-'));
   app = new App(join(dir, 'data'));
@@ -54,7 +54,11 @@ test.beforeAll(async () => {
   ];
   writeFileSync(pinned,pinnedRows.map((r,i)=>JSON.stringify({...base,timestamp:new Date(at+i*1000).toISOString(),uuid:`pin-${i}`,...r})).join('\n')+'\n');
   pinnedId = (await app.ingest.importSource('claude-code', pinned)).recordingId;
+  // #633: a live recording that the append test grows one card at a time.
+  live = join(dir, 'live-wrap.jsonl'); copyFileSync(resolve('fixtures/synthetic/claude/checkout-fix.jsonl'), live);
+  liveId = (await app.ingest.importSource('claude-code', live)).recordingId;
   server = await startServer({ app, port: 0, token: 'synthetic-passage-layout' });
+  app.ingest.startLive(liveId);
 });
 
 test('open checklist and rapid history scrolling retain wire geometry', async ({page}) => {
@@ -99,15 +103,17 @@ async function open(page: Page, recording: Recording, width: number) {
 }
 
 // Cards per visual row, per passage, per recording (the 'wrap' recording ends with the checkout-fix passages).
-// Updated only for the delegated READ-4 wide-patch row contract; other row goldens are retained.
+// Updated only for the delegated READ-4 wide-patch row contract and the #633 left edge (1280: '1/2' became '1/1/1'); other row goldens are retained.
+// The long 'wrap' passage opens with one small centred card and a wide diff. Its later rows start at that small card's left edge, which
+// leaves them less room, so it takes two or three more rows than when a wide diff put the whole passage back to centred.
 const GOLDEN: Record<Recording, Record<number, string[]>> = {
-  claude: { 1024: ['1/1/1', '1/1', '1/1/1', '1/1/1/1'], 1280: ['1/2', '2', '2/1', '2/2'], 1440: ['2/1', '2', '2/1', '2/2'], 1920: ['3', '2', '3', '3/1'] },
+  claude: { 1024: ['1/1/1', '1/1', '1/1/1', '1/1/1/1'], 1280: ['1/1/1', '2', '2/1', '2/2'], 1440: ['2/1', '2', '2/1', '2/2'], 1920: ['3', '2', '3', '3/1'] },
   codex: { 1024: ['1/1', '1/1/1'], 1280: ['1/1', '2/1'], 1440: ['2', '2/1'], 1920: ['2', '3'] },
   wrap: {
-    1024: ['1/1/1', '1/1', '1/1/1/1', '1/1/1/1/1/1/1/2/2/1'],
-    1280: ['1/2', '2', '2/2', '1/1/2/2/2/3/1'],
-    1440: ['2/1', '2', '2/2', '1/1/2/2/3/2/1'],
-    1920: ['3', '2', '3/1', '1/1/4/5/1'], // UI-42: the column spans the whole space between the panels, so a row holds one more card
+    1024: ['1/1/1', '1/1', '1/1/1/1', '1/1/1/1/1/1/1/1/1/1/1/1'],
+    1280: ['1/1/1', '2', '2/2', '1/1/1/1/1/1/1/2/2/1'], // #633: later rows start at row 0's left edge, so the pair after a lone first card no longer fits beside each other
+    1440: ['2/1', '2', '2/2', '1/1/1/1/2/1/2/2/1'],
+    1920: ['3', '2', '3/1', '1/1/2/2/2/3/1'], // UI-42: the column spans the whole space between the panels, so a row holds one more card
   },
 };
 
@@ -145,4 +151,115 @@ for (const width of [1024, 1440]) test(`full-row wide edit still grows into boun
   await expect(card.locator('.ln-tx').last()).toBeInViewport();
   await page.mouse.move(5,5);await expect(card).not.toHaveAttribute('data-hover-reading',/.+/);
   await expect.poll(async()=>Math.abs((await card.boundingBox())!.width-before.width)).toBeLessThan(1);
+});
+
+// #633: when a new card makes a passage wrap, or lands on a later row, every card already on screen keeps its size and
+// place: the first row stays centred where it was, and later rows start at its left edge. Cards keep their natural
+// widths, so a short last card is never stretched across the row.
+test('#633: appending cards never moves or resizes the cards already laid out', async ({ page }) => {
+  const at = Date.parse('2026-10-05T13:00:00.000Z');
+  const base = { cwd: '/home/dev/shop', sessionId: 'c0ffee00-0000-4000-8000-000000000001', version: '2.1.0' };
+  let n = 0;
+  const append = (r: object) => appendFileSync(live, JSON.stringify({ ...base, timestamp: new Date(at + ++n * 1000).toISOString(), uuid: randomUUID(), ...r }) + '\n');
+  append({ type: 'assistant', message: { id: 'live-intro', role: 'assistant', content: [{ type: 'text', text: 'Growing one passage card by card.' }] } });
+  const wideDiff = Array.from({ length: 30 }, (_, i) => `  const value${i} = compute(${i}, "a fairly long argument string number ${i}");`).join('\n');
+  const steps: [string, object, string][] = [
+    ['Bash', { command: 'ls' }, 'ok'],
+    ['Grep', { pattern: 'needle' }, 'a.ts:1:needle'],
+    ['Read', { file_path: '/home/dev/shop/src/a.ts' }, '1\texport const a = 1;'],
+    ['Bash', { command: 'node --experimental-strip-types scripts/some-very-long-script-name-that-keeps-going.ts --flag-one --flag-two' }, 'done'],
+    ['Edit', { file_path: '/home/dev/shop/src/b.ts', old_string: 'one', new_string: 'two' }, 'edited'],
+    // A wide diff takes the whole passage: it alone starts further left, and the rows around it stay where they are.
+    ['Edit', { file_path: '/home/dev/shop/src/wide.ts', old_string: wideDiff, new_string: wideDiff.replace(/value/g, 'item') }, 'edited'],
+    ['Bash', { command: 'git status --short' }, ''],
+    ['Read', { file_path: '/home/dev/shop/src/checkout/total.ts' }, '1\texport const total = 0;'],
+    ['Bash', { command: 'echo a' }, 'a'],
+    ['Grep', { pattern: 'discount' }, 'src/cart/discount.ts:4:discount'],
+    ['Bash', { command: 'pwd' }, '/home/dev/shop'],
+    ['Read', { file_path: '/home/dev/shop/README.md' }, '1\t# Shop'],
+    ['Bash', { command: 'echo b' }, 'b'],
+  ];
+  // Card boxes of the passage that holds `first`, relative to its row, so following the live edge does not count as motion.
+  const layout = (first: string) => page.evaluate((first) => {
+    const row = document.querySelector<HTMLElement>(`article.op[data-op-id="${first}"]`)!.closest<HTMLElement>('.ops-row')!;
+    const origin = row.getBoundingClientRect();
+    return Object.fromEntries([...row.querySelectorAll<HTMLElement>('article.op[data-op-id]')].map(el => { const r = el.getBoundingClientRect(); return [el.dataset.opId!, { x: r.left - origin.left, y: r.top - origin.top, w: r.width }]; }));
+  }, first);
+  for (const width of [1440, 2000]) {
+    await page.setViewportSize({ width, height: 6400 });
+    if (width === 1440) {
+      await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
+      await page.goto(`${server.url}/?experience=modern&motion=0#/r/${liveId}`);
+      await expect(page.locator('.history article.op[data-op-id]').first()).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+    }
+    // Each width grows the passage from a fresh start: the cards of the previous width are left behind a prose break.
+    const ids: string[] = []; let wraps = 0;
+    for (const [i, [name, input, out]] of steps.entries()) {
+      const id = `live-${width}-${i}`;
+      if (i === 0 && width !== 1440) append({ type: 'assistant', message: { id: 'live-break', role: 'assistant', content: [{ type: 'text', text: 'Now at the wide screen.' }] } });
+      const before = i === 0 ? {} : await layout(ids[0]!);
+      append({ type: 'assistant', message: { id: `msg-${id}`, role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+      append({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: out }] } });
+      await app.ingest.sync(liveId);
+      const opId = app.projection(liveId).operations.at(-1)!.id;
+      await expect(page.locator(`article.op[data-op-id="${opId}"]`)).toBeVisible();
+      await expect(page.locator('.history .op .skeleton')).toHaveCount(0);
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      ids.push(opId);
+      const after = await layout(ids[0]!);
+      expect(Object.keys(after), 'the passage keeps growing as one row group').toEqual(ids);
+      // A card that joins a single, centred first row re-centres it, as before #633. Any other arrival (the one that makes
+      // the passage wrap, or one on a later row) leaves every card in place; no arrival ever resizes a card.
+      const joinsFirstRow = Math.abs(after[opId]!.y - after[ids[0]!]!.y) < 4;
+      if (!joinsFirstRow) wraps++;
+      for (const [card, box] of Object.entries(before)) {
+        const now = after[card]!;
+        expect(Math.abs(now.w - box.w), `${card} width at ${width}px after ${id} arrived`).toBeLessThan(1);
+        if (!joinsFirstRow) expect(Math.max(Math.abs(now.x - box.x), Math.abs(now.y - box.y)), `${card} place at ${width}px after ${id} arrived`).toBeLessThan(1);
+      }
+    }
+    const frame = await snapshot(page);
+    const passage = frame.passages.find(p => p.cards.some(c => c.id === ids[0]))!;
+    expect(rowsOf(passage.cards).length, `the passage wraps at ${width}px`).toBeGreaterThan(2);
+    expect(wraps, 'arrivals after the first row was full were checked for motion').toBeGreaterThan(3);
+    expect(violations({ ...frame, passages: [passage], wires: [] }).filter(v => !v.includes('wire'))).toEqual([]);
+    const [head, wide] = [passage.cards[0]!, passage.cards.find(c => c.wideDiff)!];
+    expect(head.l - wide.l, `the wide diff starts left of the shared edge at ${width}px`).toBeGreaterThan(20);
+  }
+});
+
+// #633: a too wide card's width is pinned while the passage is wrapped. A window resize, hover
+// reading and the card itself becoming narrow and wide again must all end in the same layout, and hovering moves no other card.
+test('#633: a wide card follows resizes, hover reading and its own width changing', async ({ page }) => {
+  const cards = async () => (await snapshot(page)).passages.at(-1)!.cards.map(c => [Math.round(c.l), Math.round(c.t), Math.round(c.r - c.l)].join());
+  const edges = async () => violations({ ...await snapshot(page), wires: [] }).filter(v => !v.includes('wire'));
+  await open(page, 'wrap', 1920);
+  await expect.poll(edges).toEqual([]);
+  const wide = await cards();
+  await page.setViewportSize({ width: 1440, height: 6400 });
+  await expect.poll(edges).toEqual([]);
+  const narrow = await cards(); expect(narrow).not.toEqual(wide);
+  await page.setViewportSize({ width: 1920, height: 6400 });
+  await expect.poll(cards).toEqual(wide);
+  await expect.poll(edges).toEqual([]);
+
+  // Lift the wide diff for reading: its slot holds the row, so every other card stays. Then it goes back to its place.
+  const passage = (await snapshot(page)).passages.at(-1)!, id = passage.cards.find((c, i) => i > 0 && c.wideDiff)!.id;
+  const others = async () => (await snapshot(page)).passages.at(-1)!.cards.filter(c => c.id !== id).map(c => [Math.round(c.l), Math.round(c.t)].join());
+  const still = await others();
+  const card = page.locator(`article[data-op-id="${id}"]`);
+  await card.locator('.op-title').hover();
+  await expect(card).toHaveAttribute('data-hover-reading', 'focused');
+  expect(await others()).toEqual(still);
+  await page.mouse.move(5, 5);
+  await expect(card).not.toHaveAttribute('data-hover-reading', /.+/);
+  await expect.poll(cards).toEqual(wide);
+
+  // The wide diff turns into a narrow card and back, with no change to the window: its pinned width must not hold it wide.
+  await card.evaluate(el => el.classList.remove('shape-wide'));
+  await expect.poll(async () => (await card.boundingBox())!.width).toBeLessThan(700);
+  await expect.poll(edges).toEqual([]);
+  await card.evaluate(el => el.classList.add('shape-wide'));
+  await expect.poll(cards).toEqual(wide);
 });

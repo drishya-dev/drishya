@@ -1,6 +1,6 @@
 import type {Page} from '@playwright/test';
 interface Box { visible:boolean; wideDiff:boolean; id: string; l: number; r: number; t: number; b: number }
-interface Passage { cards: Box[]; gap: number; room: number }
+interface Passage { cards: Box[]; gap: number; room: number; right: number }
 interface Wire { key: string; pts: { x: number; y: number }[] }
 interface Snapshot { passages: Passage[]; wires: Wire[]; viewport: { l: number; r: number; t: number; b: number } }
 
@@ -11,6 +11,7 @@ export const snapshot = (page: Page): Promise<Snapshot> => page.evaluate(() => {
     return {
       gap: parseFloat(style.columnGap) || 0,
       room: box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      right: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
       cards: [...row.querySelectorAll<HTMLElement>('.op[data-op-id]')].map(card => { const r = card.getBoundingClientRect(); return { visible:r.bottom>viewport.top&&r.top<viewport.bottom-20&&r.right>viewport.left&&r.left<viewport.right,wideDiff:card.matches('.op-edit.shape-wide'),id: card.dataset.opId!, l: r.left, r: r.right, t: r.top, b: r.bottom }; }),
     };
   });
@@ -40,7 +41,7 @@ const crosses = (p: { x: number; y: number }, q: { x: number; y: number }, c: Bo
 export function violations({ passages, wires, viewport }: Snapshot): string[] {
   const found: string[] = []; const all = passages.flatMap(p => p.cards);
   passages.forEach((passage, pi) => {
-    const { cards, gap, room } = passage; const rows = rowsOf(cards);
+    const { cards, gap, room, right } = passage; const rows = rowsOf(cards);
     // Row order is unambiguous: reading order is row-major, so a card's successor is either to its right on the
     // same row or the leftmost card of the next row down.
     for (let i = 1; i < cards.length; i++) {
@@ -56,6 +57,18 @@ export function violations({ passages, wires, viewport }: Snapshot): string[] {
       const first = row[0]!;
       if (!first.wideDiff && used + gap + (first.r - first.l) <= room + .5) found.push(`passage ${pi}: ${first.id} wrapped although it fits row ${ri - 1}`);
     });
+    // #633: a wrapped passage reads as one group, so every row starts at the first row's left edge, with equal gaps. Cards
+    // keep their own widths, so right edges stay uneven. Only a card too wide to start at that edge without shrinking may
+    // start further left, by exactly the width it lacks: it has the row to itself and ends at the passage's right edge.
+    if (rows.length > 1) {
+      const left = rows[0]![0]!.l;
+      rows.forEach((row, ri) => {
+        const head = row[0]!, start = Math.min(left, right - (head.r - head.l));
+        if (Math.abs(head.l - start) > 1) found.push(`passage ${pi}: row ${ri} starts at ${Math.round(head.l)}, not at ${Math.round(start)} (row 0's left edge is ${Math.round(left)})`);
+        if (start < left - 1 && row.length > 1) found.push(`passage ${pi}: row ${ri} puts a card beside the too wide ${head.id}`);
+        for (let k = 1; k < row.length; k++) if (Math.abs(row[k]!.l - row[k - 1]!.r - gap) > 1) found.push(`passage ${pi}: row ${ri} gap before ${row[k]!.id} is not ${gap}px`);
+      });
+    }
     // Wires: one per consecutive pair, edge to edge, never through a card.
     for (let i = 1; i < cards.length; i++) {
       const a = cards[i - 1]!, b = cards[i]!;
