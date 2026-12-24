@@ -35,20 +35,21 @@ it('gives up after about a second when the file stays held', () => {
 
 // A launcher reads serve.pid every 75 ms while it waits for the new Drishya to be ready. On Windows a read at the wrong moment
 // used to lose the "listening" record for good: the launcher then waited 30 s and reported "no instance started".
+// These readers pause for 5 ms, 15 times as often as a launcher reads. Without any pause one can hold the file for a whole second on a slow computer.
 it('never loses an update while another process keeps reading the record', async () => {
   const lock = acquireServeLock(dir), path = serveLockPath(dir);
-  const reader = spawn(process.execPath, ['-e', `const fs=require('fs');const t=()=>{try{fs.readFileSync(${JSON.stringify(path)})}catch{}setImmediate(t)};t();process.stdout.write('reading')`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const readers = Array.from({ length: 4 }, () => spawn(process.execPath, ['-e', `const fs=require('fs');const t=()=>{try{fs.readFileSync(${JSON.stringify(path)})}catch{}setTimeout(t,5)};t();process.stdout.write('reading')`], { stdio: ['ignore', 'pipe', 'ignore'] }));
   try {
-    await new Promise(resolve => reader.stdout.once('data', resolve));
+    await Promise.all(readers.map(reader => new Promise(resolve => reader.stdout.once('data', resolve))));
     const lost: number[] = [];
-    for (let port = 1; port <= 60; port++) {
+    for (let port = 1; port <= 300; port++) {
       lock.update({ port, phase: 'listening' });
       if (readServeLock(dir)?.info.port !== port) lost.push(port);
       await new Promise(resolve => setImmediate(resolve));
     }
     expect(lost).toEqual([]);
   } finally {
-    const ended = new Promise(resolve => reader.once('exit', resolve));
-    reader.kill(); await ended; lock.release();
+    await Promise.all(readers.map(reader => new Promise(resolve => { reader.once('exit', resolve); reader.kill(); })));
+    lock.release();
   }
 }, 60_000);
