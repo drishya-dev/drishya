@@ -1,8 +1,9 @@
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
-import {closeSync, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {closeSync, fstatSync, openSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {privateDirectory} from './embed-private.ts';
 import {isPaneHost, type PaneHost} from './embed-host.ts';
+import {replaceFile} from './replace-file.ts';
 
 /**
  * EMBED remembered panes. A pane that redeemed a one-use launch code also gets `drishya_pane`: 32 random bytes in an HttpOnly,
@@ -57,7 +58,7 @@ export class PaneGrants {
     const temporary = `${path}.${process.pid}.tmp`;
     try {
       writeFileSync(temporary, JSON.stringify(list), {mode: 0o600});
-      renameSync(temporary, path);
+      replaceFile(temporary, path);
     } catch (error) {
       rmSync(temporary, {force: true});
       throw error;
