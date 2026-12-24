@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,7 +86,7 @@ it('keeps checking a terminal task when its log arrives late, including after re
 
 it('marks a bounded background-output artifact partial rather than complete', async () => {
   writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] })) + line(row(1, 'GENERIC', 'Task ID: 5', { status: 'RUNNING' })));
-  const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-5.log'); mkdirSync(join(log, '..'), { recursive: true }); writeFileSync(log, 'x'.repeat(300 * 1024));
+  const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-5.log'); mkdirSync(join(log, '..'), { recursive: true }); writeFileSync(log, ('x'.repeat(63) + '\n').repeat(300 * 16));
   const result = await ingest.importSource('antigravity', journal), p = ingest.projection(result.recordingId), op = p.operations[0]!;
   const artifactId = op.detail.kind === 'shell' ? op.detail.outputArtifactId : undefined;
   const artifact = p.artifacts.find(a => a.id === artifactId);
@@ -333,5 +333,46 @@ it('stores a long running log at a bounded rate, and its end at once', async () 
   appendFileSync(journal, line(row(2, 'PLANNER_RESPONSE', '', { tool_calls: [call('manage_task', { TaskId: 'task-5', Action: 'status' })] })) + line(row(3, 'GENERIC', 'Status: COMPLETED\nExit code: 0\nfinal output')));
   now += 100; await ingest.sync(result.recordingId); expect(count()).toBe(3);
   expect(ingest.projection(result.recordingId).operations[0]!.status).toBe('ok');
+  vi.restoreAllMocks();
+});
+
+// #639 review: a log past the 256 KiB read limit shows its newest part, which changes with every write. It must still be
+// stored at the bounded rate above, not whole at every look (Yash measured 100 results and 31 MiB for 100 looks).
+it('stores a log past the read limit at the same bounded rate while it grows', async () => {
+  writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'serve' })] })) + line(row(1, 'GENERIC', 'Task ID: 6', { status: 'RUNNING' })));
+  const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-6.log'); mkdirSync(join(log, '..'), { recursive: true });
+  writeFileSync(log, 'request handled\n'.repeat(20_000)); // 320 KB, past the limit
+  let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const result = await ingest.importSource('antigravity', journal);
+  const stored = () => store.observationsOfKinds(result.recordingId, ['tool.result']).filter(o => (o.payload as any).resultUpdate);
+  const storeBytes = (folder: string): number => readdirSync(folder, { withFileTypes: true }).reduce((sum, entry) => sum + (entry.isDirectory() ? storeBytes(join(folder, entry.name)) : statSync(join(folder, entry.name)).size), 0);
+  expect(stored()).toHaveLength(1);
+  expect((stored()[0]!.payload as any).outputSource).toMatchObject({ truncated: true, omittedBytes: expect.any(Number) });
+  const before = storeBytes(join(dir, 'store'));
+  // 100 looks, 10 a second, at a log that grows by about 7 KB in all.
+  for (let i = 0; i < 100; i++) { now += 100; appendFileSync(log, `GET /item/${String(i).padStart(3, '0')} 200 in 4 ms ${'.'.repeat(40)}\n`); await ingest.sync(result.recordingId); }
+  const added = stored().length - 1, bytes = storeBytes(join(dir, 'store')) - before;
+  // About 16 KB is stored a second: 10 s of looks at a 256 KiB part allow no new result, not one per look.
+  expect(added).toBe(0);
+  expect(bytes).toBeLessThan(1024 * 1024);
+  now += 7000; await ingest.sync(result.recordingId); expect(stored()).toHaveLength(2); // then the newest text, about 16 s after the last
+  expect((stored()[1]!.payload as any).outputSource.bytes).toBe(statSync(log).size);
+  vi.restoreAllMocks();
+});
+
+// A newest part with no line break is left out (#639 review), so only a short note is stored. Its byte count changes with
+// every write, so the wait must come from the size of the part that was read, not from the length of the note.
+it('stores the note for a left-out log at the same bounded rate while it grows', async () => {
+  writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'serve' })] })) + line(row(1, 'GENERIC', 'Task ID: 7', { status: 'RUNNING' })));
+  const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-7.log'); mkdirSync(join(log, '..'), { recursive: true });
+  writeFileSync(log, 'progress '.repeat(40_000)); // 360 KB on one line
+  let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const result = await ingest.importSource('antigravity', journal);
+  const stored = () => store.observationsOfKinds(result.recordingId, ['tool.result']).filter(o => (o.payload as any).resultUpdate);
+  expect(stored()).toHaveLength(1);
+  expect((stored()[0]!.payload as any).outputSource).toMatchObject({ truncated: true, bytes: 360_000, omittedBytes: 360_000 });
+  for (let i = 0; i < 100; i++) { now += 100; appendFileSync(log, 'progress '); await ingest.sync(result.recordingId); }
+  expect(stored()).toHaveLength(1);
+  now += 7000; await ingest.sync(result.recordingId); expect(stored()).toHaveLength(2);
   vi.restoreAllMocks();
 });

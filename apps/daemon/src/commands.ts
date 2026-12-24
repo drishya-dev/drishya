@@ -17,6 +17,7 @@ import { errorFields, reportDiagnostic } from '@drishya/contracts';
 import { startServer } from './server.ts';
 import { storageUsage } from './storage.ts';
 import { psCommand, stopCommand } from './instance-commands.ts';
+import { explainListenError } from './stop.ts';
 
 const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
@@ -153,7 +154,9 @@ export async function main() {
         await app.close().catch(() => undefined);
         failed(error);
         lock.release();
-        throw error;
+        // 0.2.1: a taken port is named with what holds it and the next step, not Node's bare EADDRINUSE. A serve.pid left by
+        // a Drishya that was force-stopped names the PID that Windows may still list for a few seconds.
+        throw await explainListenError(error, other && !other.alive ? other.info.pid : undefined);
       }
       signals.setShutdown(async () => {
         await running.close();

@@ -6,6 +6,10 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 ## [Unreleased]
 
+### Added
+
+- **Stop Drishya in Settings → About.** A confirmed Stop ends this Drishya the same way `drishya stop` does, and the page then says how to start it again. It is offered only on the page opened from `drishya serve`, never to a remembered pane or a pane an agent opened. Finishes #598.
+
 ### Changed
 
 - **Lighter in use and at rest.** Sessions open sooner and scroll with fewer slow frames, an open session that nobody touches uses less than half the page CPU, and Home no longer reads every unchanged journal again each time it looks. Nothing looks or moves differently. [Measurements](docs/review/perf-5-use-and-rest.md)
@@ -21,6 +25,8 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 - Stepping a replay back no longer blanks the page for a moment.
 - A long Antigravity task log that keeps growing is stored at a bounded rate instead of whole at every look.
 - The Git graph no longer jumps down a line when its branch facts load.
+- **Long Antigravity task logs keep showing new output.** Only the first 256 KiB of a background task log was read, so anything written later never appeared. A longer log now shows its newest 256 KiB after an "Earlier output not shown" line. That part starts at a whole line and never inside a private key, so a cut line cannot hide the label redaction needs; if it has no line break at all, it is left out and the line says so. Each read stays bounded and the log is stored at the same bounded rate as a shorter one.
+- **A taken port is explained.** `drishya serve` and `drishya stop` now name the port, what holds it (a Drishya that has just ended, another Drishya, or another program) and what to do next, instead of a raw `EADDRINUSE` error.
 
 ## [0.2.0] - 2026-12-15
 

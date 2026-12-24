@@ -92,6 +92,121 @@ export function isPortFree(port: number, timeoutMs = 1_000): Promise<boolean> {
   });
 }
 
+/**
+ * What holds a port that is not free (0.2.1). `leftover`: the PID the system names has ended, so the system has not let go
+ * of the port yet; Windows can keep listing an ended process for a few seconds after a forced stop. `stopped` says that PID
+ * is the Drishya just stopped (or the one whose leftover serve.pid was found). `drishya`: another running Drishya, shown to
+ * be the one that listed itself. `other`: a running program that is not a listed Drishya. `unknown`: the system named none.
+ */
+export type PortHolder =
+  | { state: 'leftover'; pid: number; stopped: boolean }
+  | { state: 'drishya'; pid: number; kind: InstanceKind; home: string }
+  | { state: 'other'; pid: number; program?: string }
+  | { state: 'unknown' };
+
+/** PIDs listening on `port` in `netstat -ano` (Windows). A listening row has no remote end; its state word is translated, so it is not read. */
+export function parseNetstatListeners(output: string, port: number): number[] {
+  const pids = new Set<number>();
+  for (const line of output.split(/\r?\n/)) {
+    const row = /^\s*TCP\s+\S+:(\d+)\s+(?:0\.0\.0\.0:0|\[::\]:0)\s.*?(\d+)\s*$/i.exec(line);
+    if (row && Number(row[1]) === port && Number(row[2]) > 0) pids.add(Number(row[2]));
+  }
+  return [...pids];
+}
+
+/** PIDs in `lsof -Fp` (`p1234` lines) or `ss -p` (`pid=1234`) output. */
+export function parseUnixListeners(output: string): number[] {
+  const pids = [...output.matchAll(/^p(\d+)$|pid=(\d+)/gm)].map((m) => Number(m[1] ?? m[2])).filter((pid) => pid > 0);
+  return [...new Set(pids)];
+}
+
+/** The PIDs the system says listen on the port. Empty when it names none or will not say. */
+export async function portListeners(port: number, platform: NodeJS.Platform = process.platform): Promise<number[]> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return [];
+  if (platform === 'win32') {
+    const netstat = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'NETSTAT.EXE');
+    return parseNetstatListeners(await run(netstat, ['-ano', '-p', 'TCP']) + await run(netstat, ['-ano', '-p', 'TCPv6']), port);
+  }
+  const env = { ...process.env, LC_ALL: 'C' };
+  const lsof = parseUnixListeners(await run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'], env));
+  if (lsof.length || platform !== 'linux') return lsof;
+  return parseUnixListeners(await run('ss', ['-Hltnp', 'sport', '=', `:${port}`], env));
+}
+
+export interface HolderDeps {
+  listeners: (port: number) => Promise<number[]>;
+  alive: (pid: number) => boolean;
+  facts: (pid: number) => Promise<ProcessFacts | undefined>;
+  registry: () => InstanceEntry[];
+}
+
+const holderDefaults: HolderDeps = { listeners: (port) => portListeners(port), alive: (pid) => isPidAlive(pid), facts: (pid) => processFacts(pid), registry: () => readRegistry() };
+
+/**
+ * Who holds `port`. `stoppedPid` is the Drishya that was just stopped, or whose leftover serve.pid was found. Only looks:
+ * nothing is ended here. A real other program is reported before a leftover, since a leftover lets go on its own.
+ */
+export async function findPortHolder(port: number, stoppedPid?: number, overrides: Partial<HolderDeps> = {}): Promise<PortHolder> {
+  const deps = { ...holderDefaults, ...overrides };
+  const holders: PortHolder[] = [];
+  for (const pid of await deps.listeners(port).catch(() => [])) {
+    if (!deps.alive(pid)) { holders.push({ state: 'leftover', pid, stopped: pid === stoppedPid }); continue; }
+    const facts = await deps.facts(pid);
+    const listed = deps.registry().find((e) => e.pid === pid);
+    if (listed && ownsEntry(listed.startedMs, facts) !== 'recycled') holders.push({ state: 'drishya', pid, kind: listed.kind, home: listed.home });
+    else holders.push({ state: 'other', pid, ...(facts?.program ? { program: shownName(facts.program) } : {}) });
+  }
+  const rank = { other: 0, drishya: 1, leftover: 2, unknown: 3 } as const;
+  return holders.sort((a, b) => rank[a.state] - rank[b.state])[0] ?? { state: 'unknown' };
+}
+
+/** A program's own name for a message: no folder, no `.exe`, never its arguments (a command line can carry a secret). */
+const shownName = (program: string) => program.split(' ')[0]!.split(/[\\/]/).pop()!.replace(/\.exe$/i, '');
+
+const ANOTHER_PORT = '`drishya serve --port <number>`';
+
+/** What `serve` says when the port it was asked for is taken. Names the port, what holds it, and the next step. */
+export function heldPortMessage(port: number, holder: PortHolder): string {
+  switch (holder.state) {
+    case 'leftover': {
+      const who = holder.stopped ? `the Drishya that was stopped (PID ${holder.pid}), which has ended`
+        : `PID ${holder.pid}, which has ended (often a Drishya that was force-stopped)`;
+      return `Port ${port} is still held for ${who}: the system has not let go of the port yet. Wait a few seconds and run \`drishya serve\` again, or start on another port with ${ANOTHER_PORT}.`;
+    }
+    case 'drishya':
+      return `Port ${port} is used by another Drishya (${holder.kind}, PID ${holder.pid}, ${holder.home}). See it with \`drishya ps\` and stop it with \`drishya stop ${port}\`, or start on another port with ${ANOTHER_PORT}.`;
+    case 'other':
+      return `Port ${port} is in use by another program (${holder.program ? `${holder.program}, ` : ''}PID ${holder.pid}). Start on another port with ${ANOTHER_PORT}, or close that program and retry.`;
+    default:
+      return `Port ${port} is in use, and the system did not say by which program. If a Drishya was just force-stopped, wait a few seconds and run \`drishya serve\` again; otherwise start on another port with ${ANOTHER_PORT}.`;
+  }
+}
+
+/** What `drishya stop` adds about the port of the Drishya it stopped or found gone. Empty when there is no port to report. */
+export function portNote(port: number | undefined, portFree: boolean | undefined, holder: PortHolder | undefined): string {
+  if (port === undefined || portFree === undefined) return '';
+  if (portFree) return ` Port ${port} is free.`;
+  const wait = `Wait a few seconds before starting Drishya on it again, or use ${ANOTHER_PORT}.`;
+  switch (holder?.state) {
+    case 'leftover':
+      return holder.stopped ? ` Port ${port} is not free yet: the system still holds it for this Drishya, whose process has ended. ${wait}`
+        : ` Port ${port} is not free yet: the system still holds it for PID ${holder.pid}, which has ended. ${wait}`;
+    case 'drishya':
+      return ` Port ${port} is now used by another Drishya (${holder.kind}, PID ${holder.pid}, ${holder.home}).`;
+    case 'other':
+      return ` Port ${port} is still in use by another program (${holder.program ? `${holder.program}, ` : ''}PID ${holder.pid}).`;
+    default:
+      return ` Port ${port} is not free yet, and the system did not say what holds it. ${wait}`;
+  }
+}
+
+/** `serve`'s error for a port it could not listen on: the plain message above in place of Node's `EADDRINUSE`. Others pass through. */
+export async function explainListenError(error: unknown, stoppedPid?: number, overrides: Partial<HolderDeps> = {}): Promise<unknown> {
+  const { code, port } = (error ?? {}) as { code?: unknown; port?: unknown };
+  if (code !== 'EADDRINUSE' || typeof port !== 'number' || port <= 0) return error;
+  return new Error(heldPortMessage(port, await findPortHolder(port, stoppedPid, overrides)), { cause: error });
+}
+
 export interface StopResult {
   status: 'stopped' | 'none' | 'stale' | 'failed';
   home: string;
@@ -101,6 +216,8 @@ export interface StopResult {
   /** How it ended: it accepted the request and exited, or its process was ended. */
   method?: 'request' | 'kill';
   portFree?: boolean;
+  /** Present only when the port is not free: what holds it. */
+  portHolder?: PortHolder;
   reason?: 'exited' | 'recycled' | 'unreadable' | 'unverified' | 'kill-refused';
 }
 
@@ -110,11 +227,15 @@ export interface StopDeps {
   ask: (home: string, port: number) => Promise<boolean>;
   kill: (pid: number, signal: NodeJS.Signals) => void;
   portFree: (port: number) => Promise<boolean>;
+  /** What holds a port that is not free; `stoppedPid` is the Drishya just stopped or found gone. */
+  holder: (port: number, stoppedPid: number) => Promise<PortHolder>;
   platform: NodeJS.Platform;
   /** How long a `starting` instance is given to listen, an asked one to exit, and a signalled one before SIGKILL. */
   startMs: number;
   exitMs: number;
   killMs: number;
+  /** How long an ended process's port is given to come free before it is reported as held. */
+  portMs: number;
 }
 
 const defaults: StopDeps = {
@@ -123,10 +244,12 @@ const defaults: StopDeps = {
   ask: async (home, port) => (await askInstance(home, port, '/v1/shutdown'))?.status === 202,
   kill: (pid, signal) => { process.kill(pid, signal); },
   portFree: (port) => isPortFree(port),
+  holder: (port, stoppedPid) => findPortHolder(port, stoppedPid),
   platform: process.platform,
   startMs: 5_000,
   exitMs: 10_000,
   killMs: 5_000,
+  portMs: 3_000,
 };
 
 async function until(done: () => boolean, ms: number): Promise<boolean> {
@@ -170,14 +293,25 @@ export async function endInstance(target: Target, overrides: Partial<StopDeps> =
   const { home, pid, port, kind } = target;
   const base = { home, pid, kind, ...(port === undefined ? {} : { port }) };
   const gone = () => !deps.alive(pid);
+  // A port that is not free is reported with what holds it, never as "another program" when it is this Drishya's leftover.
+  const held = async (port: number): Promise<Partial<StopResult>> => ({ portFree: false, portHolder: await deps.holder(port, pid).catch((): PortHolder => ({ state: 'unknown' })) });
   const stale = (reason: 'exited' | 'recycled'): StopResult => { forget(home, pid); return { status: 'stale', ...base, reason }; };
+  /** An ended Drishya's port: says nothing when it is free, as before; says what holds it when it is not. */
+  const exited = async (): Promise<StopResult> => {
+    const result = stale('exited');
+    return port === undefined || await deps.portFree(port).catch(() => true) ? result : { ...result, ...await held(port) };
+  };
   const stopped = async (method: 'request' | 'kill'): Promise<StopResult> => {
     forget(home, pid);
-    return { status: 'stopped', ...base, method, ...(port === undefined ? {} : { portFree: await deps.portFree(port) }) };
+    if (port === undefined) return { status: 'stopped', ...base, method };
+    // The system can take a moment to let go of an ended process's port.
+    let free = await deps.portFree(port);
+    for (const deadline = Date.now() + deps.portMs; !free && Date.now() < deadline;) { await sleep(250); free = await deps.portFree(port); }
+    return { status: 'stopped', ...base, method, ...(free ? { portFree: true } : await held(port)) };
   };
-  if (gone()) return stale('exited');
+  if (gone()) return exited();
   if (port !== undefined && await deps.ask(home, port).catch(() => false) && await until(gone, deps.exitMs)) return stopped('request');
-  if (gone()) return stale('exited');
+  if (gone()) return exited();
 
   const owner = target.owns(await deps.facts(pid));
   // It may have finished its own shutdown while the process was being looked up.
@@ -209,7 +343,11 @@ export async function stopInstance(home: string, overrides: Partial<StopDeps> = 
   const kind = recordKind(home);
   if (!record.alive) {
     forget(home, pid);
-    return { status: 'stale', home, pid, kind, reason: 'exited' };
+    // After a forced stop, the system may still hold its port: say so, and what holds it. A free port changes nothing here.
+    const { port } = record.info;
+    if (port === undefined || await deps.portFree(port).catch(() => true)) return { status: 'stale', home, pid, kind, reason: 'exited' };
+    const portHolder = await deps.holder(port, pid).catch((): PortHolder => ({ state: 'unknown' }));
+    return { status: 'stale', home, pid, port, kind, reason: 'exited', portFree: false, portHolder };
   }
   // One that is still starting has no port yet; give it a moment so it can be asked rather than ended.
   await until(() => {
@@ -229,7 +367,7 @@ export function describeStop(result: StopResult): string {
   if (result.status === 'stale') {
     const why = result.reason === 'recycled' ? `PID ${pid} now belongs to another program, which was not touched`
       : result.reason === 'unreadable' ? 'it could not be read' : `PID ${pid} has already exited`;
-    return `No Drishya is running for ${home}. Removed a leftover serve.pid: ${why}.`;
+    return `No Drishya is running for ${home}. Removed a leftover serve.pid: ${why}.${result.portFree === false ? portNote(port, false, result.portHolder) : ''}`;
   }
   if (result.status === 'failed') {
     const why = result.reason === 'unverified' ? 'it did not answer, and it cannot be confirmed as that Drishya, so it was not ended'
@@ -237,6 +375,5 @@ export function describeStop(result: StopResult): string {
     return `Could not stop Drishya (${who}) for ${home}: ${why}. End PID ${pid} yourself, then run \`drishya stop\` again.`;
   }
   const how = result.method === 'kill' ? ' It did not answer the shutdown request, so its process was ended.' : '';
-  const free = port === undefined ? '' : result.portFree ? ` Port ${port} is free.` : ` Port ${port} is still in use by another program.`;
-  return `Stopped Drishya (${who}).${how}${free}`;
+  return `Stopped Drishya (${who}).${how}${portNote(port, result.portFree, result.portHolder)}`;
 }
