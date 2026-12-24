@@ -76,14 +76,57 @@ describe('Antigravity task-log reads past the cap', () => {
     expect(shown(result.text)).toBe(OUTPUT_LIMIT);
   });
 
-  it('starts a log with no line breaks after a space, at a whole character, and holds back an unfinished one', async () => {
+  it('starts after the first line break even when it is more than 16 KiB into the newest part', async () => {
     const { root, log } = await scratch();
-    await writeFile(log, Buffer.concat([Buffer.from('é '.repeat(OUTPUT_LIMIT / 2)), Buffer.from([0xe2, 0x82])]));
+    // The cut falls 100 bytes into a long line that ends 100 KiB later.
+    const rest = 'word '.repeat(20 * 1024) + '\n', kept = filler(OUTPUT_LIMIT - rest.length);
+    await writeFile(log, 'first\n' + 'p'.repeat(100) + rest + kept);
     const result = await tail(root, log);
     if (!result.available) throw new Error('unavailable');
-    expect(result.text).not.toContain('\uFFFD');
-    expect(result.text.slice(result.text.indexOf('\n') + 1)).toMatch(/^(é )+$/);
-    expect(shown(result.text)).toBeLessThanOrEqual(OUTPUT_LIMIT);
+    const omitted = 6 + 100 + rest.length;
+    expect(result.omittedBytes).toBe(omitted);
+    expect(result.text).toBe(omittedMarker(omitted, 106 + OUTPUT_LIMIT) + kept);
+  });
+
+  it('leaves the newest part out when it has no line break, and the note says nothing follows', async () => {
+    const { root, log } = await scratch();
+    const total = 5 * 60_000;
+    await writeFile(log, 'word '.repeat(60_000));
+    const result = await tail(root, log);
+    if (!result.available) throw new Error('unavailable');
+    expect(result).toMatchObject({ bytes: total, omittedBytes: total, truncated: true });
+    expect(result.text).toBe(`[Output not shown: all ${total} bytes. The newest part has no safe place to start.]\n`);
+  });
+
+  it('starts at a whole line in a log with CRLF line ends, wherever the cut falls', async () => {
+    const { root, log } = await scratch();
+    const line = (i: number) => `line ${String(i).padStart(8, '0')} `.padEnd(62, '.') + '\r\n';
+    // Extra bytes at the end move the cut: mid-line, just before CR, between CR and LF, just after LF.
+    for (const [cut, first] of [[30, 11], [62, 11], [63, 11], [64, 11]] as const) {
+      const body = Array.from({ length: 10 + OUTPUT_LIMIT / 64 }, (_, i) => line(i)).join('') + 'e'.repeat(cut);
+      await writeFile(log, body);
+      const result = await tail(root, log);
+      if (!result.available) throw new Error('unavailable');
+      expect(result.omittedBytes).toBe(first * 64);
+      expect(result.text).toBe(omittedMarker(first * 64, body.length) + body.slice(first * 64));
+    }
+  });
+
+  it('never splits a character at the cut, and holds back an unfinished one at the end', async () => {
+    const { root, log } = await scratch();
+    const long = Buffer.from('€'.repeat(8 * 1024) + '\n'); // 24 KiB on one line
+    const kept = Buffer.from('é'.repeat(31) + '\n'), unfinished = Buffer.from([0xe2, 0x82]);
+    // The cut falls 1 and then 2 bytes into a three-byte character of the long line.
+    for (const into of [1, 2]) {
+      const room = OUTPUT_LIMIT - (long.length - 3 - into) - unfinished.length, count = Math.floor(room / kept.length);
+      const pad = Buffer.from('p'.repeat(room - count * kept.length));
+      await writeFile(log, Buffer.concat([long, ...Array.from({ length: count }, () => kept), pad, unfinished]));
+      const result = await tail(root, log);
+      if (!result.available) throw new Error('unavailable');
+      expect(result.text).not.toContain('\uFFFD');
+      expect(result.omittedBytes).toBe(long.length);
+      expect(result.text.slice(result.text.indexOf('\n') + 1)).toBe(kept.toString().repeat(count) + pad.toString());
+    }
   });
 
   it('keeps the first-bytes read for persisted step output', async () => {
@@ -143,17 +186,39 @@ describe('Antigravity task-log cut and secrets', () => {
     const clean = redacted(result.text);
     expect(clean).not.toContain(token.slice(20));
     expect(clean).not.toContain(token.slice(30));
-    // It starts after the first whitespace in the newest part.
-    expect(result.text.split('\n')[1]).toBe('w'.repeat(20 * 1024));
+    // The rest of that line is dropped: the shown part starts at the line after it.
+    expect(result.text.split('\n')[1]).toBe('line 00000000 '.padEnd(63, '.'));
   });
 
-  it('a newest part with no line break and no whitespace is left out', async () => {
-    const { root, log } = await scratch();
-    await writeFile(log, 'ghp_' + 'A'.repeat(OUTPUT_LIMIT + 100));
-    const result = await tail(root, log);
-    if (!result.available) throw new Error('unavailable');
-    expect(result.text).toBe(omittedMarker(OUTPUT_LIMIT + 104, OUTPUT_LIMIT + 104));
-    expect(result.omittedBytes).toBe(OUTPUT_LIMIT + 104);
+  // Redaction knows these values only by the label before them, and a space separates the two. Starting after a space
+  // dropped the label and kept the value (#639 review).
+  describe.each([
+    ['Authorization: Bearer ', 'FakeBearerForTests-0123456789.abcdefXYZ'],
+    ['AWS_SECRET_ACCESS_KEY = ', 'FakeAwsSecretForTests/0123456789+abcdXYZ'],
+  ])('a value whose label "%s" is just before the cut', (label, value) => {
+    it('is redacted when the line is whole', () => {
+      expect(redacted(`${label}${value} more`)).not.toContain(value);
+    });
+
+    it('is not kept when its line is longer than 16 KiB', async () => {
+      const { root, log } = await scratch();
+      const rest = value + ' ' + 'w'.repeat(20 * 1024) + '\n';
+      await writeFile(log, lines(0, 10) + label + rest + filler(OUTPUT_LIMIT - rest.length));
+      const result = await tail(root, log);
+      if (!result.available) throw new Error('unavailable');
+      expect(redacted(result.text)).not.toContain(value);
+      expect(result.omittedBytes).toBe(640 + label.length + rest.length);
+    });
+
+    it('is not kept when no line break follows', async () => {
+      const { root, log } = await scratch();
+      const rest = (value + ' ').padEnd(OUTPUT_LIMIT, 'w ');
+      await writeFile(log, lines(0, 10) + label + rest);
+      const result = await tail(root, log);
+      if (!result.available) throw new Error('unavailable');
+      expect(redacted(result.text)).not.toContain(value);
+      expect(result.omittedBytes).toBe(result.bytes);
+    });
   });
 
   it('normal output across the cut is unchanged apart from the marker', async () => {

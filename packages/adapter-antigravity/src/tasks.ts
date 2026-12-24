@@ -3,8 +3,6 @@ import { join, relative, resolve } from 'node:path';
 import { localPath, readablePath, openObservation } from './paths.ts';
 
 export const OUTPUT_LIMIT = 256 * 1024;
-/** How far into a tail window a line break is looked for, so the shown part starts at a whole line. */
-const LINE_SEARCH = 16 * 1024;
 export type CapturedOutput =
   | { available: true; path: string; text: string; bytes: number; truncated: boolean; signature: string; omittedBytes?: number }
   | { available: false; reason: 'not-recorded' | 'removed' | 'outside-harness-folder' | 'unreadable' };
@@ -42,33 +40,28 @@ export function outputReferences(content: string): string[] {
   return [...new Set(content.match(/(?:file:\/\/\/|[a-zA-Z]:[\\/]|\/)[^\r\n`"<>]*?\.system_generated[\\/](?:steps[\\/]\d+[\\/]output\.txt|tasks[\\/]task-\d+\.log)/g) ?? [])];
 }
 
-/** The one line put before the newest part of a log that is larger than the read limit. */
+/** The one line put before the newest part of a log that is larger than the read limit, or in place of a part left out. */
 export function omittedMarker(omitted: number, total: number): string {
+  if (omitted >= total) return `[Output not shown: all ${total} bytes. The newest part has no safe place to start.]\n`;
   return `[Earlier output not shown: the first ${omitted} of ${total} bytes. The newest output follows.]\n`;
 }
 
-/** ASCII whitespace: no secret pattern runs across one, so a part that starts after one starts at a whole token. */
-const isSpace = (byte: number) => byte === 0x20 || (byte >= 0x09 && byte <= 0x0d);
 /** A private-key armour line. Redaction finds a key by its BEGIN line, so a key's back half must not be shown alone. */
 const KEY_ARMOUR = /-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----/;
 
 /**
- * Where a tail window should start, given the byte just before it, so nothing is shown that redaction can no longer
- * recognise (#639 review): after the first line break near its start; else after its first whitespace; else nowhere
- * (the whole window is left out). Then, if an END PRIVATE KEY line comes before any BEGIN line, after that END line.
+ * Where a tail window should start, given the byte just before it, so a cut line never loses the front that redaction
+ * needs (#639 review): after the first line break anywhere in it; with none, nowhere (the whole window is left out).
+ * Other whitespace is not a safe start: `Authorization: Bearer <token>` and `AWS_SECRET_ACCESS_KEY = <key>` are known
+ * only by the label before the space. Then, if an END PRIVATE KEY line comes before any BEGIN line, after that END line.
  * Every start is just after an ASCII byte, so it is always at a whole UTF-8 character.
  */
 function tailStart(before: number | undefined, buffer: Buffer): number {
   let start: number;
   if (before === 0x0a) start = 0;
   else {
-    const newline = buffer.subarray(0, LINE_SEARCH).indexOf(0x0a);
-    if (newline >= 0) start = newline + 1;
-    else if (before !== undefined && isSpace(before)) start = 0;
-    else {
-      const space = buffer.findIndex(isSpace);
-      start = space >= 0 ? space + 1 : buffer.length;
-    }
+    const newline = buffer.indexOf(0x0a);
+    start = newline >= 0 ? newline + 1 : buffer.length;
   }
   // Latin-1 maps one byte to one character, so an index into it is a byte offset; the armour lines are plain ASCII.
   const armour = KEY_ARMOUR.exec(buffer.toString('latin1', start));
@@ -83,9 +76,9 @@ function tailStart(before: number | undefined, buffer: Buffer): number {
  * Raw text stays private to ingest; the caller must seal it before storage or presentation.
  * By default the first `limit` bytes are read (a step's persisted output is written once). With `tail`, a file
  * larger than `limit` gives its newest `limit` bytes instead, behind `omittedMarker`, so a background task log
- * that keeps growing keeps showing its new output. The newest part never starts inside a line, a token or a private
- * key, so redaction still sees every secret whole (see `tailStart`). Either way it is one bounded read, never the
- * whole file.
+ * that keeps growing keeps showing its new output. The newest part starts at a whole line and never inside a private
+ * key, and is left out when it has no line break to start after (see `tailStart`). Either way it is one bounded read,
+ * never the whole file.
  */
 export async function readOutput(root: string, conversation: string, reference: string, limit = OUTPUT_LIMIT, options: { tail?: boolean } = {}): Promise<CapturedOutput> {
   const candidate = localPath(reference);

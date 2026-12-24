@@ -359,3 +359,20 @@ it('stores a log past the read limit at the same bounded rate while it grows', a
   expect((stored()[1]!.payload as any).outputSource.bytes).toBe(statSync(log).size);
   vi.restoreAllMocks();
 });
+
+// A newest part with no line break is left out (#639 review), so only a short note is stored. Its byte count changes with
+// every write, so the wait must come from the size of the part that was read, not from the length of the note.
+it('stores the note for a left-out log at the same bounded rate while it grows', async () => {
+  writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'serve' })] })) + line(row(1, 'GENERIC', 'Task ID: 7', { status: 'RUNNING' })));
+  const log = join(dir, 'brain', 'parent', '.system_generated', 'tasks', 'task-7.log'); mkdirSync(join(log, '..'), { recursive: true });
+  writeFileSync(log, 'progress '.repeat(40_000)); // 360 KB on one line
+  let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const result = await ingest.importSource('antigravity', journal);
+  const stored = () => store.observationsOfKinds(result.recordingId, ['tool.result']).filter(o => (o.payload as any).resultUpdate);
+  expect(stored()).toHaveLength(1);
+  expect((stored()[0]!.payload as any).outputSource).toMatchObject({ truncated: true, bytes: 360_000, omittedBytes: 360_000 });
+  for (let i = 0; i < 100; i++) { now += 100; appendFileSync(log, 'progress '); await ingest.sync(result.recordingId); }
+  expect(stored()).toHaveLength(1);
+  now += 7000; await ingest.sync(result.recordingId); expect(stored()).toHaveLength(2);
+  vi.restoreAllMocks();
+});

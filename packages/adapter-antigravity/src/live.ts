@@ -2,7 +2,7 @@ import type { Observation } from '@drishya/contracts';
 import { createHash } from 'node:crypto';
 import { sanitize } from '@drishya/privacy';
 import type { ParseContext, RawObservation, RecordParser } from '@drishya/capture-core';
-import { readOutput, statOutput, outputReferences, taskId, taskInResult, taskOutputPath, taskState, type CapturedOutput } from './tasks.ts';
+import { OUTPUT_LIMIT, readOutput, statOutput, outputReferences, taskId, taskInResult, taskOutputPath, taskState, type CapturedOutput } from './tasks.ts';
 import { readChildren, type ChildReference } from './subagents.ts';
 import { recordedExitCode } from './tools.ts';
 import type { Summary } from './summaries.ts';
@@ -296,9 +296,10 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
         if (receipt) {
           // Output is moving. A short log is looked at again next turn. Each look stores the whole captured text again, so
           // a log over 16 KB waits: about 16 KB is stored a second, which is 16 s between looks at the read limit. The
-          // task's end is read at once (a finished task then gets a short bounded follow-up).
+          // task's end is read at once (a finished task then gets a short bounded follow-up). A log past the limit waits as
+          // long even when its newest part was left out: the note's byte count changes with every write.
           task.postTerminalPolls = 0;
-          const captured = (receipt.payload.text as string).length;
+          const captured = Math.max((receipt.payload.text as string).length, result?.available && result.omittedBytes !== undefined ? OUTPUT_LIMIT : 0);
           task.nextPollAt = task.terminal ? now + 5000 : captured > 16_384 ? now + captured / 16 : undefined;
           out.push(receipt);
           if (task.terminal) out.push(matched({ ...task.call, args: task.call.input, intent: { kind: 'other' }, step: Number.parseInt(task.call.id.split(':')[1] ?? '', 10) }, { agentId }));
