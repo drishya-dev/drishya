@@ -208,7 +208,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const idleMs = opts.sessionIdleMs ?? 12 * 60 * 60 * 1000;
   const maxAgeMs = opts.sessionMaxAgeMs ?? 7 * 24 * 60 * 60 * 1000;
   const maxSessions = opts.maxSessions ?? 32;
-  const sessions = new Map<string, { created: number; lastSeen: number; host?: PaneHost }>();
+  // `pane`: signed in by an agent pane's one-use launch link, not by `drishya serve`'s link or token (#598: such a page cannot stop Drishya).
+  const sessions = new Map<string, { created: number; lastSeen: number; host?: PaneHost; pane?: true }>();
   const launchCodes = new Map<string, number>();
   const issueLaunchCode = (): string => {
     const t = now();
@@ -311,7 +312,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   };
 
   // Both sign-in routes share one expiry, cap and cookie policy.
-  const issueSession = (res: ServerResponse, host?: PaneHost) => {
+  const issueSession = (res: ServerResponse, host?: PaneHost, pane = false) => {
     const t = now();
     for (const [sid, session] of sessions) if (sessionExpired(session, t)) revokeSession(sid);
     while (sessions.size >= maxSessions) {
@@ -319,7 +320,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       revokeSession(oldest[0]);
     }
     const sid = randomBytes(24).toString('hex');
-    sessions.set(sid, { created: t, lastSeen: t, ...(host ? { host } : {}) });
+    sessions.set(sid, { created: t, lastSeen: t, ...(host ? { host } : {}), ...(pane ? { pane: true as const } : {}) });
     res.setHeader('set-cookie', `drishya_session=${sid}; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; SameSite=Strict; Path=/`);
   };
 
@@ -393,7 +394,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           && typeof body.code === 'string' && typeof body.recordingId === 'string' && app.store.getRecording(body.recordingId)
           ? opts.embedCodes.consume(body.code, body.recordingId) : undefined;
         if (!body || !redeemed) throw new HttpError(401, 'invalid or expired launch');
-        issueSession(res, redeemed.host);
+        issueSession(res, redeemed.host, true);
         // The pane is remembered, read-only, so a saved tab at this address signs in again after a restart. A failure to store it
         // must not fail the sign-in: the pane just has to be opened by a link again next time.
         try { if (panes) res.appendHeader('set-cookie', paneCookie(await panes.issue(redeemed.host))); } catch { /* not remembered */ }
@@ -497,6 +498,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     void request.finally(() => { done(); inFlight.delete(request); });
   });
 
+  /** #598 (0.2.1): may this sign-in stop Drishya from Settings? Only a server the CLI started can be stopped at all. A remembered
+   *  pane (read-only) never may, and neither may a page signed in by an agent pane's launch link: a closed pane reopens with
+   *  `/drishya`, and a pane should not end the Drishya a person is reading elsewhere. The launch token, or a session from
+   *  `drishya serve`'s link, may. */
+  const mayStop = (auth: string | true): boolean => {
+    if (!opts.onShutdownRequest) return false;
+    if (auth === true) return true;
+    const session = auth.startsWith('pane:') ? undefined : sessions.get(auth);
+    return !!session && !session.pane && !session.host;
+  };
   const route = async (req: IncomingMessage, res: ServerResponse, url: URL, auth: string | true) => {
     const m = req.method ?? 'GET';
     const parts = url.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent); // drop "v1"
@@ -542,7 +553,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         dataDir: app.store.dataDir,
         logDir: logDir(app.store.dataDir),
         adapters: Object.values(app.ingest.descriptors),
+        stoppable: mayStop(auth),
       });
+    }
+    // #598 (0.2.1): Settings → About stops this Drishya. Only a full sign-in on a server the CLI started (see `mayStop`); the
+    // reply goes out first and the server ends itself, exactly as for `drishya stop`. No PID is ended from here.
+    if (a === 'instance' && id === 'stop' && !sub && m === 'POST') {
+      if (!opts.onShutdownRequest) throw new HttpError(404, 'this Drishya cannot be stopped from the page; stop it where it was started');
+      if (!mayStop(auth)) throw new HttpError(403, 'only the full Drishya page can stop Drishya, not an agent app pane');
+      const body = await readJson(req, 256) as Record<string, unknown> | null;
+      if (!body || Array.isArray(body) || body.confirm !== true) throw new HttpError(400, 'Send confirm: true to stop Drishya.');
+      const stop = opts.onShutdownRequest;
+      res.once('close', () => setImmediate(stop));
+      return json(res, { stopping: true }, 202);
     }
     // #603: Settings → About shows the local diagnostics log. A fixed folder of this data folder; nothing from the request names it.
     if (a === 'diagnostics' && id === 'open-log-folder' && m === 'POST') return json(res, { opened: await (opts.openFolder ?? openFolder)(logDir(app.store.dataDir)) });

@@ -15,7 +15,7 @@ import { latestOnly } from './lib/sync.ts';
 import { materialCache } from './lib/artifact-cache.ts';
 import { shiftTurns } from './lib/turns-store.ts';
 import { workspaceMemory } from './lib/workspace-memory.ts';
-import type { HistoryPage, HistoryQuery } from '../../../packages/scene/src/history.ts';
+import { readInParts, type HistoryPage, type HistoryQuery } from '../../../packages/scene/src/history.ts';
 
 /** One guard for every projection load, so the newest open or reload is the only one that lands. */
 const newest = latestOnly();
@@ -32,7 +32,7 @@ function revisionsOf(recordings: RecordingSummary[]): Record<string, number> {
 export type HistoryMode = 'work' | 'conversation';
 export const HISTORY_MODE_SCOPE = '@home', HISTORY_MODE_KEY = 'history/mode';
 
-export type Screen = 'loading' | 'home' | 'viewer' | 'no-daemon' | 'signed-out' | 'error' | 'embed-missing' | 'embed-empty';
+export type Screen = 'loading' | 'home' | 'viewer' | 'no-daemon' | 'signed-out' | 'error' | 'embed-missing' | 'embed-empty' | 'stopped';
 
 interface State {
   source?: DataSource;
@@ -225,7 +225,7 @@ export const useApp = create<State>((set, get) => ({
       }
       const count = recordings.filter((r) => id.split('+').includes(r.id)).reduce((n, r) => n + r.observationCount, 0);
       const bytes = recordings.filter((r) => id.split('+').includes(r.id)).reduce((n, r) => n + (r.sourceBytes ?? 0), 0);
-      const page = (count > 10_000 || bytes > 32 * 1024 * 1024) && src.history ? await src.history(id, { step: typeof opts.at === 'number' ? opts.at : opts.play ? 0 : undefined, start: saved?.follow === false ? saved.start : undefined, selectedOperationId: saved?.selectedOp, filter: saved?.filter }) : undefined;
+      const page = readInParts(count, bytes) && src.history ? await src.history(id, { step: typeof opts.at === 'number' ? opts.at : opts.play ? 0 : undefined, start: saved?.follow === false ? saved.start : undefined, selectedOperationId: saved?.selectedOp, filter: saved?.filter }) : undefined;
       const projection = page?.projection ?? await src.projection(id);
       if (!current() || get().recordingId !== id) return; // the user moved on; this response is stale
       const recording = recordings.find((r) => r.id === id) ?? recordings.find((r) => r.id === id.split('+')[0]) ?? recordings[0];
@@ -269,7 +269,7 @@ export const useApp = create<State>((set, get) => ({
     if (!current() || get().recordingId !== recordingId) return;
     const count = recordings.filter((r) => recordingId.split('+').includes(r.id)).reduce((n, r) => n + r.observationCount, 0);
     const bytes = recordings.filter((r) => recordingId.split('+').includes(r.id)).reduce((n, r) => n + (r.sourceBytes ?? 0), 0);
-    if (source.history && (get().historyPage || count > 10_000 || bytes > 32 * 1024 * 1024)) {
+    if (source.history && (get().historyPage || readInParts(count, bytes))) {
       set({ recordings, recording: recordings.find((r) => r.id === recordingId) ?? recordings.find((r) => r.id === recordingId.split('+')[0]) ?? get().recording });
       // PERF-4: the open page may be the recent-first one; its passage numbers are not the whole history's, so a reader
       // who scrolled away is kept at their place by passage identity when the whole page replaces it.

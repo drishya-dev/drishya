@@ -43,8 +43,11 @@ test('upward scrolling keeps visible material steady across delayed, variable-he
     await expect.poll(() => history.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
     await page.waitForTimeout(400);
     await pointAtHistory(page, history);
+    // Only the parts that arrive while scrolling count here: opening asks for its own.
+    const opening = pages;
     await beginReadingSamples(page);
-    for (let n = 0; n < 95; n++) {
+    // Two parts arrive after about 130 steps here and a little later on a slower machine, so keep going until they have.
+    for (let n = 0; n < 150 || (pages - opening < 2 && n < 250); n++) {
       await page.mouse.wheel(0, -145);
       // Include pauses beyond the old two-RAF stability check: page responses and
       // ResizeObserver were otherwise absent from the assertion window.
@@ -52,7 +55,7 @@ test('upward scrolling keeps visible material steady across delayed, variable-he
     }
     await page.waitForTimeout(300);
     const samples = await finishReadingSamples(page);
-    expect(pages).toBeGreaterThan(2);
+    expect(pages - opening).toBeGreaterThan(1);
     expect(samples.frames).toBeGreaterThan(100);
     expect(samples.jumps, 'Mounted material must move with the wheel, never jump out and back after paging').toEqual([]);
     await expect(page.getByRole('button', { name: /Back to latest/ })).toBeVisible();

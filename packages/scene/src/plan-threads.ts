@@ -88,6 +88,48 @@ export function planThreads(p: Projection, include: (op: Operation) => boolean =
   return out;
 }
 
+/**
+ * The checklists of one loaded part of a session, numbered and compared over the whole of it. The part alone cannot say it:
+ * its first checklist may be the fourteenth of its prompt, and what it changed is told by the thirteenth.
+ */
+export interface PlanPart {
+  threads: (Omit<PlanThread, 'revisions'> & { count: number; revisions: [index: number, revision: PlanRevision][] })[];
+  /** Operation id to its thread and its place there. */
+  at: Record<string, [thread: number, index: number]>;
+}
+/** Earlier revisions a part carries for the reader's "Earlier revision", counted in list items over the whole part. */
+const EARLIER_ITEMS = 1_000;
+
+export function planPart(p: Projection, loaded: ReadonlySet<string>): PlanPart | undefined {
+  const shown = [...planThreads(p)].filter(([id]) => loaded.has(id));
+  if (!shown.length) return undefined;
+  const wanted = new Map<PlanThread, Set<number>>();
+  for (const [, { thread, index }] of shown) (wanted.get(thread) ?? wanted.set(thread, new Set()).get(thread)!).add(index);
+  let room = EARLIER_ITEMS;
+  // Back from each shown revision without a hole, so stepping back stops only where the part ends.
+  for (const [thread, indexes] of wanted) for (let i = Math.max(...indexes) - 1; i >= 0; i--) {
+    if (indexes.has(i)) continue;
+    if ((room -= thread.revisions[i]!.items.length) < 0) break;
+    indexes.add(i);
+  }
+  const order = [...wanted.keys()];
+  return {
+    threads: order.map((thread) => ({ id: thread.id, agentId: thread.agentId, turn: thread.turn, lead: thread.lead, count: thread.revisions.length,
+      revisions: [...wanted.get(thread)!].sort((a, b) => a - b).map((i) => [i, thread.revisions[i]!]) })),
+    at: Object.fromEntries(shown.map(([id, { thread, index }]) => [id, [order.indexOf(thread), index]])),
+  };
+}
+
+/** The same positions {@link planThreads} gives; a revision outside the part is a hole in `revisions`. */
+export function planPositions(part: PlanPart | undefined): Map<string, PlanPosition> {
+  const threads = (part?.threads ?? []).map(({ count, revisions, ...thread }): PlanThread => {
+    const all = new Array<PlanRevision>(count);
+    for (const [index, revision] of revisions) all[index] = revision;
+    return { ...thread, revisions: all };
+  });
+  return new Map(Object.entries(part?.at ?? {}).map(([id, [thread, index]]) => [id, { thread: threads[thread]!, index }]));
+}
+
 export interface PinnedPlan {
   operationId: string;
   /** 1-based number of the newest revision shown, and how many the turn has so far. */

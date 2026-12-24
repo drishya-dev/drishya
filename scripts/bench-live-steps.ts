@@ -49,7 +49,7 @@ async function daemon() {
         value = { recordingId: imported.recordingId, importMs: performance.now() - start, observations: app.store.countObservations(imported.recordingId) };
       } else if (m.type === 'serve') {
         app.ingest.startLive(m.recordingId!);
-        server = await startServer({ app, port: 0 });
+        server = await startServer({ app, port: 0, ...(process.env.DRISHYA_BENCH_UI ? { uiDir: process.env.DRISHYA_BENCH_UI } : {}) });
         value = { url: server.launchUrl };
       } else if (m.type === 'sample') {
         value = { rssMiB: process.memoryUsage.rss() / 1048576, observations: app.store.countObservations(m.recordingId!), commits: commits.splice(0) };

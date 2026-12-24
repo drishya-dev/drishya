@@ -29,7 +29,7 @@ describe('every place a program is started', () => {
       'apps/daemon/src/native-readiness.ts', //    `claude --version` style probes
       'apps/daemon/src/native-settings.ts', //     the explicit settings probe
       'apps/daemon/src/open-folder.ts', //         the system file manager on Drishya's own log folder (#603)
-      'apps/daemon/src/stop.ts', //                when a PID started (`ps`, PowerShell), before `drishya stop` may end it (#598)
+      'apps/daemon/src/stop.ts', //                when a PID started (`ps`, PowerShell), before `drishya stop` may end it (#598); which PID listens on a taken port (System32 netstat, `lsof`, `ss`), only to name it (0.2.1)
     ]);
   });
 

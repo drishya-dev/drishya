@@ -128,7 +128,7 @@ describe('Antigravity: a fold appended at any split point equals a full rebuild'
       expect(finished.appended + finished.rebuilt).toBeGreaterThan(0);
       expect(live.appended + live.rebuilt).toBeGreaterThan(0);
       if (name === 'native-cases') expect(finished.appended + live.appended).toBeGreaterThan(0);
-    });
+    }, 30_000); // every split point is rebuilt: over 5 s on GitHub's Intel Macs
   }
 });
 

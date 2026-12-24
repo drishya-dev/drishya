@@ -91,7 +91,8 @@ for (const width of [600, 1440]) {
     await expect(dialog.getByRole('button', {name: 'Read more input', exact: true})).toBeVisible();
     expect(Buffer.byteLength(await dialog.locator('[data-queued-input-text]').innerText())).toBeLessThanOrEqual(256 * 1024);
     await dialog.getByRole('button', {name: 'Copy complete input', exact: true}).click();
-    await expect(dialog.getByRole('button', {name: 'Copied', exact: true})).toBeVisible();
+    // Reading and laying out all of it takes over 10 s on GitHub's Intel Macs.
+    await expect(dialog.getByRole('button', {name: 'Copied', exact: true})).toBeVisible({timeout: 30_000});
     // The OS clipboard can normalize CRLF; the submitted capture must remain byte-faithful.
     expect(await page.evaluate(() => (window as Window & {copiedQueueInput?: string}).copiedQueueInput)).toBe(original);
     expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')).toBe(original.replace(/\r\n/g, '\n'));

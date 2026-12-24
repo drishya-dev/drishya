@@ -4,16 +4,14 @@ What is planned for Drishya, in plain words. This is a direction, not a promise:
 
 ## Published release
 
-[Drishya 0.2.0](https://github.com/drishya-dev/drishya/releases/tag/v0.2.0) is the latest release. Run `npx drishya serve` with Node.js 24 or newer. It observes Claude Code, Codex and Antigravity sessions live and in replay, with an opt-in prompt controller for Claude Code and Codex, and `/drishya` opens the session you are in beside your agent. Read the [0.2.0 release notes](docs/release-notes-0.2.0.md) for what it does in each app and what was checked; the [first release notes](docs/release-notes-0.1.0.md) record the original platform checks.
+[Drishya 0.2.1](https://github.com/drishya-dev/drishya/releases/tag/v0.2.1) is the latest release. Run `npx drishya serve` with Node.js 24 or newer. It observes Claude Code, Codex and Antigravity sessions live and in replay, with an opt-in prompt controller for Claude Code and Codex, and `/drishya` opens the session you are in beside your agent. The [0.2.1 release notes](docs/release-notes-0.2.1.md) list what changed since 0.2.0. Read the [0.2.0 release notes](docs/release-notes-0.2.0.md) for what it does in each app and what was checked; the [first release notes](docs/release-notes-0.1.0.md) record the original platform checks.
 
 - **Platform acceptance.** Releases are hand-tested on Windows 11 and, for 0.1.0, Ubuntu under WSL2. Physical Mac, lower-resource machines and broader hands-on coverage remain open. See [MAC-1](docs/review/mac-1-acceptance.md) and [REL-2](docs/review/rel-2-physical-acceptance.md).
 - **Security follow-up.** The [SEC-4b report](docs/review/sec-4-pentest.md) records what the installed-build testing and scans covered and which second-device, second-account and cross-platform checks remain. The embed pane's second-account and port check is still manual.
 
 ## Planned for 0.2.x
 
-- **Stop in Settings.** A Stop button beside the running Drishya, finishing #598 (the CLI shipped in 0.2.0).
-- **Task-log cap.** A 256 KiB limit on Antigravity task-log reads.
-- **Windows port message.** A clear message when Windows still reports the port in use after a forced stop.
+- **Wrapped card rows line up.** Every row of a wrapped passage starts at the same edge ([#633](https://github.com/drishya-dev/drishya/issues/633)).
 
 ## Under review and in progress
 
