@@ -67,6 +67,33 @@ async function placeInMiddle(page: Page, kind: 'turn' | 'prose' | 'ops') {
   await page.waitForTimeout(1200);
 }
 
+// The newest part of a session opens first and the whole history replaces it a moment later. The view holds still for that
+// swap, and a switch during the hold used to leave a follower tens of thousands of pixels above the latest work.
+for (const motion of [0, 1]) test(`switching the moment the whole history arrives keeps a follower at the latest (motion ${motion})`, async ({ page }) => {
+  const own = mkdtempSync(join(tmpdir(), 'drishya-switch-swap-')), fresh = new App(join(own, 'store')), host = await startServer({ app: fresh, port: 0 });
+  try {
+    const session = (await fresh.ingest.importSource('claude-code', writeLongSession(own, 'long'))).recordingId;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(host.launchUrl); await expect(page.locator('.home')).toBeVisible();
+    await page.goto(`${host.url}/?experience=modern&motion=${motion}#/r/${session}`);
+    await page.evaluate(() => new Promise<void>((done) => {
+      let part = 0;
+      const look = () => {
+        const height = document.querySelector('.history')?.scrollHeight ?? 0;
+        const button = [...document.querySelectorAll<HTMLElement>('[aria-label="Read the session as"] button')].find((item) => item.textContent?.trim() === 'Conversation');
+        if (part && button && height > part * 3) { button.click(); done(); return; }
+        if (height > 5_000 && height < 50_000) part = height;
+        requestAnimationFrame(look);
+      };
+      look();
+    }));
+    const gap = () => page.locator('.history').evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await expect(mode(page, 'Conversation')).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(gap, { timeout: 8000 }).toBeLessThan(40);
+    await page.waitForTimeout(1000); expect(await gap()).toBeLessThan(40);
+  } finally { await host.close(); await fresh.close(); rmSync(own, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
 // First: a recording that has never been opened has no saved reading place for the daemon to restore, so Follow is on.
 test('a reader who is following the latest stays on the latest when switching', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
