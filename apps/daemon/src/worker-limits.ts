@@ -60,13 +60,20 @@ export class HeapBudget {
 /**
  * V8's own limit is not safe to reach. Node then asks the worker to stop and allows it a little more heap, but a step that
  * cannot be interrupted (one large `JSON.parse`) may need more than that, and V8 answers by ending the whole process: the
- * daemon, with every session in it. So V8's limit lies two margins above the one the worker is meant to have, and Drishya
- * stops the worker itself one margin above it. The first margin is for garbage: V8 lets a heap grow about halfway from what
- * is in use to its limit before it collects, so a worker within its limit never gets there. The second is for what one step
- * allocates before the worker can be stopped.
+ * daemon, with every session in it. So V8's limit lies well above the one the worker is meant to have, and Drishya stops the
+ * worker itself in between.
+ *
+ * Below that point is room for garbage. V8 lets a heap grow halfway from what is in use to its limit before it starts to
+ * collect, so a worker that uses all of its limit gets to `limit + GARBAGE_MB`. It goes on allocating while V8 collects,
+ * which added 100 to 240 MB in measurements: `SLACK_MB` is for that. Measured with garbage made as fast as one thread can: a
+ * worker using 600 of its 768 MB is left alone (with half this room it was always stopped), one using 750 is still stopped
+ * and comes back with more. Above the stopping point `STEP_MB` is what one step may allocate before the worker is stopped.
  */
-const MARGIN_MB = 256;
-export const v8LimitMb = (limitMb: number): number => limitMb + 2 * MARGIN_MB;
+const SLACK_MB = 256, STEP_MB = 256, GARBAGE_MB = SLACK_MB + STEP_MB;
+/** The heap at which Drishya stops a worker. */
+export const stopMb = (limitMb: number): number => limitMb + GARBAGE_MB + SLACK_MB;
+/** V8's own limit for it: twice the room for garbage, which is also `STEP_MB` above the point where Drishya stops it. */
+export const v8LimitMb = (limitMb: number): number => limitMb + 2 * GARBAGE_MB;
 
 /** Ends a worker that has outgrown its limit, as an `error` event with Node's own out-of-memory code. Ends with the worker. */
 export function watchHeap(worker: Worker, limitMb: number): void {
@@ -75,7 +82,7 @@ export function watchHeap(worker: Worker, limitMb: number): void {
     // Answered between two steps of the worker's code, also while it is busy.
     const used = (await worker.getHeapStatistics().catch(() => undefined))?.used_heap_size;
     if (ended || used === undefined) return;
-    if (used > (limitMb + MARGIN_MB) * MB) {
+    if (used > stopMb(limitMb) * MB) {
       ended = true;
       worker.emit('error', Object.assign(new Error('Worker stopped at its memory limit'), { code: OUT_OF_MEMORY }));
       return;
