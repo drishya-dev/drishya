@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { App } from '../../apps/daemon/src/app.ts';
 import { startServer } from './browser-server.ts';
 import { pointAtHistory, beginReadingSamples, finishReadingSamples } from './history-gestures.ts';
@@ -66,4 +66,100 @@ test('upward scrolling keeps visible material steady across delayed, variable-he
     if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error('temp path escaped');
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+// A long result scrolls inside its own card. At its edge the browser hands the wheel to the page, so the page moves: that is the
+// reader leaving the latest work, as much as a wheel over the margin is.
+test.describe('the wheel over a result that scrolls by itself', () => {
+  let dir: string, journal: string, app: App, server: Awaited<ReturnType<typeof startServer>>, id: string, clock: number;
+  const turn = (n: number, lines: number) => {
+    const base = { cwd: '/home/dev/scroll', sessionId: 'card-wheel' }, at = () => new Date(Date.UTC(2026, 9, 17) + clock++ * 1000).toISOString();
+    return [
+      { ...base, uuid: `u${n}`, timestamp: at(), type: 'user', message: { role: 'user', content: `Prompt ${n}` } },
+      { ...base, uuid: `a${n}`, timestamp: at(), type: 'assistant', message: { id: `m${n}a`, role: 'assistant', model: 'synthetic', content: [{ type: 'tool_use', id: `c${n}`, name: 'Bash', input: { command: `run-tests --part ${n}` } }] } },
+      { ...base, uuid: `r${n}`, timestamp: at(), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `c${n}`, content: Array.from({ length: lines }, (_, i) => `line ${i} of part ${n} finished`).join('\n') }] } },
+      { ...base, uuid: `b${n}`, timestamp: at(), type: 'assistant', message: { id: `m${n}b`, role: 'assistant', model: 'synthetic', content: [{ type: 'text', text: `Answer ${n}.` }] } },
+    ].map((item) => JSON.stringify(item)).join('\n') + '\n';
+  };
+  test.beforeEach(async ({ page }) => {
+    clock = 0; dir = mkdtempSync(join(tmpdir(), 'drishya-card-wheel-')); journal = join(dir, 'session.jsonl');
+    writeFileSync(journal, Array.from({ length: 30 }, (_, n) => turn(n, 120)).join(''));
+    app = new App(join(dir, 'data')); server = await startServer({ app, port: 0 });
+    id = (await app.ingest.importSource('claude-code', journal)).recordingId;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
+    await page.goto(`${server.url}/?experience=modern&motion=0#/r/${id}`);
+    await expect(page.locator('.history')).toContainText('Answer 29');
+    await expect.poll(() => below(page)).toBeLessThan(2);
+  });
+  test.afterEach(async () => {
+    await server?.close(); await app?.close();
+    if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error('temp path escaped');
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+
+  const below = (page: Page) => page.locator('.history').evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+  const follow = (page: Page) => page.getByRole('switch', { name: 'Automatically follow new work' });
+  /** The last result on screen that has more lines than it shows, with the pointer resting on it. */
+  const pointAtResult = async (page: Page): Promise<Locator> => {
+    const box = await page.waitForFunction(() => {
+      const history = document.querySelector('.history')!, view = history.getBoundingClientRect();
+      const card = [...history.querySelectorAll<HTMLElement>('.op *')].filter((el) => {
+        const at = el.getBoundingClientRect();
+        return /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 40 && at.top > view.top + 60 && at.bottom < view.bottom - 20;
+      }).at(-1);
+      if (!card) return;
+      for (const old of document.querySelectorAll('[data-test-card]')) old.removeAttribute('data-test-card');
+      card.dataset.testCard = '';
+      const at = card.getBoundingClientRect();
+      return { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+    }).then((handle) => handle.jsonValue());
+    await page.mouse.move(box!.x, box!.y);
+    return page.locator('[data-test-card]');
+  };
+  const placeOf = (card: Locator) => card.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.closest('.history')!.getBoundingClientRect().top));
+
+  test('scrolling the page up from a result at its top lets Follow go, and new work does not pull the reader back', async ({ page }) => {
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'true');
+    const card = await pointAtResult(page);
+    expect(await card.evaluate((el) => el.scrollTop), 'the result is at its own top').toBe(0);
+    await page.mouse.wheel(0, -120);
+    await expect.poll(() => below(page), 'the page itself moved').toBeGreaterThan(100);
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'false');
+    const place = await placeOf(card);
+    appendFileSync(journal, turn(30, 5)); await app.ingest.sync(id);
+    await expect.poll(() => below(page), 'the new work arrived below').toBeGreaterThan(200);
+    expect(Math.abs(await placeOf(card) - place), 'what the reader was looking at did not move').toBeLessThanOrEqual(2);
+  });
+
+  test('scrolling the lines of a result stays local: the page and Follow keep the latest', async ({ page }) => {
+    const card = await pointAtResult(page);
+    await page.mouse.wheel(0, 40);
+    await expect.poll(() => card.evaluate((el) => el.scrollTop)).toBeGreaterThan(20);
+    await page.waitForTimeout(800);
+    await page.mouse.wheel(0, -20);
+    await page.waitForTimeout(800);
+    expect(await below(page)).toBeLessThan(2);
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'true');
+    appendFileSync(journal, turn(30, 5)); await app.ingest.sync(id);
+    await expect(page.locator('.history')).toContainText('Answer 30');
+    await expect.poll(() => below(page)).toBeLessThan(2);
+  });
+
+  test('scrolling the page from a result ends the place kept from a switch of view', async ({ page }) => {
+    const history = page.locator('.history'), mode = page.getByRole('group', { name: 'Read the session as' });
+    await history.hover({ position: { x: 6, y: 300 } }); await page.mouse.wheel(0, -1500);
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'false');
+    await mode.getByRole('button', { name: 'Conversation' }).click(); await page.waitForTimeout(500);
+    await mode.getByRole('button', { name: 'Work' }).click(); await page.waitForTimeout(800);
+    const card = await pointAtResult(page), start = await placeOf(card);
+    await page.mouse.wheel(0, -120);
+    await expect.poll(async () => await placeOf(card) - start, 'the page itself moved').toBeGreaterThan(100);
+    await page.waitForTimeout(300);
+    const place = await placeOf(card);
+    // A passage above the view changes height, as one does when its results arrive late.
+    await history.evaluate((el) => { [...el.querySelectorAll<HTMLElement>('.passage-slot')].filter((slot) => slot.getBoundingClientRect().bottom < el.getBoundingClientRect().top).at(-1)!.style.paddingBottom = '40px'; });
+    await page.waitForTimeout(600);
+    expect(Math.abs(await placeOf(card) - place), 'the reader stays where the wheel left them').toBeLessThanOrEqual(2);
+  });
 });
