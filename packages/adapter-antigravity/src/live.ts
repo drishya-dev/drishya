@@ -167,7 +167,7 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
         outputFingerprint: outputHash,
         observedAfterNativeStep: lastStep, terminalNativeStep: terminal?.step, terminalTime: terminal?.time, derived: 'antigravity-task-reference-v1',
         resultAvailability: terminal ? 'recorded' : 'not-recorded',
-        outputSource: available ? { path: output.path, bytes: output.bytes, truncated: output.truncated, ...(output.omittedBytes !== undefined ? { omittedBytes: output.omittedBytes } : {}), source: 'captured-harness-file' } : { unavailable: output?.reason ?? 'not-recorded' },
+        outputSource: available ? { path: output.path, bytes: output.bytes, truncated: output.truncated, ...(output.omittedBytes !== undefined ? { omittedBytes: output.omittedBytes } : {}), ...(output.heldBytes ? { heldBytes: output.heldBytes } : {}), source: 'captured-harness-file' } : { unavailable: output?.reason ?? 'not-recorded' },
         outcome: { kind: 'shell', stdout: body, run: { backgroundTaskId: task.id } } } };
   };
   return {
@@ -290,7 +290,8 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
       for (; looked < changed.length && (looked < 8 || performance.now() - began < 150); looked++) {
         const { task, path, key, mtimeMs } = changed[(first + looked) % changed.length]!;
         // A log past the limit shows its newest part, so output written after the first 256 KiB still appears.
-        const result = path ? await readOutput(root, id, path, undefined, { tail: true }) : undefined;
+        // While the task runs, its unfinished last line may end inside a secret and is held back. Its end is read in full.
+        const result = path ? await readOutput(root, id, path, undefined, { tail: true, running: !task.terminal }) : undefined;
         task.readKey = key;
         const receipt = taskReceipt(task, result);
         if (receipt) {
@@ -303,7 +304,11 @@ export function liveParser(parser: RecordParser, ctx: ParseContext, root: string
           task.nextPollAt = task.terminal ? now + 5000 : captured > 16_384 ? now + captured / 16 : undefined;
           out.push(receipt);
           if (task.terminal) out.push(matched({ ...task.call, args: task.call.input, intent: { kind: 'other' }, step: Number.parseInt(task.call.id.split(':')[1] ?? '', 10) }, { agentId }));
-        } else afterQuietPoll(task, now, mtimeMs, result?.available === true);
+        } else {
+          afterQuietPoll(task, now, mtimeMs, result?.available === true);
+          // Only the held-back line grew. A long log is not read again at every look for that.
+          if (!task.terminal && result?.available && result.heldBytes && result.text.length > 16_384) task.nextPollAt = now + result.text.length / 16;
+        }
       }
       taskOffset = looked >= changed.length ? 0 : first + looked;
       // The step count moves with every native step and nothing reads it: it must not rewrite the header row (#591).
