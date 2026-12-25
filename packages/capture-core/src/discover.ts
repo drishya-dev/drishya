@@ -1,12 +1,12 @@
 import { open, readdir, stat, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DiscoveredSource } from '@drishya/contracts';
-import {sanitize} from '@drishya/privacy';
+import {redactThenCut} from '@drishya/privacy';
 
 /** Keep bounded discovery metadata independent of the potentially huge parsed prompt.
  * UTF-16 preserves the existing code-unit truncation, including isolated surrogates. */
 export function discoveryTitle(value:string):string {
-  return Buffer.from(sanitize(value.slice(0,160)).value,'utf16le').toString('utf16le');
+  return Buffer.from(redactThenCut(value,160),'utf16le').toString('utf16le');
 }
 
 /** Parses the first complete records of a journal, for discovery. Never reads the whole file. */

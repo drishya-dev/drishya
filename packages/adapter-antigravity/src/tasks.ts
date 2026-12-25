@@ -1,5 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
+import { cutMarker, wholeLinesEnd } from '@drishya/privacy';
 import { localPath, readablePath, openObservation } from './paths.ts';
 
 export const OUTPUT_LIMIT = 256 * 1024;
@@ -46,11 +47,6 @@ export function omittedMarker(omitted: number, total: number): string {
   return `[Earlier output not shown: the first ${omitted} of ${total} bytes. The newest output follows.]\n`;
 }
 
-/** Put in place of a first part that is left out because it has no line break to end at. */
-export function cutMarker(total: number): string {
-  return `[Output not shown: all ${total} bytes. The first part has no safe place to end.]\n`;
-}
-
 /** Put where a running task's unfinished last line would be. No byte count: a line that only gets longer is not news. */
 export const HELD_MARKER = '[The last line is still being written. It is shown when it is complete.]\n';
 
@@ -78,16 +74,6 @@ function tailStart(before: number | undefined, buffer: Buffer): number {
     start = newline >= 0 ? newline + 1 : end;
   }
   return start;
-}
-
-/**
- * Where text whose end may be cut should stop: just after its last line break, or at 0 (nothing is kept) when it has none.
- * The front half of a secret can be too short for redaction to know (`ghp_` and 20 characters, or `API_KEY="…` before its
- * closing quote), so a line that may be incomplete is never kept. A lone CR counts too, so a progress line redrawn in place
- * still shows its last finished state: no secret runs across one, and a label before it stays with what was kept.
- */
-export function wholeLinesEnd(buffer: Buffer): number {
-  return Math.max(buffer.lastIndexOf(0x0a), buffer.lastIndexOf(0x0d)) + 1;
 }
 
 /**
