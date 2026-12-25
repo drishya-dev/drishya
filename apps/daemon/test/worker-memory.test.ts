@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { App } from '../src/app.ts';
 import { installDiagnostics, logDir, type Diagnostics } from '../src/diagnostics.ts';
 import { errorBody } from '../src/server.ts';
-import { HEAP, HeapBudget, OUT_OF_MEMORY, outOfMemoryError, type HeapPolicy } from '../src/worker-limits.ts';
+import { HEAP, HeapBudget, OUT_OF_MEMORY, outOfMemoryError, stopMb, v8LimitMb, type HeapPolicy } from '../src/worker-limits.ts';
 import { WorkerSlot } from '../src/worker-slot.ts';
 
 let dir: string;
@@ -79,6 +79,13 @@ describe('a worker that reaches its heap limit', () => {
 });
 
 describe('a busy worker within its heap limit', () => {
+  // The two used to be the same number, so a worker using all of its limit was sometimes stopped for garbage V8 was about to collect.
+  it.each([48, 256, 768, 3072])('has room for its garbage below the point where it is stopped, and for one large step above it (%i MB)', (limitMb) => {
+    const garbagePeak = (limitMb + v8LimitMb(limitMb)) / 2; // V8 starts to collect halfway from what is in use to its limit
+    expect(stopMb(limitMb) - garbagePeak).toBeGreaterThanOrEqual(256); // it goes on allocating while V8 collects
+    expect(v8LimitMb(limitMb) - stopMb(limitMb)).toBeGreaterThanOrEqual(256);
+  });
+
   it('is not stopped for the garbage it makes', async () => {
     const limits: HeapPolicy = { env: 'TEST_HEAP_MB', baseMb: 256, share: 0, ceilingMb: 512 };
     const slot = new WorkerSlot({ name: 'memory-churn', entry: 'unused', entryUrl: new URL('./memory-worker.fixture.ts', import.meta.url), heap: limits }, new HeapBudget(limits, {}, 100_000));
