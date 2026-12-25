@@ -8,7 +8,7 @@
 
 ![Drishya following a Claude Code session: the prompt, the file the agent read and the search it ran shown as the real content, the repository's files on the left and the tools used on the right.](https://raw.githubusercontent.com/drishya-dev/drishya/main/docs/readme/live-view.png)
 
-Your agent reads thirty files, runs ten commands, watches a test fail, edits two lines and says **"Done."**
+Your agent reads thirty files, runs ten commands, watches a test fail and edits two lines. A chat or a terminal folds most of that into one narrow column.
 Drishya shows you all of it, as it happens: the real files, output and diffs, next to your repository, with the tools to review the change. It runs on your machine and sends nothing anywhere.
 
 ## Quick start
