@@ -315,7 +315,7 @@ function useLiveUpdates() {
         const recordings=await source.recordings();if(!current())return;
         const now=useApp.getState(),revisions=Object.fromEntries(recordings.map(r=>[r.id,r.revision??0]));
         useApp.setState({recordings,recording:recordings.find(r=>r.id===now.recordingId)??now.recording});
-        if(now.recordingId&&now.projection&&needsReload(now.recordingId,now.renderedRevisions,revisions))refresh.schedule();
+        if(now.recordingId&&now.projection&&(now.historyPage?.partial||needsReload(now.recordingId,now.renderedRevisions,revisions)))refresh.schedule();
       } catch { /* The existing connection surface owns connectivity errors. */ }
     };
     window.addEventListener('focus',checkFreshness);document.addEventListener('visibilitychange',checkFreshness);
@@ -351,7 +351,8 @@ function useLiveUpdates() {
           useApp.setState({ recordings, recording: recordings.find(r => r.id === now.recordingId) ?? now.recording });
         }).catch(error => { if (current()) useApp.setState({ error: error.message }); });
         // A part that failed to load while the daemon was away is asked for again, without waiting for new work or a click.
-        if (s.recordingId && s.projection && (s.error || needsReload(s.recordingId, s.renderedRevisions, revisions))) refresh.schedule();
+        // The same for the rest of a long session (PERF-4): the daemon says once that it is ready, and no revision changes with it.
+        if (s.recordingId && s.projection && (s.error || s.historyPage?.partial || needsReload(s.recordingId, s.renderedRevisions, revisions))) refresh.schedule();
       },
     });
     return () => {

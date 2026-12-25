@@ -14,6 +14,7 @@ export type DiagnosticKind =
   | 'sqlite-busy'
   | 'memory-peak'
   | 'task-failed'
+  | 'ready-record'
   | 'exiting';
 
 export interface DiagnosticSink {

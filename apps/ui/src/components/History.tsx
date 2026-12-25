@@ -727,6 +727,10 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
       if (state.selectedOp !== previous.selectedOp || state.promptStep !== previous.promptStep || state.focusObservationId !== previous.focusObservationId || (state.follow && !previous.follow) || (state.held && state.step !== previous.step)) leaveHome();
       return;
     }
+    // The hold keeps the view still through the swap to the whole history. With it left on, a follower who switches the view
+    // skips the one chance to go to the latest in the new layout and stays far above it. A reader who scrolled away keeps it:
+    // it is what holds their place.
+    if (state.follow) { swapHold.current = 0; swapObserver.current?.disconnect(); }
     const el = ref.current;
     if (!el) return;
     const box = el.getBoundingClientRect();
@@ -905,9 +909,11 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     const el = ref.current;
     if (!el) return;
     seenThrough.current = useApp.getState().follow ? scene.total : Math.max(0, scene.total - Math.max(0, before - seenThrough.current));
-    swapHold.current = performance.now() + 600;
     const anchor = swapAnchor.current;
     swapAnchor.current = undefined;
+    // The view changed in the same moment: the passage on screen was placed by the other view, so a follower goes to the latest.
+    if (switching.current && useApp.getState().follow) { setScrollTop(el.scrollHeight); return; }
+    swapHold.current = performance.now() + 600;
     // Virtualization mounts what the old scroll offset points at in the new, taller layout, so the anchor is placed by
     // the layout's own positions first (every passage above it is a placeholder of known height) and refined once the
     // passage is mounted.
