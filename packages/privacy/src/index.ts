@@ -272,6 +272,43 @@ export function redactText(input: string): RedactResult {
   return redactNested(input, redactPlain(input), 0);
 }
 
+/** How far past the cut `redactThenCut` still looks. Longer than any one secret, short enough to stay cheap on huge input. */
+const CUT_LOOKAHEAD = 16 * 1024;
+const MARKER = /^\[REDACTED:[a-z-]+\]/;
+
+/**
+ * Text shortened to `limit` characters, with its secrets hidden first. Cutting first can leave a secret's front half,
+ * which is too short for any rule to know. A marker that crosses the limit is kept whole, so the text says something was
+ * hidden there; it can then run a few characters over. Text within the limit is redacted and never cut.
+ */
+export function redactThenCut(input: string, limit: number): string {
+  if (input.length <= limit) return redactText(input).text;
+  let end = Math.min(input.length, limit + CUT_LOOKAHEAD);
+  // Text longer than the look-ahead is cut here too, so its last word may be half a secret: leave that word out.
+  if (end < input.length) while (end > 0 && !/\s/.test(input[end - 1]!)) end--;
+  const { text } = redactText(input.slice(0, end));
+  if (text.length <= limit) return text;
+  const open = text.lastIndexOf('[REDACTED:', limit - 1);
+  const marker = open < 0 ? undefined : MARKER.exec(text.slice(open, open + 64))?.[0];
+  return text.slice(0, marker ? Math.max(limit, open + marker.length) : limit);
+}
+
+/**
+ * For a file too large to read whole. Where bytes whose end may be cut should stop: just after their last line break, or
+ * at 0 (nothing is kept) when there is none.
+ * The front half of a secret can be too short for redaction to know (`ghp_` and 20 characters, or `API_KEY="…` before its
+ * closing quote), so a line that may be incomplete is never kept. A lone CR counts too, so a progress line redrawn in place
+ * still shows its last finished state: no secret runs across one, and a label before it stays with what was kept.
+ */
+export function wholeLinesEnd(bytes: Uint8Array): number {
+  return Math.max(bytes.lastIndexOf(0x0a), bytes.lastIndexOf(0x0d)) + 1;
+}
+
+/** Put in place of a first part that is left out because it has no line break to end at. */
+export function cutMarker(total: number): string {
+  return `[Output not shown: all ${total} bytes. The first part has no safe place to end.]\n`;
+}
+
 function redactPlain(input: string): RedactResult {
   let text = input;
   const hits = new Map<string, number>();

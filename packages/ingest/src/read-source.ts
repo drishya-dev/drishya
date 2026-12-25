@@ -5,6 +5,7 @@
 
 import { initialCursor, readJsonl, seal, type Adapter, type RawObservation, type RecordParser } from '@drishya/capture-core';
 import type { Observation } from '@drishya/contracts';
+import { redactThenCut } from '@drishya/privacy';
 import type { SourceRow, Store } from '@drishya/store';
 
 /** Bytes of records sealed and stored before the ingest yields to the daemon's other work. */
@@ -107,7 +108,7 @@ export async function readSource(ctx: ReadContext, adapter: Adapter, src: Source
           raws = parser.parse(rec.value);
           if (supplementalFailure) raws.push(supplementalFailure);
         } catch (e) {
-          raws = [gap('unsupported-content', rec.bytes, `adapter error: ${e instanceof Error ? e.message.slice(0, 120) : 'unknown'}`, src.agentId)];
+          raws = [gap('unsupported-content', rec.bytes, `adapter error: ${e instanceof Error ? redactThenCut(e.message, 120) : 'unknown'}`, src.agentId)];
         }
       } else {
         raws = [gap(rec.type === 'oversized' ? 'oversized-record' : 'malformed-record', rec.bytes, rec.type === 'malformed' ? rec.error : undefined, src.agentId)];

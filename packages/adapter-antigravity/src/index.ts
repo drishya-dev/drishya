@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import type { AdapterDescriptor, DiscoveredSource, Observation } from '@drishya/contracts';
 import { antigravityRequest, ANTIGRAVITY_REQUEST_OPEN } from '@drishya/contracts';
-import { fingerprintOf, initialCursor, readJsonl, type Adapter, type ParseContext, type RawObservation, type RecordParser, type SourceCursor } from '@drishya/capture-core';
+import { discoveryTitle, fingerprintOf, initialCursor, readJsonl, type Adapter, type ParseContext, type RawObservation, type RecordParser, type SourceCursor } from '@drishya/capture-core';
 import { sanitize } from '@drishya/privacy';
 import { defaultRoots, readableRoot, readablePath, conversationId, within, localPath } from './paths.ts';
 import { summaries, type Summary } from './summaries.ts';
@@ -132,10 +132,10 @@ async function scan(path: string, previous?: Inspection): Promise<{ result: Scan
       if (Number.isSafeInteger(row.step_index)) result.lastStep = Math.max(result.lastStep, Number(row.step_index));
       if (!result.title && row.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') {
         const content = text(row.content);
-        result.title = sanitize(content.slice(0, 160)).value;
+        result.title = discoveryTitle(content);
         const truncated = Array.isArray(row.truncated_fields) && row.truncated_fields.length > 0;
         const request = truncated ? undefined : antigravityRequest(content);
-        if (request !== undefined) result.requestTitle = sanitize(request.slice(0, 160)).value;
+        if (request !== undefined) result.requestTitle = discoveryTitle(request);
       }
       for (const value of Array.isArray(row.tool_calls) ? row.tool_calls : []) {
         const args = decodeArgs(object(value).args);

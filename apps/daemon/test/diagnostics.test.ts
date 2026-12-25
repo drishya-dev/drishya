@@ -11,6 +11,7 @@ import { DiagnosticsLog, installDiagnostics, logDir } from '../src/diagnostics.t
 import { restartDelay } from '../src/history.ts';
 import { routeLabel } from '../src/server.ts';
 import type { IncomingMessage } from 'node:http';
+import { SECRET_CUTS, cutAt } from '../../../packages/privacy/test/cut-secrets.ts';
 
 const GITHUB_TOKEN = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
 let home: string;
@@ -28,6 +29,14 @@ describe('the diagnostics log', () => {
     expect(text).not.toContain('plain-value-123');
     expect(text).toContain('[REDACTED:github-token]');
     expect(entries()[0]).toMatchObject({ kind: 'uncaught-exception', pid: process.pid });
+  });
+
+  it.each(SECRET_CUTS)('hides a secret before it cuts a long message, stack or other field: $name', ({ secret, keep, head }) => {
+    const log = new DiagnosticsLog(home);
+    log.report('uncaught-exception', { message: cutAt(secret, keep, 2000), stack: cutAt(secret, keep, 6000), nested: { detail: [cutAt(secret, keep, 1000)] } });
+    const text = readFileSync(log.file, 'utf8');
+    expect(text).not.toContain(head);
+    expect(text.match(/… \(\d+ more characters\)/g)).toHaveLength(3);
   });
 
   it('stays bounded: rotated files, none larger than the limit', () => {
