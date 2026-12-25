@@ -118,7 +118,7 @@ test('failed shell preview surfaces buried errors and preserves the full preview
   const sample = JSON.parse(readFileSync(resolve('apps/ui/public/demo/bundle.json'), 'utf8'));
   const shell = sample.projection.operations.find((op: { detail: { kind: string } }) => op.detail.kind === 'shell');
   shell.status = 'error'; shell.detail.exitCode = 1;
-  shell.detail.outputPreview = [...Array.from({ length: 30 }, (_, n) => `build step ${n}`), 'TypeError: cannot read cart.total', '  at checkout.ts:42', ...Array(12).fill('cleanup')].join('\n');
+  shell.detail.outputPreview = ['Error: Exit code 1', ...Array.from({ length: 30 }, (_, n) => `build step ${n}`), 'TypeError: cannot read cart.total', '  at checkout.ts:42', ...Array(12).fill('cleanup')].join('\n');
   for (const entry of sample.projection.timeline) if (entry.type === 'op-end' && entry.operationId === shell.id) entry.status = 'error';
   await page.route('**/demo/bundle.json', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(sample) }));
   await page.goto(demoUrl());
@@ -130,6 +130,7 @@ test('failed shell preview surfaces buried errors and preserves the full preview
   await expect(action).toContainText('Error · output lines');
   await expect(action).toContainText('TypeError: cannot read cart.total');
   await expect(action).not.toContainText('build step 0');
+  await expect(action).not.toContainText('Exit code 1');
   await action.getByRole('button', { name: 'Show the rest', exact: true }).click();
   await expect(action).toContainText('build step 0');
 });

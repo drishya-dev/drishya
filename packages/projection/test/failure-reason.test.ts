@@ -35,6 +35,18 @@ it('keeps a Claude Code action\'s own first error line, not the harness wrapper 
   expect(projection.operations.map(op => op.failure)).toEqual(['String to replace not found in file.', undefined, 'Error: boom', 'File does not exist.', undefined, 'ValueError: bad value', undefined, undefined]);
 });
 
+it('does not call Claude Code\'s structured "Error: Exit code N" the reason', async () => {
+  const base = { sessionId: 'failure', timestamp: '2026-10-21T00:00:00Z', cwd: dir };
+  const projection = await project('claude-code', [
+    { ...base, type: 'user', uuid: 'p1', message: { role: 'user', content: 'Start' } },
+    { ...base, type: 'assistant', uuid: 'a1', message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git log -1' } }] } },
+    { ...base, type: 'user', uuid: 'r1', toolUseResult: 'Error: Exit code 128\nabc123 a commit subject', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Exit code 128\nabc123 a commit subject', is_error: true }] } },
+  ]);
+  expect(projection.operations[0]).toMatchObject({ status: 'error' });
+  expect(projection.operations[0]!.failure).toBeUndefined();
+  expect(sinceSnapshot(projection, -1).failures[0]?.detail).toBe('exit 128');
+});
+
 it('keeps a Codex command\'s failing line and puts it on the failure row beside the exit code', async () => {
   const timestamp = '2026-10-21T00:00:00Z';
   const projection = await project('codex', [

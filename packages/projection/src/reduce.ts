@@ -1684,7 +1684,7 @@ const FAILURE_LINE = /(?:\b(?:[a-z]*error|failed|failure|[a-z]*exception|traceba
  * mostly not, so a command needs a line that says so. A Python traceback ends on its error, not begins.
  */
 function failureLine(text: string | undefined, command: boolean): string | undefined {
-  const lines = text?.replace(/<\/?tool_use_error>/g, '').split('\n').map(line => line.trim()).filter(line => line && !/^exit code:? -?\d+$/i.test(line)) ?? [];
+  const lines = text?.replace(/<\/?tool_use_error>/g, '').split('\n').map(line => line.trim()).filter(line => line && !/^(?:error: )?exit code:? -?\d+$/i.test(line)) ?? [];
   const errors = lines.filter(line => FAILURE_LINE.test(line));
   const line = errors[0]?.startsWith('Traceback') ? errors.at(-1) : errors[0] ?? (command ? undefined : lines[0]);
   return line === undefined ? undefined : clip(line, 200);
