@@ -60,14 +60,24 @@ describe('artifact versions', () => {
     expect((await readArtifactVersions(root, 'one', ['task.md'], { after: 'task.md.resolved.1', limit: 1 })).map(v => v.version)).toEqual(['2']);
     expect(await readArtifactVersions(root, 'one', ['task.md'], { after: '../task.md' })).toEqual([]);
   });
+  it('ends a cut plan at its last whole line, so half a secret is never kept', async () => {
+    const { root, dir } = await conversation();
+    const whole = '- [ ] a step\n'.repeat(81_000), token = 'ghp_FakeTokenForTests0123456789abcdefghijkl';
+    const lead = whole.slice(0, 1024 * 1024 - 24 - (1024 * 1024 - 24) % 13);
+    // The 1 MiB limit falls about 20 characters into the token.
+    await writeFile(join(dir, 'task.md'), lead + 't=' + token + '\nafter\n');
+    const [value] = await readArtifactVersions(root, 'one', ['task.md']);
+    expect(value).toMatchObject({ truncated: true });
+    expect(value!.text).toBe(lead);
+  });
   it('bounds UTF-8 and ignores malformed or oversized metadata', async () => {
     const { root, dir } = await conversation();
-    const data = 'a'.repeat(1024 * 1024 - 1) + '€' + 'tail';
+    const data = 'é\n' + 'a'.repeat(1024 * 1024 - 4) + '€' + 'tail';
     await writeFile(join(dir, 'task.md'), data);
     await writeFile(join(dir, 'task.md.metadata.json'), '{broken');
     let [value] = await readArtifactVersions(root, 'one', ['task.md']);
     expect(value).toMatchObject({ bytes: Buffer.byteLength(data), truncated: true });
-    expect(value!.text).toBe('a'.repeat(1024 * 1024 - 1));
+    expect(value!.text).toBe('é\n'); // the cut line is left out whole
     expect(value!.version).toBeUndefined();
     await writeFile(join(dir, 'task.md.metadata.json'), JSON.stringify({ version: 'v'.repeat(65536), updatedAt: '2026-11-14T10:00:00Z' }));
     [value] = await readArtifactVersions(root, 'one', ['task.md']);

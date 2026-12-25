@@ -32,10 +32,10 @@ describe('Antigravity background evidence', () => {
       const tasks = join(root, 'brain', 'c', '.system_generated', 'tasks');
       await mkdir(tasks, { recursive: true });
       const path = join(tasks, 'task-1.log');
-      await writeFile(path, 'α'.repeat(OUTPUT_LIMIT));
+      await writeFile(path, 'α\n' + 'α'.repeat(OUTPUT_LIMIT));
       const before = await stat(path);
       const result = await readOutput(root, 'c', pathToFileURL(path).href, 5);
-      expect(result).toMatchObject({ available: true, text: 'αα', truncated: true, bytes: OUTPUT_LIMIT * 2 });
+      expect(result).toMatchObject({ available: true, text: 'α\n', truncated: true, bytes: OUTPUT_LIMIT * 2 + 3 });
       expect((await stat(path)).mtimeMs).toBe(before.mtimeMs);
       expect(await readOutput(root, 'other', path)).toEqual({ available: false, reason: 'outside-harness-folder' });
       expect(await readOutput(root, 'c', join(tasks, 'task-99.log'))).toEqual({ available: false, reason: 'removed' });
