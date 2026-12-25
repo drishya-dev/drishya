@@ -1,6 +1,7 @@
 import { opendir, realpath } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { artifactName, conversationId, readableRoot, openObservation } from './paths.ts';
+import { wholeLinesEnd } from './tasks.ts';
 
 export interface ArtifactVersion {
   name: string;
@@ -42,8 +43,8 @@ async function bounded(root: string, path: string, id: string, limit: number, na
     // describe a mixed or incomplete observation as a complete snapshot.
     const after = await file.stat();
     const truncated = stat.size > used || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs;
-    // Streaming leaves an incomplete final UTF-8 sequence out of a bounded preview.
-    const text = new TextDecoder().decode(buffer.subarray(0, used), { stream: truncated });
+    // A cut end may be half a secret, too short for redaction to know: keep whole lines only (this also keeps characters whole).
+    const kept = buffer.subarray(0, used), text = new TextDecoder().decode(truncated ? kept.subarray(0, wholeLinesEnd(kept)) : kept);
     return { text, bytes: after.size, truncated };
   } finally { await file.close(); }
 }

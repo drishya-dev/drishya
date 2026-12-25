@@ -8,7 +8,7 @@ import type { RawObservation } from '@drishya/capture-core';
 import { sanitize } from '@drishya/privacy';
 import { createParser } from '../src/index.ts';
 import { liveParser } from '../src/live.ts';
-import { OUTPUT_LIMIT, omittedMarker, readOutput } from '../src/tasks.ts';
+import { HELD_MARKER, OUTPUT_LIMIT, cutMarker, omittedMarker, readOutput } from '../src/tasks.ts';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -131,9 +131,9 @@ describe('Antigravity task-log reads past the cap', () => {
 
   it('keeps the first-bytes read for persisted step output', async () => {
     const { root, log } = await scratch();
-    await writeFile(log, 'head' + 'y'.repeat(OUTPUT_LIMIT));
+    await writeFile(log, 'head\n' + lines(0, 5000));
     const result = await readOutput(root, 'one', log);
-    expect(result.available && result.text.startsWith('head') && result.text.length === OUTPUT_LIMIT).toBe(true);
+    expect(result.available && result.text === 'head\n' + lines(0, OUTPUT_LIMIT / 64 - 1)).toBe(true);
     expect(result).toMatchObject({ truncated: true });
     expect(result).not.toHaveProperty('omittedBytes');
   });
@@ -231,6 +231,110 @@ describe('Antigravity task-log cut and secrets', () => {
     expect(result.text).toBe(omittedMarker(omitted, text.length) + text.slice(omitted));
     expect(redacted(result.text)).toBe(result.text);
     expect(shown(result.text)).toBeGreaterThan(OUTPUT_LIMIT - 64);
+  });
+});
+
+// The other end (#639 review): a read that stops inside a secret keeps a front half too short for redaction to know.
+// Made-up secrets only.
+describe('Antigravity output that ends inside a secret', () => {
+  const SECRETS: [string, string, string][] = [
+    ['a bearer token', 'Authorization: Bearer ', 'FakeBearerForTests-0123456789.abcdefXYZ'],
+    ['KEY = value', 'AWS_SECRET_ACCESS_KEY = ', 'FakeAwsSecretForTests/0123456789+abcdXYZ'],
+    ['KEY="value"', 'API_KEY="', 'FakeQuotedValueForTests-0123456789abcdXYZ"'],
+    ['a ghp_ token', 'token is ', 'ghp_FakeTokenForTests0123456789abcdefghijkl'],
+    ['a JWT', 'jwt ', 'eyJhbGciOiJGQUtFIn0.eyJzdWIiOiJmYWtlLXRlc3QifQ.FakeSignatureForTests0123456789'],
+    ['a password in a URL', 'db ', 'postgres://fakeuser:FakePassForTests0123@db.example.test/x'],
+    ['a private key', '', '-----BEGIN RSA PRIVATE KEY-----\nFAKEKEYbody0123456789\nFAKEKEYmore0123456789\n-----END RSA PRIVATE KEY-----'],
+  ];
+  const running = (root: string, log: string) => readOutput(root, 'one', log, undefined, { tail: true, running: true });
+  /** The part of the secret before the cut, or for a key its first body line: what must not be left after redaction. */
+  const half = (secret: string, cut: number) => secret.startsWith('-----') ? 'FAKEKEY' : secret.startsWith('postgres') ? secret.slice(20, cut) : secret.slice(0, cut);
+
+  describe.each([['LF', '\n'], ['CRLF', '\r\n']])('with %s line ends', (_, eol) => {
+    it.each(SECRETS)('%s: the first 256 KiB of a step output keeps no half, wherever the cut falls', async (_name, label, secret) => {
+      const { root, log } = await scratch();
+      const whole = secret.replaceAll('\n', eol);
+      for (let cut = 4; cut < whole.length; cut += 3) {
+        const pad = OUTPUT_LIMIT - label.length - cut - 'shown'.length - eol.length;
+        const lead = 'p'.repeat(pad - eol.length) + eol + 'shown' + eol;
+        await writeFile(log, lead + label + whole + eol + 'after' + eol);
+        const result = await readOutput(root, 'one', log);
+        if (!result.available) throw new Error('unavailable');
+        expect(result).toMatchObject({ truncated: true, bytes: Buffer.byteLength(lead + label + whole + eol + 'after' + eol) });
+        expect(result.text.startsWith(lead)).toBe(true);
+        const kept = half(whole, cut);
+        if (kept) expect(redacted(result.text).slice(lead.length).includes(kept), `cut at ${cut}`).toBe(false);
+      }
+    });
+
+    it.each(SECRETS)('%s: a log still being written keeps no half, then shows its redacted line when complete', async (_name, label, secret) => {
+      const { root, log } = await scratch();
+      const whole = secret.replaceAll('\n', eol), lead = 'shown' + eol;
+      for (let cut = 4; cut <= whole.length; cut += 3) {
+        await writeFile(log, lead + label + whole.slice(0, cut));
+        const result = await running(root, log);
+        if (!result.available) throw new Error('unavailable');
+        expect(result.text.startsWith(lead)).toBe(true);
+        const kept = half(whole, cut);
+        if (kept) expect(redacted(result.text).includes(kept), `cut at ${cut}`).toBe(false);
+      }
+      await writeFile(log, lead + label + whole + eol);
+      const complete = await running(root, log);
+      if (!complete.available) throw new Error('unavailable');
+      expect(complete.text).toBe(lead + label + whole + eol);
+      expect(complete).not.toHaveProperty('heldBytes');
+      expect(redacted(complete.text)).toContain('[REDACTED:');
+    });
+  });
+
+  it('leaves out a first part with no line break, and says so', async () => {
+    const { root, log } = await scratch();
+    await writeFile(log, 'x'.repeat(OUTPUT_LIMIT - 20) + ' ghp_FakeTokenForTests0123456789abcdefghijkl');
+    const result = await readOutput(root, 'one', log), total = OUTPUT_LIMIT + 24;
+    expect(result).toMatchObject({ available: true, text: cutMarker(total), bytes: total, truncated: true });
+  });
+
+  it('shows a step output of exactly the limit in full, though its last line has no line break', async () => {
+    const { root, log } = await scratch();
+    const body = lines(0, OUTPUT_LIMIT / 64 - 1) + 'e'.repeat(64);
+    expect(Buffer.byteLength(body)).toBe(OUTPUT_LIMIT);
+    await writeFile(log, body);
+    const result = await readOutput(root, 'one', log);
+    expect(result).toMatchObject({ available: true, bytes: OUTPUT_LIMIT, truncated: false });
+    expect(result.available && result.text === body).toBe(true);
+  });
+
+  it('holds back an unfinished line of a running log at and past the limit', async () => {
+    const { root, log } = await scratch();
+    const at = lines(0, OUTPUT_LIMIT / 64 - 1) + 'e'.repeat(64);
+    await writeFile(log, at);
+    expect(await running(root, log)).toMatchObject({ text: at.slice(0, -64) + HELD_MARKER, bytes: OUTPUT_LIMIT, truncated: false, heldBytes: 64 });
+    await appendFile(log, 'e');
+    const past = await running(root, log);
+    expect(past).toMatchObject({ text: omittedMarker(64, OUTPUT_LIMIT + 1) + at.slice(64, -64) + HELD_MARKER, bytes: OUTPUT_LIMIT + 1, truncated: true, omittedBytes: 64, heldBytes: 65 });
+  });
+
+  it('says a running log has only an unfinished line, and shows a progress line up to its last redraw', async () => {
+    const { root, log } = await scratch();
+    await writeFile(log, 'Overwrite? [y/N] ');
+    expect(await running(root, log)).toMatchObject({ text: HELD_MARKER, bytes: 17, heldBytes: 17 });
+    await writeFile(log, 'start\n10%\r20%\r30');
+    expect(await running(root, log)).toMatchObject({ text: 'start\n10%\r20%\r' + HELD_MARKER, heldBytes: 2 });
+  });
+
+  it('shows a finished log in full, though its last line has no line break', async () => {
+    const { root, log } = await scratch();
+    await writeFile(log, 'first\r\nlast words é');
+    expect(await tail(root, log)).toMatchObject({ text: 'first\r\nlast words é', bytes: 20, truncated: false });
+  });
+
+  it('never splits a character when it cuts a step output', async () => {
+    const { root, log } = await scratch();
+    for (const shift of [0, 1, 2]) {
+      const lead = 'é\n' + 's'.repeat(shift);
+      await writeFile(log, lead + '€'.repeat(100_000));
+      expect(await readOutput(root, 'one', log)).toMatchObject({ text: 'é\n', truncated: true });
+    }
   });
 });
 

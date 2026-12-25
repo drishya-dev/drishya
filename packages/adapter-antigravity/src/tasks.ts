@@ -4,7 +4,7 @@ import { localPath, readablePath, openObservation } from './paths.ts';
 
 export const OUTPUT_LIMIT = 256 * 1024;
 export type CapturedOutput =
-  | { available: true; path: string; text: string; bytes: number; truncated: boolean; signature: string; omittedBytes?: number }
+  | { available: true; path: string; text: string; bytes: number; truncated: boolean; signature: string; omittedBytes?: number; heldBytes?: number }
   | { available: false; reason: 'not-recorded' | 'removed' | 'outside-harness-folder' | 'unreadable' };
 
 /** Task identity is recorded explicitly. Never associate commands by time or output similarity. */
@@ -46,6 +46,14 @@ export function omittedMarker(omitted: number, total: number): string {
   return `[Earlier output not shown: the first ${omitted} of ${total} bytes. The newest output follows.]\n`;
 }
 
+/** Put in place of a first part that is left out because it has no line break to end at. */
+export function cutMarker(total: number): string {
+  return `[Output not shown: all ${total} bytes. The first part has no safe place to end.]\n`;
+}
+
+/** Put where a running task's unfinished last line would be. No byte count: a line that only gets longer is not news. */
+export const HELD_MARKER = '[The last line is still being written. It is shown when it is complete.]\n';
+
 /** A private-key armour line. Redaction finds a key by its BEGIN line, so a key's back half must not be shown alone. */
 const KEY_ARMOUR = /-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----/;
 
@@ -73,14 +81,25 @@ function tailStart(before: number | undefined, buffer: Buffer): number {
 }
 
 /**
- * Raw text stays private to ingest; the caller must seal it before storage or presentation.
- * By default the first `limit` bytes are read (a step's persisted output is written once). With `tail`, a file
- * larger than `limit` gives its newest `limit` bytes instead, behind `omittedMarker`, so a background task log
- * that keeps growing keeps showing its new output. The newest part starts at a whole line and never inside a private
- * key, and is left out when it has no line break to start after (see `tailStart`). Either way it is one bounded read,
- * never the whole file.
+ * Where text whose end may be cut should stop: just after its last line break, or at 0 (nothing is kept) when it has none.
+ * The front half of a secret can be too short for redaction to know (`ghp_` and 20 characters, or `API_KEY="…` before its
+ * closing quote), so a line that may be incomplete is never kept. A lone CR counts too, so a progress line redrawn in place
+ * still shows its last finished state: no secret runs across one, and a label before it stays with what was kept.
  */
-export async function readOutput(root: string, conversation: string, reference: string, limit = OUTPUT_LIMIT, options: { tail?: boolean } = {}): Promise<CapturedOutput> {
+export function wholeLinesEnd(buffer: Buffer): number {
+  return Math.max(buffer.lastIndexOf(0x0a), buffer.lastIndexOf(0x0d)) + 1;
+}
+
+/**
+ * Raw text stays private to ingest; the caller must seal it before storage or presentation.
+ * By default the first `limit` bytes are read (a step's persisted output is written once), up to their last whole line
+ * when the file is larger. With `tail`, a file larger than `limit` gives its newest `limit` bytes instead, behind
+ * `omittedMarker`, so a background task log that keeps growing keeps showing its new output. The newest part starts at a
+ * whole line and never inside a private key, and is left out when it has no line break to start after (see `tailStart`).
+ * With `running`, the writer may be in the middle of a line, so an unfinished last line is held back behind `HELD_MARKER`;
+ * read without it once the task has ended. Either way it is one bounded read, never the whole file.
+ */
+export async function readOutput(root: string, conversation: string, reference: string, limit = OUTPUT_LIMIT, options: { tail?: boolean; running?: boolean } = {}): Promise<CapturedOutput> {
   const candidate = localPath(reference);
   if (!candidate) return { available: false, reason: 'outside-harness-folder' };
   let path: string;
@@ -99,17 +118,27 @@ export async function readOutput(root: string, conversation: string, reference: 
       const buffer = Buffer.alloc(ceiling + 1), from = info.size - ceiling;
       const { bytesRead } = await handle.read(buffer, 0, ceiling + 1, from - 1);
       const window = buffer.subarray(1, bytesRead), skip = tailStart(bytesRead > 0 ? buffer[0] : undefined, window), omittedBytes = from + skip;
-      // Hold back a character the writer has not finished yet; it is shown on the next read.
-      const text = omittedMarker(omittedBytes, info.size) + new TextDecoder('utf-8', { fatal: false }).decode(window.subarray(skip), { stream: true });
-      return { available: true, path, text, bytes: info.size, truncated: true, signature, omittedBytes };
+      const { text, heldBytes } = shownText(window.subarray(skip), options.running, true);
+      return { available: true, path, text: omittedMarker(omittedBytes, info.size) + text, bytes: info.size, truncated: true, signature, omittedBytes, ...(heldBytes ? { heldBytes } : {}) };
     }
     const buffer = Buffer.alloc(Math.min(info.size, ceiling));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    // Decode only complete UTF-8 sequences if a bounded read splits a character.
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer.subarray(0, bytesRead), { stream: bytesRead < info.size });
-    return { available: true, path, text, bytes: info.size, truncated: bytesRead < info.size, signature };
+    const read = buffer.subarray(0, bytesRead);
+    if (bytesRead < info.size) {
+      const end = wholeLinesEnd(read);
+      return { available: true, path, text: end ? new TextDecoder().decode(read.subarray(0, end)) : cutMarker(info.size), bytes: info.size, truncated: true, signature };
+    }
+    const { text, heldBytes } = shownText(read, options.running, false);
+    return { available: true, path, text, bytes: info.size, truncated: false, signature, ...(heldBytes ? { heldBytes } : {}) };
   } catch { return { available: false, reason: 'unreadable' }; }
   finally { await handle.close(); }
+}
+
+/** The text of a read that reached the end of the file. With `unfinished`, half a character at the end is left for the next read. */
+function shownText(read: Buffer, running = false, unfinished: boolean): { text: string; heldBytes: number } {
+  const end = running ? wholeLinesEnd(read) : read.length, heldBytes = read.length - end;
+  const text = new TextDecoder().decode(read.subarray(0, end), { stream: unfinished });
+  return { text: heldBytes ? text + HELD_MARKER : text, heldBytes };
 }
 
 /**

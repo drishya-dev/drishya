@@ -234,13 +234,13 @@ describe('quiet background task logs cost one stat, not a read (#591)', () => {
   });
 
   it('reads a log only when its size or modified time moves', async () => {
-    const { log, old } = quietLog('aaaa');
+    const { log, old } = quietLog('aaaa\n');
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
     const result = await ingest.importSource('antigravity', journal);
     await ingest.sync(result.recordingId);
     await ingest.sync(result.recordingId);
     vi.setSystemTime(Date.now() + 6_000);
-    writeFileSync(log, 'bbbb'); utimesSync(log, old, old); // same size, same modified time: indistinguishable by stat, so not read
+    writeFileSync(log, 'bbbb\n'); utimesSync(log, old, old); // same size, same modified time: indistinguishable by stat, so not read
     expect((await ingest.sync(result.recordingId)).added).toBe(0);
     vi.setSystemTime(Date.now() + 6_000);
     utimesSync(log, new Date(), new Date()); // the modified time moved: read
@@ -358,6 +358,65 @@ it('stores a log past the read limit at the same bounded rate while it grows', a
   now += 7000; await ingest.sync(result.recordingId); expect(stored()).toHaveLength(2); // then the newest text, about 16 s after the last
   expect((stored()[1]!.payload as any).outputSource.bytes).toBe(statSync(log).size);
   vi.restoreAllMocks();
+});
+
+// #639 review: output that ends inside a secret keeps a front half too short for redaction to know, and it was stored and
+// shown. Made-up secrets only; checked on what the store and the projection hold, not on what the reader returns.
+describe('output that ends inside a secret is never stored', () => {
+  const secrets: [string, string][] = [
+    ['Authorization: Bearer ', 'FakeBearerForTests-0123456789.abcdefXYZ'],
+    ['AWS_SECRET_ACCESS_KEY = ', 'FakeAwsSecretForTests/0123456789+abcdXYZ'],
+    ['API_KEY="', 'FakeQuotedValueForTests-0123456789abcdXYZ"'],
+    ['token is ', 'ghp_FakeTokenForTests0123456789abcdefghijkl'],
+    ['jwt ', 'eyJhbGciOiJGQUtFIn0.eyJzdWIiOiJmYWtlLXRlc3QifQ.FakeSignatureForTests0123456789'],
+  ];
+  const system = () => join(dir, 'brain', 'parent', '.system_generated');
+  const raw = (folder: string): string => readdirSync(folder, { withFileTypes: true }).map(entry => entry.isDirectory() ? raw(join(folder, entry.name)) : readFileSync(join(folder, entry.name), 'latin1')).join('\n');
+  /** Every byte in the store folder, and everything the projection serves. */
+  const held = (id: string) => raw(join(dir, 'store')) + JSON.stringify([...store.orderedObservations(id)]) + JSON.stringify(ingest.projection(id));
+
+  it.each(secrets)('a step output cut at the read limit inside "%s…"', async (label, secret) => {
+    const output = join(system(), 'steps', '1', 'output.txt'); mkdirSync(join(output, '..'), { recursive: true });
+    const half = secret.slice(0, 12), end = 'last whole line\n' + label + half;
+    writeFileSync(output, 'x\n'.repeat(128 * 1024).slice(0, 256 * 1024 - end.length - 1) + '\n' + end + secret.slice(12) + '\nafter\n');
+    writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] })) + line(row(1, 'GENERIC', `Full output: ${output.replaceAll('\\', '/')}`)));
+    const all = held((await ingest.importSource('antigravity', journal)).recordingId);
+    expect(all).toContain('last whole line');
+    expect(all).not.toContain(half);
+  });
+
+  it.each(secrets)('a running task log read inside "%s…", then finished', async (label, secret) => {
+    writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'echo synthetic' })] })) + line(row(1, 'GENERIC', 'Task ID: 8', { status: 'RUNNING' })));
+    const log = join(system(), 'tasks', 'task-8.log'), half = secret.slice(0, 12); mkdirSync(join(log, '..'), { recursive: true });
+    writeFileSync(log, 'first whole line\n' + label + half);
+    const id = (await ingest.importSource('antigravity', journal)).recordingId;
+    expect(held(id)).toContain('first whole line');
+    expect(held(id)).toContain('The last line is still being written.');
+    expect(held(id)).not.toContain(half);
+    // The task ends without a last line break: its last line is then shown in full, with the whole secret redacted.
+    appendFileSync(log, secret.slice(12) + ' last words');
+    appendFileSync(journal, line(row(2, 'PLANNER_RESPONSE', '', { tool_calls: [call('manage_task', { TaskId: 'task-8', Action: 'status' })] })) + line(row(3, 'GENERIC', 'Status: COMPLETED\nExit code: 0')));
+    await ingest.sync(id);
+    expect(held(id)).not.toContain(half);
+    const op = ingest.projection(id).operations.find(o => o.tool === 'run_command')!, preview = op.detail.kind === 'shell' ? op.detail.outputPreview ?? '' : '';
+    expect(preview).toContain('[REDACTED:');
+    expect(preview.trimEnd().endsWith('last words')).toBe(true);
+    expect(preview).not.toContain('still being written');
+  });
+
+  it('does not store or re-read a long running log at every look while only its unfinished line grows', async () => {
+    writeFileSync(journal, line(row(0, 'PLANNER_RESPONSE', '', { tool_calls: [call('run_command', { CommandLine: 'serve' })] })) + line(row(1, 'GENERIC', 'Task ID: 9', { status: 'RUNNING' })));
+    const log = join(system(), 'tasks', 'task-9.log'); mkdirSync(join(log, '..'), { recursive: true });
+    writeFileSync(log, 'request handled\n'.repeat(10_000)); // 160 KB: 10 s between looks
+    let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const id = (await ingest.importSource('antigravity', journal)).recordingId;
+    const count = () => store.observationsOfKinds(id, ['tool.result']).filter(o => (o.payload as any).resultUpdate).length;
+    appendFileSync(log, '.'); now += 11_000; await ingest.sync(id); expect(count()).toBe(2); // the note appears once
+    appendFileSync(log, '.'); now += 11_000; await ingest.sync(id); expect(count()).toBe(2); // a longer unfinished line is not news
+    appendFileSync(log, ' done\n'); now += 100; await ingest.sync(id); expect(count()).toBe(2); // and the log was read a moment ago
+    now += 11_000; await ingest.sync(id); expect(count()).toBe(3);
+    vi.restoreAllMocks();
+  });
 });
 
 // A newest part with no line break is left out (#639 review), so only a short note is stored. Its byte count changes with
