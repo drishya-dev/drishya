@@ -11,6 +11,8 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 - **`/drishya` no longer fails now and then on Windows.** Starting Drishya could lose its own "ready" note if it was being read at that instant; the opening command then waited 30 seconds and gave up although Drishya was running.
 - **Antigravity output that stops inside a secret no longer keeps its first half.** Half a token can be too short for redaction to know, so it was stored and shown. A step's output over 256 KiB, or a plan over 1 MiB, now ends at its last whole line and is left out if it has none, and a running task's unfinished last line stays hidden behind a short note until it is complete or the task ends.
 - **Very large sessions are less likely to stop with "ran out of memory" when there was room.** A background worker using most of its memory limit could be ended for garbage that was about to be cleaned up.
+- **Follow stays at the latest work when you switch views.** Switching between Work and Conversation just after opening a session could leave you far above the latest work, although Follow was on.
+- **Long sessions always finish loading.** A session could stay on only its newest part when the live connection opened late or dropped at the wrong moment.
 
 ## [0.2.1] - 2026-12-24
 
