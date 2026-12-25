@@ -11,6 +11,7 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 - **`/drishya` no longer fails now and then on Windows.** Starting Drishya could lose its own "ready" note if it was being read at that instant; the opening command then waited 30 seconds and gave up although Drishya was running.
 - **Very large sessions are less likely to stop with "ran out of memory" when there was room.** A background worker using most of its memory limit could be ended for garbage that was about to be cleaned up.
 - **Follow stays at the latest work when you switch views.** Switching between Work and Conversation just after opening a session could leave you far above the latest work, although Follow was on.
+- **Long sessions always finish loading.** A session could stay on only its newest part when the live connection opened late or dropped at the wrong moment.
 
 ## [0.2.1] - 2026-12-24
 

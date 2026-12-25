@@ -31,8 +31,25 @@ const topPart = (page: Page) => page.evaluate((selector) => {
   return { passageId: slot?.dataset.passageId, kind, text: (part?.textContent ?? '').slice(0, 60), offset: part ? Math.round(part.getBoundingClientRect().top - box.top) : NaN };
 }, PART);
 
+/** The newest part of a session opens first, with its own much smaller scroll range: a fraction of that is not the place meant. */
+const LONG_STEPS = 700 * (3 + 2 * 7);
+async function wholeHistory(page: Page, steps = LONG_STEPS): Promise<void> {
+  await expect(page.locator('.reading-status')).toHaveText(`${steps} recorded steps`, { timeout: 15000 });
+  // The count changes first; the page grows to its full height in a later render.
+  await expect.poll(() => page.locator('.history').evaluate((el) => el.scrollHeight), { timeout: 15000 }).toBeGreaterThan(35_000);
+}
+
+/** Work above the view keeps changing height while it loads, and one frame can show the place before it is corrected. A starting
+ * position read in that frame is wrong, so read it once it has held still. */
+async function settled(read: () => Promise<number>): Promise<number> {
+  let value = await read(), same = 0;
+  await expect.poll(async () => { const now = await read(); same = Math.abs(now - value) < 1 ? same + 1 : 0; value = now; return same; }, { timeout: 15000, intervals: [80] }).toBeGreaterThanOrEqual(6);
+  return value;
+}
+
 async function placeNear(page: Page, fraction: number, kind: 'turn' | 'prose' | 'ops' = 'ops') {
   const history = page.locator('.history');
+  await wholeHistory(page);
   await sampleBrowserState(page, 'before-place-near');
   await history.hover();
   await page.mouse.wheel(0, -200); // disable follow
@@ -40,6 +57,7 @@ async function placeNear(page: Page, fraction: number, kind: 'turn' | 'prose' | 
   await history.evaluate((el, f) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * f); }, fraction);
   await sampleBrowserState(page, 'after-proportional-scroll');
   await page.waitForTimeout(1500);
+  await settled(async () => (await topPart(page)).offset);
   await sampleBrowserState(page, 'before-part-alignment');
   const selector = kind === 'turn' ? '.turn' : kind === 'prose' ? '.prose' : '.ops-row, .run-line';
   await history.evaluate((el, sel) => {
@@ -48,15 +66,18 @@ async function placeNear(page: Page, fraction: number, kind: 'turn' | 'prose' | 
     if (part) el.scrollTop += part.getBoundingClientRect().top - box.top + 8;
   }, selector);
   await page.waitForTimeout(1200);
+  await settled(async () => (await topPart(page)).offset);
   await sampleBrowserState(page, 'after-part-alignment');
 }
 
 async function placeInMiddle(page: Page, kind: 'turn' | 'prose' | 'ops') {
   const history = page.locator('.history');
+  await wholeHistory(page);
   await history.hover();
   await page.mouse.wheel(0, -200); // a reader's first scroll lets Follow go; a script setting scrollTop does not
   await history.evaluate((el) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.5); });
   await page.waitForTimeout(1500);
+  await settled(async () => (await topPart(page)).offset);
   // Put the chosen kind of part a few pixels above the top edge, so it is the one the reader is "at".
   const selector = kind === 'turn' ? '.turn' : kind === 'prose' ? '.prose' : '.ops-row, .run-line';
   await history.evaluate((el, sel) => {
@@ -65,6 +86,7 @@ async function placeInMiddle(page: Page, kind: 'turn' | 'prose' | 'ops') {
     if (part) el.scrollTop += part.getBoundingClientRect().top - box.top + 8;
   }, selector);
   await page.waitForTimeout(1200);
+  await settled(async () => (await topPart(page)).offset);
 }
 
 // The newest part of a session opens first and the whole history replaces it a moment later. The view holds still for that
@@ -95,6 +117,19 @@ for (const motion of [0, 1]) test(`switching the moment the whole history arrive
 });
 
 // First: a recording that has never been opened has no saved reading place for the daemon to restore, so Follow is on.
+// The daemon says once that the whole history is ready. A page whose live connection opened after that kept showing only the
+// newest part of the session until something new was recorded.
+test('a live connection that opens late still gets the whole history', async ({ page }) => {
+  const own = mkdtempSync(join(tmpdir(), 'drishya-switch-late-')), fresh = new App(join(own, 'store')), host = await startServer({ app: fresh, port: 0 });
+  try {
+    const session = (await fresh.ingest.importSource('claude-code', writeLongSession(own, 'long'))).recordingId;
+    await page.goto(host.launchUrl); await expect(page.locator('.home')).toBeVisible();
+    await page.route('**/v1/changes*', async (route) => { await new Promise((done) => setTimeout(done, 5000)); await route.continue(); });
+    await page.goto(`${host.url}/?experience=modern&motion=0#/r/${session}`);
+    await wholeHistory(page);
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await host.close(); await fresh.close(); rmSync(own, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
 test('a reader who is following the latest stays on the latest when switching', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
@@ -238,6 +273,7 @@ test.describe('the place survives a reader at any scroll position', () => {
     // Earlier journeys can remember Conversation in the shared daemon. This
     // controlled reflow starts from an explicit Work choice.
     await mode(page,'Work').click();
+    await wholeHistory(page,TALL_STEPS);
     await expect.poll(()=>history.evaluate(el=>el.scrollTop)).toBeGreaterThan(1000);
     await history.hover();await page.mouse.wheel(0,-200);
     await history.evaluate(el=>{el.scrollTop=(el.scrollHeight-el.clientHeight)*.25;});
@@ -252,7 +288,7 @@ test.describe('the place survives a reader at any scroll position', () => {
     const rows=page.locator(`[data-passage-id="${passage}"] .ops-row`);
     await page.waitForTimeout(500);
     const offset=()=>rows.evaluate(node=>node.getBoundingClientRect().top-node.closest('.history')!.getBoundingClientRect().top);
-    const before=await offset();
+    const before=await settled(offset);
     await mode(page,'Conversation').click();await page.waitForTimeout(300);
     await mode(page,'Work').click();await expect(rows).toBeVisible();await page.waitForTimeout(300);
     // Model a late material allocation inside the same passage after the old
@@ -269,6 +305,7 @@ test.describe('the place survives a reader at any scroll position', () => {
     await page.goto(`${server.url}/?experience=modern&motion=0#/r/${tallId}`);
     const history=page.locator('.history');await expect.poll(()=>history.evaluate(el=>el.scrollTop)).toBeGreaterThan(1000);
     await mode(page,'Work').click();
+    await wholeHistory(page,TALL_STEPS);
     await history.hover();await page.mouse.wheel(0,-200);await history.evaluate(el=>{el.scrollTop=(el.scrollHeight-el.clientHeight)*.25;});await page.waitForTimeout(1000);
     const passage=await history.evaluate(el=>{
       const top=el.getBoundingClientRect().top,row=[...el.querySelectorAll<HTMLElement>('.passage-slot:not([data-unloaded=true]) .ops-row')].find(row=>row.getBoundingClientRect().height>700&&row.getBoundingClientRect().bottom>top+900)!;
@@ -277,7 +314,7 @@ test.describe('the place survives a reader at any scroll position', () => {
     });
     const rows=page.locator(`[data-passage-id="${passage}"] .ops-row`);await page.waitForTimeout(500);
     const offset=()=>rows.evaluate(node=>node.getBoundingClientRect().top-node.closest('.history')!.getBoundingClientRect().top);
-    const before=await offset();
+    const before=await settled(offset);
     await mode(page,'Conversation').click();await page.waitForTimeout(300);await mode(page,'Work').click();
     await expect.poll(async()=>Math.abs(await offset()-before)).toBeLessThanOrEqual(8);
   });
@@ -307,7 +344,7 @@ test.describe('the place survives a reader at any scroll position', () => {
       await expect(page.locator('.history .passage-slot').first()).toBeVisible();
       // The recent-first history has its own, smaller scroll range. Wait for
       // the full fixture's recorded steps before using a fraction of that range.
-      await expect(page.locator('.reading-status')).toHaveText(`${TALL_STEPS} recorded steps`);
+      await wholeHistory(page, TALL_STEPS);
       const history = page.locator('.history');
       await history.hover(); await page.mouse.wheel(0, -200); // the reader's first scroll lets Follow go
       await history.evaluate((el, f) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * f); }, fraction);
