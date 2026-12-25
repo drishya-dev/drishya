@@ -1,7 +1,8 @@
 // Advisory server PID tracking, clean interrupt teardown, and SQLite lock diagnostics.
 
-import { linkSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { linkSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { reportDiagnostic } from '@drishya/contracts';
 import { registerInstance } from './registry.ts';
 import { replaceFile } from './replace-file.ts';
 
@@ -60,13 +61,13 @@ export function readServeLock(
   }
 }
 
-function writeServeLockAtomic(dir: string, info: ServeLockInfo) {
+function writeServeLockAtomic(dir: string, info: ServeLockInfo, replace: (temp: string, target: string) => void) {
   mkdirSync(dir, { recursive: true });
   const target = serveLockPath(dir);
   const temp = join(dir, `.serve-${info.pid}-${Date.now()}.pid.tmp`);
   writeFileSync(temp, `${JSON.stringify(info)}\n`, 'utf8');
   try {
-    replaceFile(temp, target);
+    replace(temp, target);
   } catch (error) {
     try { rmSync(temp, { force: true }); } catch { /* best-effort cleanup */ }
     throw error;
@@ -91,6 +92,8 @@ function claimServeLock(dir: string, info: ServeLockInfo): boolean {
     try { rmSync(temp, { force: true }); } catch { /* best-effort cleanup */ }
   }
 }
+
+const FIRST_RETRY_MS = 100, LONGEST_RETRY_MS = 1_000;
 
 /**
  * Records this daemon PID in `<dataDir>/serve.pid` unless another live daemon already owns it.
@@ -129,6 +132,31 @@ export function acquireServeLock(
   // #598: every running instance is listed for `drishya ps`.
   const listed = pid === process.pid ? registerInstance(dir) : undefined;
   const list = (patch: Partial<ServeLockInfo>) => listed?.update({ port: patch.port, kind: (patch as { kind?: unknown }).kind === 'embed-worker' ? 'embed' : undefined });
+
+  // A record that could not be saved is tried again from a timer until it is: a launcher only finds this Drishya through it.
+  // The timer always saves `current`, so the newest state wins however many updates arrived meanwhile.
+  let retry: NodeJS.Timeout | undefined;
+  const stopRetrying = () => { clearTimeout(retry); retry = undefined; };
+  const retryLater = (since: number, delay = FIRST_RETRY_MS) => {
+    retry = setTimeout(() => {
+      if (saveOnce()) reportDiagnostic('ready-record', { outcome: 'saved', waitedMs: Math.round(performance.now() - since) });
+      else if (owned) return retryLater(since, Math.min(LONGEST_RETRY_MS, delay * 2));
+      retry = undefined;
+    }, delay + Math.random() * FIRST_RETRY_MS);
+    retry.unref();
+  };
+  /** One try without waiting. A record that has disappeared is only created, never replaced: another Drishya may be claiming it. */
+  const saveOnce = (): boolean => {
+    const latest = readServeLock(dir, () => true);
+    if (latest && latest.info.pid !== pid) { owned = false; return false; }
+    try {
+      if (!latest) return claimServeLock(dir, current);
+      writeServeLockAtomic(dir, current, renameSync);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   return {
     get owned() { return owned; },
     update(patch) {
@@ -137,17 +165,22 @@ export function acquireServeLock(
       const latest = readServeLock(dir, () => true);
       if (latest && latest.info.pid !== pid) {
         owned = false;
+        stopRetrying();
         return;
       }
       current = { ...current, ...patch, pid };
+      if (retry) return; // already waiting: the next try saves this state
+      const since = performance.now();
       try {
-        writeServeLockAtomic(dir, current);
-      } catch {
-        // Ignore transient write errors during shutdown races.
+        writeServeLockAtomic(dir, current, replaceFile);
+      } catch (error) {
+        reportDiagnostic('ready-record', { outcome: 'waiting', code: (error as NodeJS.ErrnoException).code, message: 'serve.pid could not be saved, often because another program has it open. Trying again until it is; other Drishya commands may not find this one before that.' });
+        retryLater(since);
       }
     },
     release() {
       listed?.remove();
+      stopRetrying();
       if (!owned) return;
       owned = false;
       const latest = readServeLock(dir, () => true);

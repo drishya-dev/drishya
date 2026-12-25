@@ -9,6 +9,7 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 ### Fixed
 
 - **`/drishya` no longer fails now and then on Windows.** Starting Drishya could lose its own "ready" note if it was being read at that instant; the opening command then waited 30 seconds and gave up although Drishya was running.
+- **A held "ready" note is saved as soon as it can be, on Windows.** If another program kept the note open for more than a second, Drishya gave up on it for good and `/drishya` could not find it. It now keeps trying in the background, and the log says when it starts waiting and when it recovers.
 
 ## [0.2.1] - 2026-12-24
 
