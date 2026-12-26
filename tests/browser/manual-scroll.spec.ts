@@ -68,9 +68,9 @@ test('upward scrolling keeps visible material steady across delayed, variable-he
   }
 });
 
-// A long result scrolls inside its own card. At its edge the browser hands the wheel to the page, so the page moves: that is the
+// A long result scrolls inside its own card. At its edge the browser hands the wheel or the key to the page, so the page moves: that is the
 // reader leaving the latest work, as much as a wheel over the margin is.
-test.describe('the wheel over a result that scrolls by itself', () => {
+test.describe('the wheel and the keys over a result that scrolls by itself', () => {
   let dir: string, journal: string, app: App, server: Awaited<ReturnType<typeof startServer>>, id: string, clock: number;
   const turn = (n: number, lines: number) => {
     const base = { cwd: '/home/dev/scroll', sessionId: 'card-wheel' }, at = () => new Date(Date.UTC(2026, 9, 17) + clock++ * 1000).toISOString();
@@ -161,5 +161,71 @@ test.describe('the wheel over a result that scrolls by itself', () => {
     await history.evaluate((el) => { [...el.querySelectorAll<HTMLElement>('.passage-slot')].filter((slot) => slot.getBoundingClientRect().bottom < el.getBoundingClientRect().top).at(-1)!.style.paddingBottom = '40px'; });
     await page.waitForTimeout(600);
     expect(Math.abs(await placeOf(card) - place), 'the reader stays where the wheel left them').toBeLessThanOrEqual(2);
+  });
+
+  const linesAt = (card: Locator, part: number) => card.evaluate((el, part) => { el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * part); }, part);
+  const linesTop = (card: Locator) => card.evaluate((el) => Math.round(el.scrollTop));
+  const pageTop = (page: Page) => page.locator('.history').evaluate((el) => Math.round(el.scrollTop));
+
+  for (const key of ['ArrowUp', 'PageUp', 'Home', 'Shift+Space']) test(`${key} in a result at its top moves the page and lets Follow go, and new work does not pull the reader back`, async ({ page }) => {
+    const card = await pointAtResult(page);
+    await linesAt(card, 0); await card.focus(); await page.waitForTimeout(800);
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press(key);
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'false');
+    await page.waitForTimeout(800); // the key's smooth scroll ends
+    const top = await pageTop(page), left = await below(page);
+    expect(left, 'the page itself moved').toBeGreaterThan(20);
+    appendFileSync(journal, turn(30, 5)); await app.ingest.sync(id);
+    await expect.poll(() => below(page), 'the new work arrived below').toBeGreaterThan(left + 100);
+    expect(Math.abs(await pageTop(page) - top), 'the page stays where the key left it').toBeLessThanOrEqual(2);
+  });
+
+  test('Arrow Up from the middle of a result lets Follow go only once the page moves', async ({ page }) => {
+    const card = await pointAtResult(page);
+    await linesAt(card, 0.5); await card.focus(); await page.waitForTimeout(800);
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(() => linesTop(card)).toBe(0);
+    await page.waitForTimeout(800);
+    expect(await below(page), 'only the lines moved').toBeLessThan(2);
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'true');
+    for (let n = 0; n < 4; n++) await page.keyboard.press('ArrowUp');
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'false');
+    await page.waitForTimeout(800);
+    expect(await below(page)).toBeGreaterThan(20);
+  });
+
+  test('keys that scroll the lines of a result stay local: the page and Follow keep the latest', async ({ page }) => {
+    const card = await pointAtResult(page);
+    await linesAt(card, 0); await card.focus();
+    for (const [key, part] of [['PageDown', 0], ['ArrowUp', 1], ['End', 0], ['Home', 1], ['Space', 0], ['Shift+Space', 1]] as const) {
+      await linesAt(card, part); const start = await linesTop(card);
+      await page.keyboard.press(key);
+      await expect.poll(async () => Math.abs(await linesTop(card) - start), `${key} moved the lines`).toBeGreaterThan(20);
+      await page.waitForTimeout(400);
+    }
+    expect(await below(page)).toBeLessThan(2);
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'true');
+    appendFileSync(journal, turn(30, 5)); await app.ingest.sync(id);
+    await expect(page.locator('.history')).toContainText('Answer 30');
+    await expect.poll(() => below(page)).toBeLessThan(2);
+  });
+
+  for (const [key, part] of [['PageUp', 0], ['PageDown', 1]] as const) test(`${key} from the edge of a result ends the place kept from a switch of view`, async ({ page }) => {
+    const history = page.locator('.history'), mode = page.getByRole('group', { name: 'Read the session as' });
+    await history.hover({ position: { x: 6, y: 300 } }); await page.mouse.wheel(0, -2500);
+    await expect(follow(page)).toHaveAttribute('aria-checked', 'false');
+    await mode.getByRole('button', { name: 'Conversation' }).click(); await page.waitForTimeout(500);
+    await mode.getByRole('button', { name: 'Work' }).click(); await page.waitForTimeout(800);
+    const card = await pointAtResult(page);
+    await linesAt(card, part); await card.focus({ timeout: 5000 }); await page.waitForTimeout(300);
+    const start = await pageTop(page);
+    await page.keyboard.press(key); await page.waitForTimeout(800);
+    const top = await pageTop(page);
+    expect((top - start) * (part ? 1 : -1), 'the page itself moved').toBeGreaterThan(100);
+    // A passage above the view changes height, as one does when its results arrive late: the page moves by that much, and no more.
+    await history.evaluate((el) => { [...el.querySelectorAll<HTMLElement>('.passage-slot')].filter((slot) => slot.getBoundingClientRect().bottom < el.getBoundingClientRect().top).at(-1)!.style.paddingBottom = '40px'; });
+    await page.waitForTimeout(600);
+    expect(Math.abs(await pageTop(page) - top - 40), 'the reader stays where the key left them').toBeLessThanOrEqual(2);
   });
 });

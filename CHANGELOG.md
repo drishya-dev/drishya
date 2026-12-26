@@ -15,7 +15,7 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 - **A failed command's card shows what went wrong, not "Exit code 1".** Claude Code starts a failed command's output with that line, and the card stopped there. It now skips it and opens on the error or the failing test, including where a Python traceback ends. A passed test with "error" in its name is no longer taken for the failure.
 - **Follow stays at the latest work when you switch views.** Switching between Work and Conversation just after opening a session could leave you far above the latest work, although Follow was on.
 - **Long sessions always finish loading.** A session could stay on only its newest part when the live connection opened late or dropped at the wrong moment.
-- **Scrolling up over a result no longer jumps back.** With the pointer over a long result, the page could move and then return to where it was: on every step after switching between Work and Conversation, and at the next new work while Follow was on.
+- **Scrolling up over a result no longer jumps back.** With the pointer over a long result, the page could move and then return to where it was: on every step after switching between Work and Conversation, and at the next new work while Follow was on. Arrow, Page, Home, End and Space keys pressed inside a result had the same fault.
 
 ## [0.2.1] - 2026-12-24
 

@@ -19,3 +19,9 @@ export function materialCanScroll(target: EventTarget | null, direction: number)
   }
   return false;
 }
+
+/** The way a key scrolls: up is negative, down is positive, and 0 is a key that does not scroll. */
+export function keyScrollDirection({ key, shiftKey }: { key: string; shiftKey: boolean }): number {
+  if (key === ' ') return shiftKey ? -1 : 1;
+  return ['ArrowUp', 'PageUp', 'Home'].includes(key) ? -1 : ['ArrowDown', 'PageDown', 'End'].includes(key) ? 1 : 0;
+}
