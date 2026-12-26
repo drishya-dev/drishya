@@ -68,7 +68,7 @@ import { firstChangeOffset } from '../lib/change-preview.ts';
 import { FlowConnections } from './FlowConnections.tsx';
 import { materialRect, materialIsMoving, moveMaterial } from '../lib/material-motion.ts';
 import { useHoverReading } from '../lib/hover-reading.ts';
-import { scrollsInsideMaterial } from '../lib/reading-scroll.ts';
+import { keyScrollDirection, materialCanScroll, scrollsInsideMaterial } from '../lib/reading-scroll.ts';
 import {modeAnchorOffset} from '../lib/mode-anchor.ts';
 import { NativeTurn } from './SessionWorkspace.tsx';
 import {useDisclosureChoice} from './Disclosure.tsx';
@@ -203,7 +203,14 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
   const modeAnchor = useRef<ModeAnchor | undefined>(undefined);
   // The place the reader left in the other mode, until they move: scrolling, keys, a scrollbar drag or opening a run end it.
   const modeHome = useRef<{ mode: HistoryMode; anchor: ModeAnchor; moved: boolean } | undefined>(undefined);
-  const leaveHome = () => { if (modeHome.current) modeHome.current.moved = true; modeAnchor.current=undefined; };
+  // Until this time, a move of the history is a scroll that began over a result with nothing left to scroll that way.
+  const handedOnUntil = useRef(0);
+  const leaveHome = () => { if (modeHome.current) modeHome.current.moved = true; modeAnchor.current=undefined; handedOnUntil.current = 0; };
+  // At its edge a result passes the wheel or a key on and the page moves under the reader. The browser may also keep a gesture that
+  // began inside the result there, so only the page's own scroll event says that they left (see onScroll).
+  const handOn = (target: EventTarget, direction: number) => {
+    if (direction && !materialCanScroll(target, direction)) userScrollUntil.current = handedOnUntil.current = performance.now() + 750;
+  };
   const correctionBurst = useRef({ count: 0 });
   const shownMode = useRef(historyMode);
   if (shownMode.current !== historyMode) { shownMode.current = historyMode; switching.current = true; }
@@ -731,6 +738,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     // skips the one chance to go to the latest in the new layout and stays far above it. A reader who scrolled away keeps it:
     // it is what holds their place.
     if (state.follow) { swapHold.current = 0; swapObserver.current?.disconnect(); }
+    handedOnUntil.current = 0;
     const el = ref.current;
     if (!el) return;
     const box = el.getBoundingClientRect();
@@ -966,6 +974,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     if (programmatic.current && Math.abs(el.scrollTop - lastScrollTop.current) < 0.5) return;
     if (switching.current) return;
     if (follow && performance.now() >= userScrollUntil.current) return;
+    if (performance.now() < handedOnUntil.current) { leaveHome(); cancelledNavigation.current = intent; pendingNavigation.current = undefined; }
     navigating.current = true;
     rememberReading();
     const movedUp = el.scrollTop < lastScrollTop.current - 1;
@@ -1000,7 +1009,11 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
   return (
     <>
     <div className="history" role={modern?"region":undefined} aria-label={modern?"Session work":undefined} tabIndex={modern?0:undefined} ref={ref} onPointerDownCapture={() => { pointerFocus.current = true; }} onPointerUpCapture={() => { pointerFocus.current = false; }} onPointerCancelCapture={() => { pointerFocus.current = false; }} onScroll={onScroll} onWheel={(e) => {
-      if (scrollsInsideMaterial(e.target)) { e.stopPropagation(); return; }
+      if (scrollsInsideMaterial(e.target)) {
+        e.stopPropagation();
+        handOn(e.target, e.deltaY);
+        return;
+      }
       leaveHome();
       // A slot still moving after a fold would be remembered at its moving position.
       for (const animation of foldAnimations.current) animation.finish();
@@ -1020,7 +1033,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
           rememberReading(); navigating.current = false; navigationFrame.current = undefined;
         });
       });
-    }} onPointerDown={(e) => { if (e.target === ref.current) leaveHome(); if (e.target === ref.current || e.pointerType === 'touch' && !scrollsInsideMaterial(e.target) && !(e.target as HTMLElement).closest('button, input, select, a')) { userScrollUntil.current = performance.now() + 750; readingAtStart.current = false; } }} onKeyDown={(e) => { pointerFocus.current = false; if (scrollsInsideMaterial(e.target)) return; if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) { leaveHome(); readingAtStart.current = false; cancelledNavigation.current = intent; pendingNavigation.current = undefined; } if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) { userScrollUntil.current = performance.now() + 750; if (follow) { rememberReading(); set({ follow: false }); } } }} onClickCapture={(e) => {
+    }} onPointerDown={(e) => { if (e.target === ref.current) leaveHome(); if (e.target === ref.current || e.pointerType === 'touch' && !scrollsInsideMaterial(e.target) && !(e.target as HTMLElement).closest('button, input, select, a')) { userScrollUntil.current = performance.now() + 750; readingAtStart.current = false; } }} onKeyDown={(e) => { pointerFocus.current = false; if (scrollsInsideMaterial(e.target)) { if (e.key !== ' ' || !(e.target as HTMLElement).closest('button, input, select, textarea, summary')) handOn(e.target, keyScrollDirection(e)); return; } if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) { leaveHome(); readingAtStart.current = false; cancelledNavigation.current = intent; pendingNavigation.current = undefined; } if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) { userScrollUntil.current = performance.now() + 750; if (follow) { rememberReading(); set({ follow: false }); } } }} onClickCapture={(e) => {
       // Pin the interacted material after activation without disabling Follow.
       if ((e.target as HTMLElement).closest('button, input, select, a')) {
         const id = (e.target as HTMLElement).closest<HTMLElement>('[data-passage-id]')?.dataset.passageId;
