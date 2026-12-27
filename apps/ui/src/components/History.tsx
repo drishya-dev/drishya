@@ -574,12 +574,19 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     return ++burst.count <= 12;
   };
 
+  /** The history moved. If a result had just handed a scroll on, that was the reader leaving. */
+  const leaveByHandOn = () => {
+    if (performance.now() < handedOnUntil.current) { leaveHome(); cancelledNavigation.current = intent; pendingNavigation.current = undefined; }
+  };
+
   const restoreReading = (committedLayout=false) => {
     const el = ref.current;
     const anchor = readingAnchor.current;
     const boundary = navigationBoundary.current;
     const atDestination = boundary?.step === scene.step && boundary.projection === projection;
     if (!el || follow && !atDestination || navigating.current&&!committedLayout) return;
+    // Without a scroll animation a key moves the history in one step, and this can run before the scroll event tells onScroll.
+    if (!programmatic.current && Math.abs(el.scrollTop - lastScrollTop.current) > .5) leaveByHandOn();
     // Native scrolling can precede its scroll event. Never restore an older anchor
     // over that still-unreported user delta while a measurement commits.
     // Switching Work and Conversation reflows everything at once; the browser clamping the scroll to the new, shorter document
@@ -974,7 +981,7 @@ const HistoryBody = memo(function HistoryBody({ scene, projection, onWindow, fol
     if (programmatic.current && Math.abs(el.scrollTop - lastScrollTop.current) < 0.5) return;
     if (switching.current) return;
     if (follow && performance.now() >= userScrollUntil.current) return;
-    if (performance.now() < handedOnUntil.current) { leaveHome(); cancelledNavigation.current = intent; pendingNavigation.current = undefined; }
+    leaveByHandOn();
     navigating.current = true;
     rememberReading();
     const movedUp = el.scrollTop < lastScrollTop.current - 1;

@@ -1,10 +1,20 @@
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test as base, type Locator, type Page } from '@playwright/test';
 import { App } from '../../apps/daemon/src/app.ts';
 import { startServer } from './browser-server.ts';
 import { pointAtHistory, beginReadingSamples, finishReadingSamples } from './history-gestures.ts';
+
+/** With animations off in the system (as on Windows Server) Chromium scrolls the page in one step instead of a glide. */
+const test = base.extend<{ glide: boolean }>({
+  glide: [true, { option: true }],
+  page: async ({ page, glide, playwright, channel }, use) => {
+    if (glide) return use(page);
+    const browser = await playwright.chromium.launch({ channel, args: ['--disable-smooth-scrolling'] });
+    try { await use(await browser.newPage()); } finally { await browser.close(); }
+  },
+});
 
 test('upward scrolling keeps visible material steady across delayed, variable-height pages', async ({ page }) => {
   const dir = mkdtempSync(join(tmpdir(), 'drishya-manual-scroll-'));
@@ -211,6 +221,8 @@ test.describe('the wheel and the keys over a result that scrolls by itself', () 
     await expect.poll(() => below(page)).toBeLessThan(2);
   });
 
+  for (const glide of [true, false]) test.describe(glide ? 'with a glide' : 'in one step', () => {
+  test.use({ glide });
   for (const [key, part] of [['PageUp', 0], ['PageDown', 1]] as const) test(`${key} from the edge of a result ends the place kept from a switch of view`, async ({ page }) => {
     const history = page.locator('.history'), mode = page.getByRole('group', { name: 'Read the session as' });
     await history.hover({ position: { x: 6, y: 300 } }); await page.mouse.wheel(0, -2500);
@@ -227,5 +239,6 @@ test.describe('the wheel and the keys over a result that scrolls by itself', () 
     await history.evaluate((el) => { [...el.querySelectorAll<HTMLElement>('.passage-slot')].filter((slot) => slot.getBoundingClientRect().bottom < el.getBoundingClientRect().top).at(-1)!.style.paddingBottom = '40px'; });
     await page.waitForTimeout(600);
     expect(Math.abs(await pageTop(page) - top - 40), 'the reader stays where the key left them').toBeLessThanOrEqual(2);
+  });
   });
 });
