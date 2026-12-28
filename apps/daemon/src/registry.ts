@@ -3,7 +3,7 @@
 // asking an instance anything still takes a claim in that instance's own data folder.
 
 import { randomBytes } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, type Stats } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { VERSION } from './version.ts';
@@ -43,14 +43,17 @@ export function ownedByUser(stats: Pick<Stats, 'uid' | 'mode'>, uid: number | un
 
 const entryPath = (dir: string, pid: number) => join(dir, `${pid}.json`);
 
-function write(dir: string, entry: InstanceEntry) {
+/** False when the finished record could not be put in place, on Windows because another program has the old one open. Throws when the folder cannot be written. */
+function write(dir: string, entry: InstanceEntry, replace: (temp: string, target: string) => void): boolean {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') chmodSync(dir, 0o700);
   const temp = `${entryPath(dir, entry.pid)}.${randomBytes(3).toString('hex')}.tmp`;
   writeFileSync(temp, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  try { replaceFile(temp, entryPath(dir, entry.pid)); }
-  catch (error) { rmSync(temp, { force: true }); throw error; }
+  try { replace(temp, entryPath(dir, entry.pid)); return true; }
+  catch { try { rmSync(temp, { force: true }); } catch { /* best-effort cleanup */ } return false; }
 }
+
+const FIRST_RETRY_MS = 100, LONGEST_RETRY_MS = 1_000;
 
 export interface Registration {
   update: (patch: { port?: number; kind?: InstanceKind }) => void;
@@ -68,16 +71,25 @@ export function registerInstance(home: string, dir: string = registryDir()): Reg
     version: VERSION,
     startedAt: new Date().toISOString(),
   };
-  const save = () => { if (entry) try { write(dir, entry); } catch { /* not listed */ } };
-  save();
+  // A refused save is tried again from a timer until it succeeds, as for `serve.pid`: nothing else would ever write the port.
+  // The timer always saves `entry` as it is then, so the newest state wins. A folder that cannot be written is not tried again.
+  let retry: NodeJS.Timeout | undefined;
+  const save = (replace: (temp: string, target: string) => void, delay = FIRST_RETRY_MS) => {
+    if (!entry) return;
+    try { if (write(dir, entry, replace)) return; } catch { return; } // not listed
+    retry = setTimeout(() => { retry = undefined; save(renameSync, Math.min(LONGEST_RETRY_MS, delay * 2)); }, delay + Math.random() * FIRST_RETRY_MS);
+    retry.unref();
+  };
+  save(replaceFile);
   return {
     update(patch) {
       if (!entry) return;
       entry = { ...entry, ...(patch.port === undefined ? {} : { port: patch.port }), ...(patch.kind ? { kind: patch.kind } : {}) };
-      save();
+      if (!retry) save(replaceFile); // otherwise the next try saves this state
     },
     remove() {
       if (!entry) return;
+      clearTimeout(retry);
       removeEntry(entry.pid, dir);
       entry = undefined;
     },
