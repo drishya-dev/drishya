@@ -4,12 +4,23 @@ import { join, resolve, sep } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { discoveryTitle, headAndTailRecords, headRecords, tailRecords } from '../src/discover.ts';
 import {sanitize} from '@drishya/privacy';
+import {SECRET_CUTS,cutAt} from '../../privacy/test/cut-secrets.ts';
 
 let dir: string;
 let file: string;
 it('preserves discovery title truncation, redaction and exact UTF-16 units',()=>{
   for(const input of ['Short title','fixture AKIA0000000000000000','x'.repeat(159)+'😀 tail','x'.repeat(159)+'\ud800 tail','\udc00'+ 'x'.repeat(200)]) {
     expect(discoveryTitle(input)).toBe(sanitize(input.slice(0,160)).value);
+  }
+});
+it.each(SECRET_CUTS)('hides a secret at the end of a discovery title before cutting it: $name',({secret,keep,head})=>{
+  const title=discoveryTitle(cutAt(secret,keep,160));
+  expect(title).not.toContain(head);
+  expect(title).toContain('word word');
+});
+it('cuts an ordinary long title at 160 units, as before',()=>{
+  for(const input of ['Fix the token count in src/list.tsx, then run the tests. '.repeat(3_000),'リストの並び順を直してください。\n'.repeat(3_000)]) {
+    expect(discoveryTitle(input)).toBe(input.slice(0,160));
   }
 });
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'drishya-discovery-tail-')); file = join(dir, 'fixture.jsonl'); });

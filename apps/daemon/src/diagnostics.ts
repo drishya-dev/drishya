@@ -10,7 +10,7 @@ import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSy
 import { join } from 'node:path';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { activeTasks, errorFields, setDiagnosticSink, tasksDuring, type DiagnosticKind, type DiagnosticSink } from '@drishya/contracts';
-import { redactText, sanitize } from '@drishya/privacy';
+import { redactText, redactThenCut, sanitize } from '@drishya/privacy';
 
 export const LOG_FILE = 'drishya.log';
 const MiB = 1024 * 1024;
@@ -34,7 +34,8 @@ const LIMITS: Record<string, number> = { stack: 6000, message: 2000 };
 function bounded(value: unknown, key = ''): unknown {
   if (typeof value === 'string') {
     const max = LIMITS[key] ?? 1000;
-    return value.length > max ? `${value.slice(0, max)}… (${value.length - max} more characters)` : value;
+    // Hide secrets first: a cut can leave a secret's front half, too short for redaction to know.
+    return value.length > max ? `${redactThenCut(value, max)}… (${value.length - max} more characters)` : value;
   }
   if (Array.isArray(value)) return value.slice(0, 32).map((item) => bounded(item));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).slice(0, 32).map(([k, v]) => [k, bounded(v, k)]));

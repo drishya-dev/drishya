@@ -1,7 +1,7 @@
 import { opendir, realpath } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
+import { wholeLinesEnd } from '@drishya/privacy';
 import { artifactName, conversationId, readableRoot, openObservation } from './paths.ts';
-import { wholeLinesEnd } from './tasks.ts';
 
 export interface ArtifactVersion {
   name: string;

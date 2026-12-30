@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import type { PersistedOutput } from '@drishya/contracts';
-import { sanitize } from '@drishya/privacy';
+import { cutMarker, sanitize, wholeLinesEnd } from '@drishya/privacy';
 
 const LIMIT = 4 * 1024 * 1024;
 
@@ -31,8 +31,11 @@ export async function readHarnessText(
       const size = Number(opened.size);
       const buffer = Buffer.alloc(Math.min(size, LIMIT));
       const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-      const clean = sanitize(buffer.subarray(0, bytesRead).toString('utf8'), { maxStringBytes: LIMIT });
-      return { available: true, text: clean.value, bytes: size, truncated: size > bytesRead, redacted: clean.redactions.length > 0 };
+      const truncated = size > bytesRead;
+      // A cut end may be half a secret, too short for redaction to know: keep whole lines only (this also keeps characters whole).
+      const kept = truncated ? buffer.subarray(0, wholeLinesEnd(buffer.subarray(0, bytesRead))) : buffer.subarray(0, bytesRead);
+      const clean = sanitize(truncated && !kept.length ? cutMarker(size) : kept.toString('utf8'), { maxStringBytes: LIMIT });
+      return { available: true, text: clean.value, bytes: size, truncated, redacted: clean.redactions.length > 0 };
     } finally { await file.close(); }
   } catch { return { available: false, reason: 'removed' }; }
 }

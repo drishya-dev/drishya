@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { allowedRelative, localPath, readablePath, readableRoot } from '../src/paths.ts';
 import { summaries } from '../src/summaries.ts';
 import { createAntigravityAdapter } from '../src/index.ts';
+import { ANTIGRAVITY_REQUEST_OPEN } from '@drishya/contracts';
+import { SECRET_CUTS, cutAt } from '../../privacy/test/cut-secrets.ts';
 
 const roots: string[] = [];
 async function temp() { const root = await mkdtemp(join(tmpdir(), 'ag-discover-')); roots.push(root); return root; }
@@ -53,6 +55,29 @@ describe('observation allow-list', () => {
     const parent = join(root, 'brain', 'one', '.system_generated'); await mkdir(parent, { recursive: true });
     await symlink(target, join(parent, 'logs'), process.platform === 'win32' ? 'junction' : 'dir');
     await expect(readablePath(root, join(parent, 'logs', 'transcript.jsonl'), 'transcript', 'one')).rejects.toThrow(/allow-list|conversation/);
+  });
+});
+
+describe('titles made from the first prompt', () => {
+  const title = async (content: string) => {
+    const root = await temp(), id = '11111111-1111-4111-8111-111111111111', logs = join(root, 'brain', id, '.system_generated', 'logs');
+    await mkdir(logs, { recursive: true });
+    await writeFile(join(logs, 'transcript_full.jsonl'), JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', content }) + '\n');
+    return (await createAntigravityAdapter([root]).discover())[0]!.title!;
+  };
+  const request = (text: string) => `${ANTIGRAVITY_REQUEST_OPEN}${text}</USER_REQUEST>`;
+  it('hide a secret before they are cut, with and without the request envelope', async () => {
+    for (const { name, secret, keep, head } of SECRET_CUTS) for (const wrap of [(text: string) => text, request]) {
+      const made = await title(wrap(cutAt(secret, keep, 160)));
+      expect(made, name).not.toContain(head);
+      expect(made, name).toContain('word word');
+    }
+  });
+  it('are otherwise the first 160 characters, as before', async () => {
+    const text = 'Fix the token count in the 日本語 list, then run the tests. '.repeat(20);
+    expect(await title(text)).toBe(text.slice(0, 160));
+    expect(await title(request(text))).toBe(text.slice(0, 160));
+    expect(await title('Short title')).toBe('Short title');
   });
 });
 

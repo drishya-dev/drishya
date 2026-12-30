@@ -5,10 +5,10 @@ import { appendFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import type { RawObservation } from '@drishya/capture-core';
-import { sanitize } from '@drishya/privacy';
+import { cutMarker, sanitize } from '@drishya/privacy';
 import { createParser } from '../src/index.ts';
 import { liveParser } from '../src/live.ts';
-import { HELD_MARKER, OUTPUT_LIMIT, cutMarker, omittedMarker, readOutput } from '../src/tasks.ts';
+import { HELD_MARKER, OUTPUT_LIMIT, omittedMarker, readOutput } from '../src/tasks.ts';
 
 const roots: string[] = [];
 afterEach(async () => {

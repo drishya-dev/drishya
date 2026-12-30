@@ -1,4 +1,4 @@
-import { redactText } from '../../../../packages/privacy/src/index.ts';
+import { redactThenCut } from '../../../../packages/privacy/src/index.ts';
 
 export interface PreviousNote { fingerprint: string; note: string }
 export interface ReviewMark { fingerprint: string; note: string; reviewed: boolean; previous?: PreviousNote }
@@ -9,8 +9,8 @@ export function readReviewMarks(raw: string): Record<string, ReviewMark> {
     return Object.fromEntries(Object.entries(value).slice(-100).flatMap(([path, mark]) => {
       if (!mark || typeof mark !== 'object' || typeof mark.fingerprint !== 'string' || typeof mark.note !== 'string') return [];
       const previous = mark.previous && typeof mark.previous.fingerprint === 'string' && typeof mark.previous.note === 'string'
-        ? { fingerprint: mark.previous.fingerprint.slice(0, 128), note: redactText(mark.previous.note.slice(0, 2000)).text } : undefined;
-      return [[path, { fingerprint: mark.fingerprint.slice(0, 128), note: redactText(mark.note.slice(0, 2000)).text, reviewed: mark.reviewed === true, previous }]];
+        ? { fingerprint: mark.previous.fingerprint.slice(0, 128), note: redactThenCut(mark.previous.note, 2000) } : undefined;
+      return [[path, { fingerprint: mark.fingerprint.slice(0, 128), note: redactThenCut(mark.note, 2000), reviewed: mark.reviewed === true, previous }]];
     }));
   } catch { return {}; }
 }
@@ -20,7 +20,7 @@ export function previousReviewNote(mark: ReviewMark | undefined, fingerprint: st
 export function updateReviewMark(mark: ReviewMark | undefined, fingerprint: string, patch: Partial<Pick<ReviewMark, 'note' | 'reviewed'>>): ReviewMark {
   const exact = mark?.fingerprint === fingerprint;
   return {
-    fingerprint, note: redactText((patch.note ?? (exact ? mark?.note ?? '' : '')).slice(0, 2000)).text,
+    fingerprint, note: redactThenCut(patch.note ?? (exact ? mark?.note ?? '' : ''), 2000),
     reviewed: patch.reviewed ?? (exact && !!mark?.reviewed),
     previous: previousReviewNote(mark, fingerprint),
   };

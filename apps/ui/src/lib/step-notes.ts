@@ -1,4 +1,4 @@
-import {redactText} from '../../../../packages/privacy/src/index.ts';
+import {redactThenCut} from '../../../../packages/privacy/src/index.ts';
 import {momentKey,readMoments,type SavedMoment} from './saved-moments.ts';
 import {readQuestions,type ReviewQuestion} from './review-questions.ts';
 
@@ -7,7 +7,6 @@ export interface StepNote {operationId:string;sequence:number;sequenceBasis:'cap
 const LIMIT=150,TEXT=3000;
 export const notesKey=(kind:string,id:string)=>`drishya-step-notes-v1:${kind}:${id}`;
 const questionsKey=(kind:string,id:string)=>`drishya-review-questions-v1:${kind}:${id}`;
-const clean=(text:string,limit:number)=>redactText(text.slice(0,limit)).text;
 
 export function readNotes(raw:string):StepNote[] {
   if(raw.length>512*1024)return [];
@@ -17,7 +16,7 @@ export function readNotes(raw:string):StepNote[] {
     return items.slice(-LIMIT).flatMap(item=>{
       if(!item||typeof item.operationId!=='string'||item.operationId.length>512||seen.has(item.operationId)||!Number.isSafeInteger(item.sequence)||item.sequence<0||typeof item.title!=='string'||typeof item.note!=='string')return [];
       seen.add(item.operationId);
-      return [{operationId:item.operationId,sequence:item.sequence,sequenceBasis:item.sequenceBasis==='timeline-position'?'timeline-position' as const:'captured-observation' as const,title:clean(item.title,240),note:clean(item.note,TEXT),owner:clean(typeof item.owner==='string'?item.owner:'',80),status:item.status==='open'||item.status==='resolved'?item.status:'saved' as StepNote['status'],createdAt:typeof item.createdAt==='string'?item.createdAt.slice(0,40):'',updatedAt:typeof item.updatedAt==='string'?item.updatedAt.slice(0,40):''}];
+      return [{operationId:item.operationId,sequence:item.sequence,sequenceBasis:item.sequenceBasis==='timeline-position'?'timeline-position' as const:'captured-observation' as const,title:redactThenCut(item.title,240),note:redactThenCut(item.note,TEXT),owner:redactThenCut(typeof item.owner==='string'?item.owner:'',80),status:item.status==='open'||item.status==='resolved'?item.status:'saved' as StepNote['status'],createdAt:typeof item.createdAt==='string'?item.createdAt.slice(0,40):'',updatedAt:typeof item.updatedAt==='string'?item.updatedAt.slice(0,40):''}];
     });
   }catch{return [];}
 }
