@@ -47,9 +47,17 @@ async function settled(read: () => Promise<number>): Promise<number> {
   return value;
 }
 
+/** The choice of view is remembered in the shared daemon, and a test that ends right after its last switch can close the page before
+ *  that is saved. A test that starts in Work says so. */
+async function startInWork(page: Page): Promise<void> {
+  await mode(page, 'Work').click();
+  await expect(mode(page, 'Work')).toHaveAttribute('aria-pressed', 'true');
+}
+
 async function placeNear(page: Page, fraction: number, kind: 'turn' | 'prose' | 'ops' = 'ops') {
   const history = page.locator('.history');
   await wholeHistory(page);
+  await startInWork(page);
   await sampleBrowserState(page, 'before-place-near');
   await history.hover();
   await page.mouse.wheel(0, -200); // disable follow
@@ -73,6 +81,7 @@ async function placeNear(page: Page, fraction: number, kind: 'turn' | 'prose' | 
 async function placeInMiddle(page: Page, kind: 'turn' | 'prose' | 'ops') {
   const history = page.locator('.history');
   await wholeHistory(page);
+  await startInWork(page);
   await history.hover();
   await page.mouse.wheel(0, -200); // a reader's first scroll lets Follow go; a script setting scrollTop does not
   await history.evaluate((el) => { el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.5); });
@@ -163,11 +172,14 @@ for (const kind of ['turn', 'prose', 'ops'] as const) {
       let seen = '';
       await expect.poll(async () => { const now = await topPart(page); seen = JSON.stringify(now); return now.kind === wantKind && (kind === 'ops' || now.text === start.text) && Math.abs(now.offset - start.offset) <= 3; }, { timeout: 15000 }).toBe(true).catch((error) => { throw new Error(`after switching to ${target}: wanted ${wantKind} like ${JSON.stringify(start)}, last saw ${seen}
 ${error.message}`); });
-      // And it stays there once the reflow and any page loads have finished.
+      // And it stays there once the reflow and any page loads have finished. While parts of the page are still loading, a slow
+      // machine can show it a few lines off for a moment.
       await page.waitForTimeout(800);
-      const settled = await topPart(page);
-      expect(settled.kind).toBe(wantKind);
-      expect(Math.abs(settled.offset - start.offset), `offset after ${target}`).toBeLessThanOrEqual(3);
+      await expect(page.locator('.history [data-unloaded=true]')).toHaveCount(0, { timeout: 15000 });
+      await settled(async () => (await topPart(page)).offset);
+      const end = await topPart(page);
+      expect(end.kind).toBe(wantKind);
+      expect(Math.abs(end.offset - start.offset), `offset after ${target}`).toBeLessThanOrEqual(3);
     }
     const end = await page.locator('.history').evaluate((el) => el.scrollTop / (el.scrollHeight - el.clientHeight));
     expect(end, 'never thrown to the latest').toBeLessThan(0.8);
@@ -288,6 +300,13 @@ test.describe('the place survives a reader at any scroll position', () => {
     const rows=page.locator(`[data-passage-id="${passage}"] .ops-row`);
     await page.waitForTimeout(500);
     const offset=()=>rows.evaluate(node=>node.getBoundingClientRect().top-node.closest('.history')!.getBoundingClientRect().top);
+    // Cards measured late move the run, and can leave its top below the top of the view. The place kept is then the message above
+    // it, and the extra height below rightly pushes the run down. Start inside the run, as meant.
+    await expect.poll(async()=>{
+      const miss=await settled(offset)+200;
+      if(Math.abs(miss)>8)await rows.evaluate((node,by)=>{node.closest('.history')!.scrollTop+=by;},miss);
+      return Math.abs(miss);
+    },{timeout:15000}).toBeLessThanOrEqual(8);
     const before=await settled(offset);
     await mode(page,'Conversation').click();await page.waitForTimeout(300);
     await mode(page,'Work').click();await expect(rows).toBeVisible();await page.waitForTimeout(300);
@@ -313,6 +332,10 @@ test.describe('the place survives a reader at any scroll position', () => {
       return row.closest<HTMLElement>('[data-passage-id]')!.dataset.passageId!;
     });
     const rows=page.locator(`[data-passage-id="${passage}"] .ops-row`);await page.waitForTimeout(500);
+    // A card starts at a standard size and shrinks to fit once its text is measured, late on a slow machine. Three pixels of the
+    // run are three pixels of its final height, so wait for that and place it again.
+    await expect.poll(()=>rows.evaluate(node=>[...node.querySelectorAll<HTMLElement>('.op')].every(card=>card.style.getPropertyValue('--reading-width')!=='')),{timeout:15000}).toBe(true);
+    await rows.evaluate(node=>{const history=node.closest('.history')!;history.scrollTop+=node.getBoundingClientRect().bottom-history.getBoundingClientRect().top-3;});
     const offset=()=>rows.evaluate(node=>node.getBoundingClientRect().top-node.closest('.history')!.getBoundingClientRect().top);
     const before=await settled(offset);
     await mode(page,'Conversation').click();await page.waitForTimeout(300);await mode(page,'Work').click();
@@ -403,7 +426,7 @@ test.describe('the place survives a reader at any scroll position', () => {
     }, depth, { timeout: 15000 }).then(handle => handle.jsonValue());
     expect(wanted.turn).toBeDefined();
     await expect.poll(() => topPart(page), { timeout: 15000 }).toMatchObject({ passageId: wanted.passageId, kind: 'cards' });
-    return { ...wanted, offset: (await topPart(page)).offset };
+    return { ...wanted, offset: await settled(async () => (await topPart(page)).offset) };
   }
 
   for (const width of [600, 1440]) {
@@ -419,12 +442,13 @@ test.describe('the place survives a reader at any scroll position', () => {
       }, { timeout: 15000 }).toBe(true);
 
       const rail = page.getByRole('navigation', { name: 'Prompt positions in history' });
-      // The rail virtualizes its buttons. Click the exact visible step we sampled.
+      // The rail virtualizes its buttons. Click the exact visible step we sampled: one clear of the edges, because the rail still
+      // moves by a row when the place at the top of the view settles, and a row at its edge is then gone.
       const turn = await rail.evaluate((root, current) => {
         const railBounds = root.getBoundingClientRect();
         return [...root.querySelectorAll<HTMLButtonElement>('button[data-turn-step]')].find(button => {
           const bounds = button.getBoundingClientRect();
-          return button.dataset.turnStep !== current && bounds.top >= railBounds.top && bounds.bottom <= railBounds.bottom;
+          return button.dataset.turnStep !== current && bounds.top >= railBounds.top + 64 && bounds.bottom <= railBounds.bottom - 64;
         })?.dataset.turnStep;
       }, start.turn);
       expect(turn).toBeTruthy();
@@ -435,7 +459,7 @@ test.describe('the place survives a reader at any scroll position', () => {
 
       await expect.poll(() => turnInView(page, turn!), { timeout: 6000 }).toBe(true);
       await expect(target).toBeInViewport();
-      const before = await offset();
+      const before = await settled(offset);
       // Increase the measured allocation immediately before the selected turn.
       // The resulting resize must preserve that destination and its pixel offset.
       const preceding = target.locator('xpath=preceding-sibling::*[1]');
