@@ -15,7 +15,9 @@ export * from './image.ts';
 // an escaped newline glued to a token defeated every word-boundary rule. p4 data may hold such tokens.
 // p6: a structured field whose name says it holds a secret (`password`, `apiKey`, `access-token`, …) has its value redacted
 // whatever the value looks like, at any depth. Pattern rules only see text; the name is evidence they never had. p5 data may hold such values.
-export const PRIVACY_POLICY_VERSION = 'p6';
+// p7: a quoted value with spaces in it is redacted when the name before it says it is a secret (`password="three words here"`).
+// Text rules stopped at the first space, so a passphrase stayed readable in commands, files and output. p6 data may hold such values.
+export const PRIVACY_POLICY_VERSION = 'p7';
 
 /** Longest single string kept verbatim; beyond this the tail is cut with a marker. */
 export const MAX_STRING_BYTES = 4 * 1024 * 1024;
@@ -62,6 +64,26 @@ function looksSecret(v: string): boolean {
   if (/^[a-z_][a-z0-9_]*$/i.test(s) && s.length < 20) return false;
   if (/\s/.test(s)) return false;
   return shannon(s) >= 3.0;
+}
+
+/** What a value may hold that is not itself the secret: a variable, a command's result, a format slot, or our own marker. */
+const PHRASE_REFERENCE = /\[REDACTED:[a-z-]+\]|\{\{[^}]*\}\}|\$?\{(?:[^{}]|\{[^{}]*\})*\}|\$\{[^}]*$|\$\([^)]*\)|<[^>]*>|\$\w+|%\w+%|%[sdv]|process\.env\.\w+|os\.environ\S*/gi;
+/** Words of a form or an error message about a secret: "Enter your password", "Invalid API key", "Password is required". */
+const PHRASE_LABEL = /^(?:enter|type|choose|create|confirm|repeat|re-?enter|forgot(?:ten)?|show|hide|reset|change|update|invalid|incorrect|wrong|missing|no|new|current|old|your|password|passphrase|token|secret|credentials?|api key)\b/i;
+const PHRASE_NOUN = /\b(?:passwords?|passphrases?|passcodes?|tokens?|secrets?|keys?|credentials?)\b/i;
+
+/**
+ * Whether a quoted value with spaces is a secret, once the name before it says so. Ordinary words are no reason to keep it:
+ * a passphrase is ordinary words. Only what is clearly a label, or holds nothing but references, is kept.
+ */
+function looksSecretPhrase(v: string): boolean {
+  // Text between two strings (`'token=' + a + '&b='`) starts with a space or the code that follows a string.
+  if (!/\S\s+\S/.test(v) || /^[\s),;+}\]]|\s$/.test(v)) return false;
+  // `PWD="/home/me/My Files"` is a folder.
+  if (/^(?:[A-Za-z]:)?[\\/~]/.test(v)) return false;
+  if (PHRASE_LABEL.test(v) && PHRASE_NOUN.test(v) && !/\d{3}/.test(v)) return false;
+  const rest = v.replace(PHRASE_REFERENCE, '').trim();
+  return rest === v || /\S\s+\S/.test(rest) || looksSecret(rest);
 }
 
 function looksDiscordBotToken(secret: string): boolean {
@@ -122,6 +144,16 @@ const RULES: Rule[] = [
     pattern: /password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth/gi,
     group: 2,
     accept: looksSecret,
+  },
+  {
+    // p7. The name must end in the word, so `author: "Jane Doe"` and `token_label: "two words"` are left alone. The quotes may be
+    // escaped, as in a command inside JSON text. A backtick counts only after `=`: after a colon it is code in a sentence.
+    // The value stays on its line and is bounded, so an unclosed quote costs little.
+    id: 'secret-assignment',
+    possible: (t) => /["'`]/.test(t),
+    pattern: /(?:password|passwd|pwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption|master)[_-]?key|authorization)(?:\\*["'`])?\s{0,20}(?::=|={1,3}|:(?!\s{0,20}\\*`))\s{0,20}(\\*["'`])((?:(?!\1)(?:\\.|[^\\\r\n])){8,512})\1/gi,
+    group: 2,
+    accept: looksSecretPhrase,
   },
 ];
 
@@ -328,7 +360,7 @@ function redactPlain(input: string): RedactResult {
       const at = match.lastIndexOf(secret);
       return match.slice(0, at) + marker + match.slice(at + secret.length);
     };
-    text = rule.id === 'secret-assignment'
+    text = rule.accept === looksSecret && rule.id === 'secret-assignment'
       ? replaceAssignments(text, rule.pattern, replace)
       : text.replace(rule.pattern, replace);
   }
