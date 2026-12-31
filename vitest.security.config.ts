@@ -8,6 +8,7 @@ export default defineConfig({
     include: ['tests/security/**/*.test.ts'],
     environment: 'node',
     pool: 'forks',
+    execArgv: ['--no-wasm-code-gc'], // nodejs/node#66366, see vitest.config.ts
     fileParallelism: false,
     testTimeout: 60_000,
     hookTimeout: 60_000,

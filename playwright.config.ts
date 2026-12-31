@@ -1,4 +1,8 @@
+import { setFlagsFromString } from 'node:v8';
 import { defineConfig } from '@playwright/test';
+
+// Every test process loads this file, so this reaches them all before a daemon starts its workers. nodejs/node#66366, see vitest.config.ts.
+setFlagsFromString('--no-wasm-code-gc');
 
 // TEST-3: most specs start their own daemon on a free port and a temporary store, so files run in parallel. These measure scroll
 // position, pacing or motion and fail under CPU contention rather than from a defect; they run alone, after the parallel project.
