@@ -10,7 +10,7 @@ import { PRIVACY_POLICY_VERSION } from '../src/index.ts';
 const keywords = ['password','passwd','pwd','secret','token','apikey','api_key','api-key','accesskey','access_key','access-key','privatekey','private_key','private-key','clientsecret','client_secret','client-secret','auth'];
 const secret = 'aB3dE5fG7hJ9kL2mN4pQ6rS8';
 test('keyword-first assignments preserve old full redaction output and hit order', () => {
-  expect(PRIVACY_POLICY_VERSION).toBe('p6');
+  expect(PRIVACY_POLICY_VERSION).toBe('p7');
   for (const k of keywords) for (const key of [k,k.toUpperCase(),'before_'+k+'_after','x-'+k,'token_'+k]) {
     for (const op of [':','=']) for (const quote of ['', '"', "'", String.fromCharCode(96)]) {
       for (const value of [secret,'placeholder','abcdefgh','process.env.KEY',secret+'=token='+secret]) {
@@ -30,10 +30,13 @@ test('keyword-first assignments preserve old full redaction output and hit order
   ]) compareRedaction(input);
   let seed=1729;
   const choose=(xs:string[])=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return xs[seed%xs.length]!;};
-  for(let n=0;n<5000;n++) {
+  // p7 hides a quoted value with a space in it on purpose, which the frozen copy never did (secret-phrase.test.ts covers it).
+  const phrase=/["'][^"'\n]* [^"'\n]*["']/;
+  for(let compared=0;compared<5000;) {
     let input='';
     for(let i=0;i<20;i++) input+=choose([...keywords,'abc','_', '-', ' ', ':', '=', '\n', '"', "'", secret, 'example', 'é']);
-    compareRedaction(input);
+    if(phrase.test(input)) continue;
+    compared++; compareRedaction(input);
   }
 });
 
