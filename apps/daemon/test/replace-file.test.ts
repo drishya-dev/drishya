@@ -38,7 +38,7 @@ it('gives up after about a second when the file stays held', () => {
 // These readers pause for 5 ms, 15 times as often as a launcher reads. Without any pause one can hold the file for a whole second on a slow computer.
 it('never loses an update while another process keeps reading the record', async () => {
   const lock = acquireServeLock(dir), path = serveLockPath(dir);
-  const readers = Array.from({ length: 4 }, () => spawn(process.execPath, ['-e', `const fs=require('fs');const t=()=>{try{fs.readFileSync(${JSON.stringify(path)})}catch{}setTimeout(t,5)};t();process.stdout.write('reading')`], { stdio: ['ignore', 'pipe', 'ignore'] }));
+  const readers = Array.from({ length: 4 }, () => spawn(process.execPath, ['-e', `const fs=require('fs');fs.readFileSync(process.argv[1]);const t=()=>{try{fs.readFileSync(process.argv[1])}catch{}setTimeout(t,5)};t();process.stdout.write('reading')`, path], { stdio: ['ignore', 'pipe', 'ignore'] }));
   try {
     await Promise.all(readers.map(reader => new Promise(resolve => reader.stdout.once('data', resolve))));
     const lost: number[] = [];
