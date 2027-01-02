@@ -52,7 +52,7 @@ import {legacyAgentDelivery} from './agent-delivery.ts';
 /** Longest changed-region snippet kept on a notice. */
 const NOTICE_SNIPPET = 10_000;
 
-export const REDUCER_VERSION = 'r49';
+export const REDUCER_VERSION = 'r50';
 
 /**
  * Records that lose nothing by being unread, so they are no gap in the work. Codex repeats its messages,
@@ -778,6 +778,9 @@ export function createReducer(recordingId: string, input: Iterable<Observation>,
               st.op.detail.outputArtifactId = undefined;
             }
             if (!st.typedOutcome) completeOp(st, o, p, { text, rel, addArtifact, knownFull, link, fileKey });
+            // Codex records an MCP call's typed item first, as text only; its pictures come in this later output record.
+            // The item keeps the outcome, and a nested patch's pictures belong to its script, not to each edited file.
+            else if (!st.nestedPatch && !st.op.images?.length && Array.isArray(p.images) && p.images.length) st.op.images = imageRefs(p.images);
             if (!p.isError && st.literalPlan !== undefined && literalPlanConfirmed(text(p.text))) {
               // The wrapper contains exactly one awaited literal call. A failed or
               // pending wrapper supplies no successful revision; dynamic code stays text.

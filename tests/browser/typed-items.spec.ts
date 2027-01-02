@@ -10,7 +10,7 @@ let dir: string, app: App, server: RunningServer;
 const ids: Record<string, string> = {};
 test.beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'drishya-typed-browser-')); app = new App(join(dir, 'store'));
-  for (const name of ['three-commands', 'file-change', 'image-view', 'mcp-call']) ids[name] = (await app.ingest.importSource('codex', resolve('fixtures/synthetic/codex-items', `${name}.jsonl`))).recordingId;
+  for (const name of ['three-commands', 'file-change', 'image-view', 'mcp-call', 'mcp-image']) ids[name] = (await app.ingest.importSource('codex', resolve('fixtures/synthetic/codex-items', `${name}.jsonl`))).recordingId;
   server = await startServer({ app, port: 0 });
 });
 
@@ -38,6 +38,20 @@ test('existing local typed children retain parent evidence in an isolated histor
   } finally { await local.close(); await isolated.close(); }
 });
 test.afterAll(async () => { await server?.close(); await app?.close(); if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error('unsafe temporary path'); rmSync(dir, { recursive: true, force: true }); });
+
+test('a picture a Codex MCP tool returned shows on its card, and not in replay before its result', async ({ page }) => {
+  await page.route(/\/v1\/.*controller/, route => route.fulfill({ status: 404, body: '{}' }));
+  await page.route('**/live', route => route.fulfill({ contentType: 'application/json', body: '{"live":false}' }));
+  await page.goto(server.launchUrl); await expect(page.locator('.home')).toBeVisible();
+  const id = ids['mcp-image']!, op = app.projection(id).operations[0]!, card = page.locator(`.history article[data-op-id="${op.id}"]`);
+  await page.goto(`${server.url}/?experience=modern&motion=0#/r/${id}`);
+  await expect(card.locator('.op-image img')).toHaveCount(1);
+  await expect.poll(() => card.locator('.op-image img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(2);
+  await page.goto('about:blank');
+  await page.goto(`${server.url}/?experience=modern&motion=0&at=${op.endSequence}#/r/${id}`);
+  await expect(card).toBeVisible();
+  await expect(card.locator('.op-image')).toHaveCount(0);
+});
 
 test('typed child cards show true commands and tests, with the wrapper reachable only as Script', async ({ page }) => {
   await page.route(/\/v1\/.*controller/, route => route.fulfill({ status: 404, body: '{}' }));

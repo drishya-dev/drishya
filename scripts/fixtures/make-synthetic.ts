@@ -493,6 +493,14 @@ function writeTypedItems() {
   writeItems('standalone', [item(command('orphan'), 1)]);
   writeItems('ambiguous', [call('left', 1), call('right', 2), item(command('ambiguous'), 3), result('left', 4), result('right', 5)]);
   writeItems('mcp-call', [record('response_item', { type: 'function_call', name: 'mcp__docs__search', call_id: 'mcp-id', arguments: '{"query":"synthetic lookup"}' }, 1), item({ type: 'McpToolCall', id: 'mcp-id', server: 'docs', tool: 'search', arguments: { query: 'synthetic lookup' }, status: 'completed', readOnlyHint: true, duration: { secs: 0, nanos: 500000000 }, result: { content: [{ type: 'text', text: 'Synthetic documentation' }], isError: false } }, 2), result('mcp-id', 3)]);
+  // Codex gives an MCP call's picture only in the call's own output, after the text-only typed item (a real 2x1 PNG).
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGP4z8DA8B9IAAAc+gT8Xdw8fQAAAABJRU5ErkJggg==';
+  const shotCall = record('response_item', { type: 'function_call', name: 'js', namespace: 'mcp__browser', call_id: 'shot', arguments: '{"code":"screenshot()"}' }, 1);
+  const shotItem = (n: number) => item({ type: 'McpToolCall', id: 'shot', server: 'browser', tool: 'js', arguments: { code: 'screenshot()' }, status: 'completed', duration: { secs: 0, nanos: 250000000 }, result: { content: [{ type: 'text', text: 'Synthetic page text' }], isError: false } }, n);
+  const shotOutput = (n: number) => record('response_item', { type: 'function_call_output', call_id: 'shot', output: [{ type: 'input_text', text: 'Synthetic page text' }, { type: 'input_image', image_url: `data:image/png;base64,${png}` }] }, n);
+  const between = (n: number) => record('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Reading the page.' }] }, n);
+  writeItems('mcp-image', [shotCall, shotItem(2), between(3), shotOutput(4)]);
+  writeItems('mcp-image-first', [shotCall, shotOutput(2), between(3), shotItem(4)]);
   writeItems('subagent', [item({ type: 'SubAgentActivity', id: 'agent-item', kind: 'spawn', agent_thread_id: 'child-thread', agent_path: '/root/review', model: 'synthetic-model', reasoning_effort: 'high', agent_nickname: 'Reviewer' }, 1)]);
   writeItems('image-view', [item({ type: 'ImageView', id: 'image-one', path: '/home/dev/shop/preview.png' }, 1)]);
   writeItems('web-search', [item({ type: 'Extension', kind: 'web.search', id: 'web-one', query: 'synthetic docs', results: [{ title: 'Documentation', url: 'https://example.invalid/docs', domain: 'example.invalid', snippet: 'Synthetic result' }] }, 1)]);

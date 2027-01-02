@@ -75,6 +75,8 @@ function pending(op: Operation): Operation {
     status: 'running',
     endSequence: undefined,
     endTime: undefined,
+    // Pictures are part of the result, so they are not known while the call is still running.
+    images: undefined,
     paths: op.paths.filter((path) => path.role !== 'search-hit' && path.role !== 'test').map((path) => ({ ...path, lines: undefined })),
     detail,
     artifactIds: op.artifactIds.filter((id) => id.endsWith('_patch') || id.endsWith('_input')),
