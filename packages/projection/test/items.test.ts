@@ -32,6 +32,21 @@ it('keeps standalone and ambiguous items uncorrelated, and MCP source IDs enrich
   const mcp = await fixture('mcp-call'); expect(mcp.operations).toHaveLength(1); expect(mcp.operations[0]).toMatchObject({ status: 'ok', durationMs: 500, detail: { kind: 'mcp', readOnlyHint: true, input: { query: 'synthetic lookup' } } });
   expect(mcp.timeline.filter(it => it.type === 'op-end')).toHaveLength(1);
 });
+it('keeps the picture an MCP call returned, in either record order, and never before its record arrived', async () => {
+  for (const name of ['mcp-image', 'mcp-image-first']) {
+    const p = await fixture(name), op = p.operations[0]!;
+    expect(p.operations).toHaveLength(1);
+    expect(op.images, name).toEqual([expect.objectContaining({ sha: expect.any(String), mime: 'image/png', width: 2, height: 1 })]);
+    expect(op).toMatchObject({ status: 'ok', durationMs: 250, detail: { kind: 'mcp', resultPreview: expect.stringContaining('Synthetic page text') } });
+    const picture = store.observations(p.recordingId).find(o => o.kind === 'tool.result')!;
+    expect(op.observationIds).toContain(picture.id);
+    const ends = p.timeline.flatMap((it, step) => it.type === 'op-end' ? [step] : []);
+    expect(ends).toEqual([op.endSequence]);
+    // The call ends with the record that holds the picture: no earlier step may show it.
+    for (let step = 1; step <= p.timeline.length; step++)
+      expect(asOfProjection(p, step).operations.find(o => o.id === op.id)?.images?.length ?? 0, `${name} step ${step}`).toBe(step > op.endSequence! ? 1 : 0);
+  }
+});
 it('resolves exact nested patch paths and retains the script without trusting a reconstructed full file', async () => {
   const p = await fixture('file-change');
   expect(p.passages.flatMap(ps => ps.operationIds)).toHaveLength(1); expect(p.operations[0]).toMatchObject({ status: 'ok', tool: 'FileChange', detail: { kind: 'edit', hunks: [{ oldStart: 1, newStart: 1 }] } });
