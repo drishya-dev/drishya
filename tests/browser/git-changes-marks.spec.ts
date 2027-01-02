@@ -6,6 +6,7 @@ import {expect,test,type Page} from '@playwright/test';
 import {App} from '../../apps/daemon/src/app.ts';
 import {startServer,type RunningServer} from './browser-server.ts';
 import {openChanges} from './git-navigation.ts';
+import {PASTE_TOKEN,pasteText,tokenAcross} from './paste-text.ts';
 
 // GIT-9: Changes carries what Git review had. A reviewed mark and its note belong to the exact patch shown, on every view;
 // marks Git review stored still count; a changed patch drops its mark; the handoff packet is redacted and rechecked.
@@ -105,4 +106,17 @@ test('a mark Git review stored still counts on Uncommitted while its fingerprint
   await expect(changes.locator('.compare-patch')).toContainText('changed again');
   await expect(changes.getByRole('checkbox',{name:'Reviewed',exact:true})).not.toBeChecked();
   git(root,'checkout','--','c.ts');
+});
+
+test('a long paste into a review note keeps no half of a secret that crosses the limit',async({page})=>{
+  await open(page);
+  const changes=await branchTopic2(page);
+  await changes.locator('.compare-file').filter({hasText:'a.ts'}).getByRole('button',{name:/a\.ts/}).click();
+  await changes.getByRole('button',{name:'Note',exact:true}).click();
+  const note=changes.getByRole('textbox',{name:'Local review note'});
+  await note.focus();await pasteText(page,tokenAcross(2000));
+  await expect(note).toHaveValue(/^word word /);
+  const saved=await page.evaluate(key=>localStorage.getItem(key),`drishya-git-review-v1:${id}`);
+  expect(saved).toContain('word word');expect(saved).not.toContain(PASTE_TOKEN.slice(0,8));
+  expect(await note.inputValue()).not.toContain(PASTE_TOKEN.slice(0,8));
 });

@@ -13,6 +13,7 @@ import {WorkspaceOptions} from './WorkspaceOptions.tsx';
 import {FileReadingActions} from './FileReadingActions.tsx';
 import {openChanges,type ChangesPreset} from '../lib/open-changes.ts';
 import {loadReviewMarks,previousReviewNote,reviewMarkId,saveReviewMarks,updateReviewMark,type ReviewMark} from '../lib/git-review-marks.ts';
+import {hideBeforeCut} from '../lib/note-paste.ts';
 import {buildHandoff,type HandoffFile} from '../lib/changes-handoff.ts';
 import {GitPatchReader} from './GitPatchReader.tsx';
 import {FileIcon} from './FileIcon.tsx';
@@ -375,7 +376,7 @@ function CompareContent({id,surface,close}:{id:string;surface:React.RefObject<HT
             </header>
             <Evidence entry={evidence?.[row.path]} name={agentByName} jump={jump} detailed/>
             {noteOpen&&markable(row)&&<div className="compare-note-box">
-              <textarea aria-label="Local review note" disabled={!canMark} placeholder="Review note (local, not part of the session)" maxLength={2000} value={exact?mark?.note??'':''} onChange={event=>update({note:event.target.value})}/>
+              <textarea ref={hideBeforeCut} aria-label="Local review note" disabled={!canMark} placeholder="Review note (local, not part of the session)" maxLength={2000} value={exact?mark?.note??'':''} onChange={event=>update({note:event.target.value})}/>
               {previous?.note&&<details className="compare-previous" key={`${row.path}:${previous.fingerprint}`}>
                 <summary>Previous note · changed patch</summary>
                 <p>This note belongs to an earlier patch. Reusing it does not mark this change reviewed.</p>
