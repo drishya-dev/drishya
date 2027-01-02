@@ -35,8 +35,12 @@
 .path-image-reader-open img {display:block;}
 
 /* Image operations spend their surface on the material; raw requests remain one disclosure away. */
-.op-body > .op-images:not(.compact), .image-material-expanded > .op-images {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));}
-.op-body > .op-images:not(.compact) .op-image, .image-material-expanded > .op-images .op-image {width:100%;height:clamp(220px,32vh,380px);aspect-ratio:auto;}
+.op-body > .op-images:not(.compact), .image-material-expanded > .op-images {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));align-items:start;}
+.op-body > .op-images:not(.compact) {margin-bottom:8px;}
+/* The frame takes the picture's own shape: as wide as the column, or as tall as the room, whichever it meets first. */
+.op-body > .op-images:not(.compact) .op-image, .image-material-expanded > .op-images .op-image {--image-room:clamp(240px,32vh,380px);justify-self:center;width:min(100%,calc(var(--image-room) * var(--image-ratio,1.3333)));height:auto;min-height:44px;}
+/* A card at rest is at most 340px tall (atelier.css); this is what its title and padding leave, so the whole picture shows. */
+.history .op:not(.expanded):not([data-hover-reading]) > .op-body > .op-images:not(.compact) .op-image {--image-room:240px;}
 .path-image-current > .path-image-reader-open {width:100%;justify-self:stretch;}
 .path-image-current > .path-image-reader-open > img {width:100%;height:clamp(240px,36vh,420px);max-width:none;object-fit:contain;}
 .image-original {margin-top:8px;color:var(--t3);font:var(--text-xs)/1.6 var(--sans);}

@@ -1,5 +1,5 @@
 import {surfaceMotion,watchSurfaceMotion} from '../lib/surface-motion.ts';
-import { useEffect,useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect,useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { Operation, OperationImage } from '@drishya/contracts';
 import { useApp } from '../state.ts';
 import { omittedDimensions, omittedReason } from '../lib/omitted-image.ts';
@@ -34,7 +34,7 @@ export function OpImages({ images, compact = false }: { images: OperationImage[]
 function ImageThumbnail({ src, image, label, onOpen }: { src: string; image: OperationImage; label: string; onOpen: () => void }) {
   const [failed, setFailed] = useState(false);
   return <button type="button" className="op-image" title={`${label} · open`} aria-label={`Open ${label.toLowerCase()}`} onClick={onOpen}
-    style={image.width && image.height ? { aspectRatio: `${image.width} / ${image.height}` } : undefined}>
+    style={image.width && image.height ? { aspectRatio: `${image.width} / ${image.height}`, '--image-ratio': image.width / image.height } as CSSProperties : undefined}>
     {failed ? <span className="op-image-missing">Image could not be loaded · open to retry</span>
       : <img src={src} alt="" loading="lazy" decoding="async" width={image.width} height={image.height} onError={() => setFailed(true)} />}
   </button>;
