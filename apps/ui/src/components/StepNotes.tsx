@@ -1,7 +1,8 @@
-import {useEffect,useRef,useState} from 'react'; import {plural} from '../lib/plural.ts';
+import {useCallback,useEffect,useRef,useState} from 'react'; import {plural} from '../lib/plural.ts';
 import type {Operation} from '@drishya/contracts';
 import {useApp} from '../state.ts';
 import {loadNotes,notesKey,saveNote,type StepNote} from '../lib/step-notes.ts';
+import {hideBeforeCut} from '../lib/note-paste.ts';
 import {ReadingDialog} from './ProductShell.tsx';
 import {prepareCorrection} from './InvestigationActions.tsx';
 import {operationObservation} from '../../../../packages/scene/src/operation-observations.ts';
@@ -80,6 +81,7 @@ export function StepNoteEditor({op}:{op:Operation}) {
   const [open,setOpen]=useState(()=>!!held||pendingNoteTarget===op.id);
   const [text,setText]=useState(held?.note??''),[follow,setFollow]=useState(held?.status==='open'),[owner,setOwner]=useState(held?.owner??''),[status,setStatus]=useState('');
   const field=useRef<HTMLTextAreaElement>(null);
+  const noteField=useCallback((el:HTMLTextAreaElement|null)=>{field.current=el;return hideBeforeCut(el);},[]);
   useEffect(()=>{if(held)setOpen(true);},[held]);
   useEffect(()=>{
     if(pendingNoteTarget===op.id) {
@@ -106,9 +108,9 @@ export function StepNoteEditor({op}:{op:Operation}) {
   const save=()=>{const now=new Date().toISOString();if(write(items=>saveNote(items,{operationId:op.id,title:op.title,sequence:sequence!,sequenceBasis:'captured-observation',note:text,owner:follow?owner:'',status:follow?'open':held?.status==='resolved'?'resolved':'saved',createdAt:held?.createdAt||now,updatedAt:now})))setStatus('Saved locally · view in Notes');};
   const remove=()=>{if(write(items=>items.filter(item=>item.operationId!==op.id))){setText('');setFollow(false);setOwner('');setStatus('Note removed');}};
   return <details className="review-question-editor" open={open||undefined} onToggle={event=>{const next=event.currentTarget.open;setOpen(next);if(next)clearHistoryNoteHint();}}><summary>{held?'Your note':'Add a note'}</summary>
-    <textarea ref={field} aria-label="Note on this step" maxLength={3000} placeholder="What do you want to remember or check?" value={text} onChange={e=>{setText(e.target.value);changed();}}/>
+    <textarea ref={noteField} aria-label="Note on this step" maxLength={3000} placeholder="What do you want to remember or check?" value={text} onChange={e=>{setText(e.target.value);changed();}}/>
     <button type="button" className="btn ghost small step-note-follow" aria-pressed={follow} onClick={()=>{setFollow(!follow);changed();}}>Needs follow-up</button>
-    {follow&&<input aria-label="Note owner" maxLength={80} placeholder="Owner (optional)" value={owner} onChange={e=>{setOwner(e.target.value);changed();}}/>}
+    {follow&&<input ref={hideBeforeCut} aria-label="Note owner" maxLength={80} placeholder="Owner (optional)" value={owner} onChange={e=>{setOwner(e.target.value);changed();}}/>}
     <div className="step-note-actions"><button className="btn" disabled={sequence===undefined} title={sequence===undefined?'This step has no position to return to':undefined} onClick={save}>Save note</button>
       {held&&<button className="btn ghost" onClick={remove}>Remove note</button>}
       {source?.kind==='daemon'&&id&&!id.includes('+')&&<button className="btn ghost" disabled={!text.trim()} onClick={()=>{try{prepareCorrection(op,text);setStatus('');}catch(error){setStatus((error as Error).message);}}}>Prepare question with harness</button>}
