@@ -8,6 +8,7 @@ The development before 0.1.0 happened in a private repository. Its task-by-task 
 
 ### Fixed
 
+- **A screenshot shows whole on its card.** A wide picture had an empty band above it, and the bottom of every picture ran past the card. The frame now takes the picture's own shape and fits the card.
 - **`/drishya` no longer fails now and then on Windows.** Starting Drishya could lose its own "ready" note if it was being read at that instant; the opening command then waited 30 seconds and gave up although Drishya was running.
 - **A held "ready" note is saved as soon as it can be, on Windows.** If another program kept the note open for more than a second, Drishya gave up on it for good and `/drishya` could not find it. It now keeps trying in the background, and the log says when it starts waiting and when it recovers.
 - **`drishya ps` no longer shows a running Drishya as "starting" for good, on Windows.** If another program held its listing open for more than a second while it started, the port was never saved: `drishya ps` could not ask it anything, `drishya stop <port>` did not find it, and `drishya stop <id>` ended its process instead of asking it to close. The listing is now saved as soon as it can be.
